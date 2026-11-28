@@ -21,6 +21,7 @@
 //! built by `ui::members` from the ctor).
 
 use glam::Vec2;
+use cw_world::appearance::{player_entity_type, SPIKE_ENTITY};
 
 use cw_net::entity::ITEM_SIZE;
 
@@ -101,6 +102,7 @@ impl Default for CharacterStyle {
 /// hair1)`; types 2 and 6 (and anything else) take the default.
 pub fn style_ranges(entity_type: i32) -> (i32, i32, i32, i32) {
     match entity_type {
+        SPIKE_ENTITY => (0, 0, 0, 0),
         0 => (0x4d4, 0x4d7, 0x500, 0x509),
         1 => (0x4d8, 0x4dd, 0x50a, 0x513),
         3 => (0x4f3, 0x4f8, 0x4f9, 0x4ff),
@@ -121,7 +123,7 @@ pub fn style_ranges(entity_type: i32) -> (i32, i32, i32, i32) {
 }
 
 /// Race names of the update body (0x00428e40).
-pub const RACE_NAMES: [&str; 8] = ["Human", "Elf", "Dwarf", "Orc", "Goblin", "Lizard", "Undead", "Frogman"];
+pub const RACE_NAMES: [&str; 9] = ["Human", "Elf", "Dwarf", "Orc", "Goblin", "Lizard", "Undead", "Frogman", "Spike Creature"];
 /// Class names (0x00428e40).
 pub const CLASS_NAMES: [&str; 4] = ["Warrior", "Ranger", "Mage", "Rogue"];
 
@@ -204,12 +206,12 @@ impl CharacterStyle {
             Arrow::RacePrev => {
                 self.race -= 1;
                 if self.race < 0 {
-                    self.race = 7;
+                    self.race = RACE_NAMES.len() as i32 - 1;
                 }
             }
             Arrow::RaceNext => {
                 self.race += 1;
-                if 7 < self.race {
+                if self.race >= RACE_NAMES.len() as i32 {
                     self.race = 0;
                 }
             }
@@ -245,19 +247,7 @@ impl CharacterStyle {
     /// true, so the `+0x1a0` branch is dead. The appearance is then rebuilt from the style
     /// (0x00428750 defaults, 0x0043f7c0; left to the controller).
     pub fn apply(&mut self, game: &mut GameView) {
-        let g = self.gender;
-        let ty = match self.race {
-            0 => Some(g + 2),
-            1 => Some(g),
-            2 => Some(g + 9),
-            3 => Some(g + 0xb),
-            4 => Some(g + 4),
-            5 => Some(g + 7),
-            6 => Some(g + 0xf),
-            7 => Some(g + 0xd),
-            _ => None,
-        };
-        if let Some(t) = ty {
+        if let Some(t) = player_entity_type(self.race, self.gender) {
             game.player.0[0x54..0x58].copy_from_slice(&t.to_le_bytes());
         }
         game.player.0[0x130] = (self.class as u8).wrapping_add(1);
@@ -287,7 +277,7 @@ impl CharacterStyle {
 
     /// The rows the update body 0x00428e40 draws.
     pub fn rows(&self) -> Vec<StyleRow> {
-        let race = if (0..8).contains(&self.race) { RACE_NAMES[self.race as usize].to_string() } else { String::new() };
+        let race = RACE_NAMES.get(self.race as usize).copied().unwrap_or_default().to_string();
         let gender = if self.gender == 0 { "Male" } else { "Female" }.to_string();
         let class = if (0..4).contains(&self.class) { CLASS_NAMES[self.class as usize].to_string() } else { String::new() };
         vec![
@@ -578,6 +568,12 @@ mod tests {
         assert_eq!(s.face, 5);
         s.press(Arrow::FaceNext, &mut game);
         assert_eq!(s.face, 0);
+        s.press(Arrow::RacePrev, &mut game);
+        assert_eq!(s.rows()[0].value, "Spike Creature");
+        assert_eq!(i32::from_le_bytes(game.player.0[0x54..0x58].try_into().unwrap()), SPIKE_ENTITY);
+        s.press(Arrow::RaceNext, &mut game);
+        assert_eq!(s.race, 0);
+        s.press(Arrow::RacePrev, &mut game);
         s.press(Arrow::RacePrev, &mut game);
         assert_eq!(s.race, 7);
         s.press(Arrow::Gender, &mut game);

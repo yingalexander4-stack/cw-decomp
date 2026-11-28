@@ -214,8 +214,39 @@ pub struct SpeechOutcome {
     pub visited: Vec<(i32, i32)>,
 }
 
+/// A clock bearing relative to the camera, using the same forward and right axes as walking.
+fn clock_bearing(dx: f32, dy: f32, yaw: f32) -> (i32, i32) {
+    let mut heading = crate::player::Mat4::IDENTITY;
+    heading.rotate_z(yaw);
+    let forward = heading.mul_dir([0.0, -1.0, 0.0]);
+    let right = heading.mul_dir([-1.0, 0.0, 0.0]);
+    let angle = (dx * right[0] + dy * right[1]).atan2(dx * forward[0] + dy * forward[1]);
+    let minutes = ((angle.to_degrees() / 2.5).round() as i32).rem_euclid(144) * 5;
+    ((minutes / 60 + 11) % 12 + 1, minutes % 60)
+}
+
+/// The first route runs from the starting village to the neighbouring castle on seed 26879.
+fn castle_clue(world: &World, inn: [i64; 3], yaw: f32) -> Option<String> {
+    const CELL: i64 = 2048 * 65536;
+    if world.seeds.seed() != 26879 || (inn[0] / CELL, inn[1] / CELL) != (4100, 4100) {
+        return None;
+    }
+    let castle = world.cell(4099, 4100)?;
+    if landscape_key(castle.kind, castle.variant) != "Castle" {
+        return None;
+    }
+    let dx = (castle.x - inn[0]) as f32 / 65536.0;
+    let dy = (castle.y - inn[1]) as f32 / 65536.0;
+    let blocks = (dx.hypot(dy) / 50.0).round() as i32 * 50;
+    let (hour, minute) = clock_bearing(dx, dy, yaw);
+    let name = generate_name(castle.id as u32, -1);
+    Some(format!("Facing as you are now, head toward {hour}:{minute:02}. Look for the walls of {name} Castle, about {blocks} blocks from here."))
+}
+
 /// The creature a bubble is written for.
 pub struct SpeechCreature<'a> {
+    /// Camera heading when the conversation began, in degrees.
+    pub camera_yaw: f32,
     pub id: i64,
     pub entity: &'a EntityData,
     /// `creature+0x1350`: the render position (the anchor starts there).
@@ -269,6 +300,12 @@ pub fn creature_speech(
             let mut greeting = Vec::new();
             super::textdb::push_words(&mut greeting, "Leave your muddy boots by the door, adventurer.", WHITE);
             lines.push(greeting);
+            if let Some(clue) = castle_clue(world, c.render_pos, c.camera_yaw) {
+                let mut directions = Vec::new();
+                super::textdb::push_words(&mut directions, &clue, WHITE);
+                lines.push(directions);
+                lines.push(Vec::new());
+            }
         }
         villager_lines(db, world, rng, e.0[0x1c8], coords, c.id as u32, &mut lines);
     } else {
@@ -673,6 +710,23 @@ mod tests {
     }
 
     #[test]
+    fn starting_inn_points_to_generated_castle() {
+        let mut world = World::new(26879);
+        world.create_region(512, 512);
+        let home = world.cell(4100, 4100).unwrap();
+        assert_eq!(home.kind, 1);
+        let inn = [home.x, home.y, 0];
+        let castle = world.cell(4099, 4100).unwrap();
+        assert_eq!((castle.kind, castle.variant, castle.id), (14, 0, 7105));
+        assert!(castle_clue(&world, inn, 0.0).unwrap().contains("Castle"));
+        assert!(castle_clue(&world, [castle.x, castle.y, 0], 0.0).is_none());
+        assert!(castle_clue(&World::new(1), inn, 0.0).is_none());
+        assert_eq!(clock_bearing(0.0, -1.0, 0.0), (12, 0));
+        assert_eq!(clock_bearing(-1.0, 0.0, 0.0), (3, 0));
+        assert_eq!(clock_bearing(1.0, 0.0, 90.0), (12, 0));
+    }
+
+    #[test]
     fn innkeeper_speaks_first_and_the_bubble_follows() {
         let db = dict();
         let world = World::new(1);
@@ -680,7 +734,7 @@ mod tests {
         let mut e = EntityData::constructed();
         e.0[0x130] = 0x84;
         e.0[0x1c8] = 0;
-        let c = SpeechCreature { id: 42, entity: &e, render_pos: [7, 8, 9] };
+        let c = SpeechCreature { id: 42, entity: &e, render_pos: [7, 8, 9], camera_yaw: 0.0 };
         let mut b = bubbles();
         let o = creature_speech(&mut b, &c, false, 1, Some(&db), &world, &mut rng);
         assert_eq!(o.shown, Some(3));

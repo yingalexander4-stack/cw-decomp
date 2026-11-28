@@ -493,6 +493,7 @@ pub fn race_name(entity_type: i32) -> Option<&'static str> {
         9 | 10 => "Dwarf",
         11 | 12 => "Orc",
         15 | 16 => "Undead",
+        cw_world::appearance::SPIKE_ENTITY => "Spike Creature",
         _ => return None,
     })
 }

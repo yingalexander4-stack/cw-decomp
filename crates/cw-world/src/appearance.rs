@@ -295,6 +295,19 @@ pub struct AppearanceInfo {
     pub hair: [u8; 3],
 }
 
+/// Race indices are part of the character save format. Append new races after the original eight.
+pub const SPIKE_RACE: i32 = 8;
+pub const SPIKE_ENTITY: i32 = 0x4c;
+
+/// The Spike Creature has one model for both genders.
+pub fn player_entity_type(race: i32, gender: i32) -> Option<i32> {
+    if race == SPIKE_RACE {
+        return Some(SPIKE_ENTITY);
+    }
+    let base = [2, 0, 9, 11, 4, 7, 15, 13].get(race as usize)?;
+    Some(base + gender)
+}
+
 /// `initAppearance(&entityType, &appearance, info)` with a record (`Cube.exe 0x0043f7c0`, the
 /// client's copy of `Server.exe 0x0040a840`, called when a character is loaded): the entity
 /// type is rewritten from the race and gender (0x0043f82f..: race 0 → 2, 1 → 0, 2 → 9, 3 → 0xb,
@@ -302,20 +315,8 @@ pub struct AppearanceInfo {
 /// same switch with the record's hair colour and variants. Cases of non-player types still
 /// draw from `rng` as in the generator path.
 pub fn init_appearance_with_info(rng: &mut cw_math::rand::MsvcRand, entity_type: &mut i32, appearance: &mut Appearance, info: &AppearanceInfo) {
-    let g = i32::from(info.gender & 1);
-    let base = match info.race {
-        0 => Some(2),
-        1 => Some(0),
-        2 => Some(9),
-        3 => Some(0xb),
-        4 => Some(4),
-        5 => Some(7),
-        6 => Some(0xf),
-        7 => Some(0xd),
-        _ => None,
-    };
-    if let Some(b) = base {
-        *entity_type = b + g;
+    if let Some(ty) = player_entity_type(info.race, i32::from(info.gender & 1)) {
+        *entity_type = ty;
     }
     init_appearance_body(rng, entity_type, appearance, info.hair, info.variant_a, info.variant_b);
 }

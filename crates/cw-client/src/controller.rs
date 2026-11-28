@@ -2225,7 +2225,7 @@ impl Controller {
             let Some(e) = nw.entities.get(&id) else { return };
             let render_pos = nw.states.get(&id).map_or_else(|| scene::entity_pos(e), |s| s.riding.render_pos);
             let level = nw.entities.get(&self.player.id).map_or(1, |p| i32::from_le_bytes(p.0[0x180..0x184].try_into().unwrap()));
-            let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos };
+            let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos, camera_yaw: self.player.camera.rot[2] };
             let mut rng = std::mem::take(&mut world.rng);
             let o = ui::bubbles::creature_speech(&mut self.ui.bubbles, &c, force, level, text.as_deref(), world, &mut rng);
             world.rng = rng;
@@ -2833,17 +2833,7 @@ fn preview_entity(r: &CharacterRecord) -> EntityData {
 fn persist_entity_type(r: &CharacterRecord) -> i32 {
     let race = i32::from_le_bytes(r.style[0..4].try_into().unwrap());
     let g = i32::from(r.style[4]);
-    match race {
-        0 => g + 2,
-        1 => g,
-        2 => g + 9,
-        3 => g + 0xb,
-        4 => g + 4,
-        5 => g + 7,
-        6 => g + 0xf,
-        7 => g + 0xd,
-        _ => 2,
-    }
+    cw_world::appearance::player_entity_type(race, g).unwrap_or(2)
 }
 
 /// The local creature as the constructor sets it up (0x00462145..0x00462196): the entity
@@ -2930,6 +2920,24 @@ type _Doc = Mutex<()>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spike_character_survives_record_round_trip() {
+        use cw_world::appearance::{Appearance, SPIKE_ENTITY, SPIKE_RACE};
+        for gender in [0, 1] {
+            let mut record = CharacterRecord::default();
+            record.style[..4].copy_from_slice(&SPIKE_RACE.to_le_bytes());
+            record.style[4] = gender;
+            record.class = 3;
+            let saved = CharacterRecord::from_blob(&record.to_blob());
+            assert_eq!(persist_entity_type(&saved), SPIKE_ENTITY);
+            let entity = preview_entity(&saved);
+            assert_eq!(i32::from_le_bytes(entity.0[0x54..0x58].try_into().unwrap()), SPIKE_ENTITY);
+            assert_eq!(entity.0[0x130], 3);
+            let appearance = Appearance::from_bytes(&entity.0[0x68..0x68 + Appearance::SIZE]);
+            assert_eq!(appearance.head_model, 160);
+        }
+    }
 
     #[test]
     fn matrices_round_trip() {
