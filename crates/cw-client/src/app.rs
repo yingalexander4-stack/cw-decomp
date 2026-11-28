@@ -596,6 +596,13 @@ impl App {
             return;
         }
         if want {
+            // On macOS locking disconnects the hardware mouse from its current pointer
+            // position. Keep that position inside the content area (especially in fullscreen).
+            #[cfg(target_os = "macos")]
+            {
+                let size = w.inner_size();
+                let _ = w.set_cursor_position(winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2));
+            }
             let ok = w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined)).is_ok();
             w.set_cursor_visible(false);
             self.grabbed = ok;
@@ -606,6 +613,20 @@ impl App {
             // draws `cursor.plx` (`GC+0x8008a8`) at the cursor while it is free.
             w.set_cursor_visible(false);
             self.grabbed = false;
+        }
+    }
+
+    fn window_focus_changed(&mut self, focused: bool) {
+        if self.focused != focused {
+            self.mouse_delta = [0.0; 2];
+        }
+        self.focused = focused;
+        if !focused {
+            if let Some(c) = self.controller.as_mut() {
+                c.input = crate::input::InputState::default();
+            }
+            // Release immediately, even if focus returns before the next frame.
+            self.update_grab(true);
         }
     }
 
@@ -641,6 +662,13 @@ impl App {
         if c.quit {
             el.exit();
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(w) = &self.window {
+            let focused = w.has_focus();
+            if focused != self.focused {
+                self.window_focus_changed(focused);
+            }
         }
         // The scripted inputs whose time has come (`--key-at`, `--cursor-at`).
         let now_s = self.started.elapsed().as_secs_f32();
@@ -815,6 +843,8 @@ impl ApplicationHandler for App {
         // Port-only debug overlay (`debug_overlay.rs`).
         #[cfg(feature = "debug-overlay")]
         self.debug.attach(&window);
+        #[cfg(target_os = "macos")]
+        window.focus_window();
         self.window = Some(window);
         // The WM_SIZE of `ShowWindow(SW_MAXIMIZE)` resets the device with the loaded options.
         self.reset_device();
@@ -852,10 +882,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(f) => {
-                self.focused = f;
-                if !f {
-                    c.input = crate::input::InputState::default();
-                }
+                self.window_focus_changed(f);
             }
             // `GetCursorPos` + `ScreenToClient` of a DPI-virtualised process: logical pixels.
             WindowEvent::CursorMoved { position, .. } => {
@@ -877,6 +904,11 @@ impl ApplicationHandler for App {
                     _ => return,
                 };
                 let down = state == ElementState::Pressed;
+                #[cfg(target_os = "macos")]
+                if down && let Some(w) = &self.window && !w.has_focus() {
+                    w.focus_window();
+                    return;
+                }
                 c.input.buttons[b as usize] = down;
                 if down {
                     c.on_mouse_down(b);
@@ -930,7 +962,7 @@ impl ApplicationHandler for App {
 
     /// `DIMOUSESTATE::lX/lY`: the raw motion.
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
-        if let DeviceEvent::MouseMotion { delta } = event {
+        if self.focused && let DeviceEvent::MouseMotion { delta } = event {
             self.mouse_delta[0] += delta.0;
             self.mouse_delta[1] += delta.1;
         }
