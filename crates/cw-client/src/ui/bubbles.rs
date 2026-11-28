@@ -266,7 +266,9 @@ pub fn creature_speech(
     if let Some(db) = db {
         // 0x004885f0: an innkeeper.
         if e.0[0x130] == 0x84 {
-            db.render("innkeeper", &BTreeSet::new(), &BTreeMap::new(), &mut lines);
+            let mut greeting = Vec::new();
+            super::textdb::push_words(&mut greeting, "Leave your muddy boots by the door, adventurer.", WHITE);
+            lines.push(greeting);
         }
         villager_lines(db, world, rng, e.0[0x1c8], coords, c.id as u32, &mut lines);
     } else {
@@ -684,7 +686,7 @@ mod tests {
         assert_eq!(o.shown, Some(3));
         assert_eq!(b[3].creature, 42);
         assert_eq!(b[3].pos, [7, 8, 9]);
-        assert_eq!(line_text(&b[3].texts[0]).split(' ').next(), Some("Welcome"));
+        assert_eq!(line_text(&b[3].texts[0]), "Leave your muddy boots by the door, adventurer. Twenty - seven .");
         // R again before the text is out: the whole page shows, nothing else changes.
         let o = creature_speech(&mut b, &c, false, 1, Some(&db), &world, &mut rng);
         assert_eq!(o, SpeechOutcome::default());
