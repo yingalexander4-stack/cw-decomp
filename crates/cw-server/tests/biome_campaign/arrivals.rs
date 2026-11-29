@@ -20,13 +20,31 @@ fn approach(seed: i32, d: Dungeon) -> Result<(), String> {
     let mut furniture = HashSet::new();
     for zx in (bounds[0] >> 8)..=(bounds[1] >> 8) {
         for zy in (bounds[2] >> 8)..=(bounds[3] >> 8) {
+            let mut native = Vec::new();
+            let mut earthworks = Vec::new();
             world.generate_zone_stages(zx, zy, &mut |stage, zone| {
+                let ground = |c: &cw_world::zone::Column| {
+                    c.blocks
+                        .iter()
+                        .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
+                        .map_or(c.height - 1, |i| c.height + i as i32)
+                };
+                if stage == Stage::NativeTerrain {
+                    native.extend(zone.columns.iter().map(ground));
+                } else if stage == Stage::Terrain {
+                    earthworks.extend(zone.columns.iter().zip(&native).map(|(c, &h)| ground(c) != h));
+                }
                 if stage != Stage::Decor2 {
                     return;
                 }
                 for y in (zy * 256).max(bounds[2])..=(zy * 256 + 255).min(bounds[3]) {
                     for x in (zx * 256).max(bounds[0])..=(zx * 256 + 255).min(bounds[1]) {
                         if (x - cx).abs() < w + 16 && y > cy - h - 16 {
+                            continue;
+                        }
+                        // Natural terrace and boulder passes can legitimately alter the
+                        // raw surface. Exclude only earthworks added by the landmark.
+                        if earthworks[((x & 255) + (y & 255) * 256) as usize] {
                             continue;
                         }
                         // Cube World stores deep ocean columns sparsely. The actual

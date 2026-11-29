@@ -45,8 +45,8 @@
 // before tinting (README.md says `c += darknessColor*(1 - c)`; the bytecode computes
 // `add r2.xyz, -r0, 1` before the multiply by the vertex and material colours).
 //
-// Deliberate deviations from the bytecode: none in the arithmetic. The 10 unrolled point
-// lights are a loop.
+// The Alpha lighting arithmetic is shared by native and expedition surfaces.
+// The ten point lights use a loop. Expedition geometry also supplies face UVs.
 
 struct WorldVsConstants {
     pointLightPositions: array<vec4<f32>, 10>,
@@ -80,6 +80,8 @@ struct WorldVsOut {
     @location(2) texcoord1: vec3<f32>,
     @location(3) texcoord2: vec3<f32>,
     @location(4) texcoord3: vec3<f32>,
+    @location(5) finish_uv: vec2<f32>,
+    @location(6) @interpolate(flat) finish: u32,
 }
 
 // Face index -> object-space normal: 0:+X 1:-X 2:+Y 3:-Y 4:+Z other:-Z
@@ -118,7 +120,14 @@ fn vs_main(in: WorldVertexIn) -> WorldVsOut {
     );
     out.texcoord3 = view_vec;
 
-    let n = face_normal(pos.w);
+    // Object-space UVs avoid the precision loss of sampling at world
+    // coordinates in the millions. XY chunk origins are multiples of 32.
+    let face = in.position.w & 7u;
+    let z = pos.z + f32(in.position.w >> 6u);
+    out.finish_uv = select(select(vec2(pos.x, z), vec2(pos.y, z), face < 2u),
+                           pos.xy, face >= 4u);
+    out.finish = (in.position.w >> 3u) & 7u;
+    let n = face_normal(f32(face));
     let wn = normalize(vec4<f32>(n, 0.0) * vs.worldMatrix);
 
     // Directional light: front * max(n.L, 0) + ambient + back * max(-n.L, 0),

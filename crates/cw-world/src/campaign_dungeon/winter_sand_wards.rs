@@ -30,7 +30,28 @@ fn lamp(b: &mut Outskirts<'_>, [x, y]: Point) {
 // Independent crypts have stepped stone roofs, a burial bench and offerings. The
 // door and the aisle are open on the side facing the processional street.
 fn tomb(b: &mut Outskirts<'_>, [x, y]: Point, [rx, ry]: Point, high: i32, door: Point) {
+    let stone = crate::surface::Finish::Sandstone;
     let z = b.pad([x, y], [rx + 1, ry + 1], SHALE);
+    let threshold = [x + door[0] * rx, y + door[1] * ry];
+    b.front_steps(threshold, door, z, stone.apply(SHALE));
+    let across = [door[1], -door[0]];
+    // Carved jambs, broad lintels, and a stepped brow stand proud of the wall.
+    for side in [-3, 3] {
+        let p = offset(offset(threshold, door, 1), across, side);
+        b.slab([p[0], p[1], z + 1], [p[0], p[1], z + 5], stone.apply(SHALE));
+        let q = offset(p, across, side.signum());
+        b.slab([p[0], p[1], z + 1], [q[0], q[1], z + 2], stone.apply(LIME));
+    }
+    for level in 0..3 {
+        let radius = 4 - level;
+        let a = offset(offset(threshold, door, 1), across, -radius);
+        let c = offset(a, across, 2 * radius);
+        b.slab(
+            [a[0], a[1], z + 6 + level],
+            [c[0], c[1], z + 6 + level],
+            stone.apply(if level == 1 { SHALE } else { LIME }),
+        );
+    }
     for dx in -rx..=rx {
         for dy in -ry..=ry {
             if dx.abs() != rx && dy.abs() != ry {
@@ -41,7 +62,7 @@ fn tomb(b: &mut Outskirts<'_>, [x, y]: Point, [rx, ry]: Point, high: i32, door: 
             b.slab(
                 [x + dx, y + dy, z + if entry { 6 } else { 1 }],
                 [x + dx, y + dy, z + high],
-                SHALE,
+                stone.apply(SHALE),
             );
         }
     }

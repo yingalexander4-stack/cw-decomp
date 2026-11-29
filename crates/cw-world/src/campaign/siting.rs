@@ -1,6 +1,8 @@
 //! Survey candidate zones before the innkeeper publishes any destination. Only the
 //! native region records and terrain functions are needed, not a generated voxel zone.
 mod approach;
+#[cfg(test)]
+mod generation_tests;
 
 use super::{Chapter, Dungeon, biome_center, region, regional_chapter};
 use crate::{
@@ -731,7 +733,7 @@ mod tests {
     use super::*;
     use crate::{generate::Stage, zone::Zone};
 
-    fn ground_surface(z: &Zone, x: i32, y: i32) -> i32 {
+    pub(super) fn ground_surface(z: &Zone, x: i32, y: i32) -> i32 {
         let c = z.column(x, y);
         c.height
             + c.blocks
@@ -770,18 +772,23 @@ mod tests {
         }
         let (mut interior, mut rim) = (Vec::new(), Vec::new());
         for ((zx, zy), points) in samples {
-            let mut native = Vec::new();
+            let mut native = vec![[0; 3]; points.len()];
             world.generate_zone_stages(zx, zy, &mut |stage, z| {
-                if stage == Stage::Decor2 {
-                    native.extend(
-                        points
-                            .iter()
-                            .map(|([a, b], _)| ground_surface(z, cx + a, cy + b)),
-                    );
+                let sample = match stage {
+                    Stage::NativeTerrain => 0,
+                    Stage::Terrain => 1,
+                    Stage::Decor2 => 2,
+                    _ => return,
+                };
+                for (([dx, dy], _), heights) in points.iter().zip(&mut native) {
+                    heights[sample] = ground_surface(z, cx + dx, cy + dy);
                 }
             });
             let zone = world.zone(zx, zy).unwrap();
-            for (([dx, dy], is_rim), before) in points.into_iter().zip(native) {
+            for (([dx, dy], is_rim), [original, graded, decorated]) in points.into_iter().zip(native) {
+                // Where the earthworks left the ground untouched, the native
+                // trees and rocks placed afterwards are part of the reference.
+                let before = if graded == original { decorated } else { original };
                 let after = ground_surface(zone, cx + dx, cy + dy);
                 if is_rim {
                     rim.push(([dx, dy], before, after));
@@ -962,7 +969,7 @@ mod tests {
                 }
             }
             world.generate_zone_stages(zx, zy, &mut |stage, z| {
-                if stage != Stage::Terrain {
+                if stage != Stage::NativeTerrain {
                     return;
                 }
                 for &(x, y, expected, water) in &samples {
@@ -1133,10 +1140,13 @@ mod tests {
                 let terrain = world.zone(zx, zy).unwrap();
                 let [x, y] = site.entrance();
                 let arrival = ground_surface(terrain, x, y);
+                // A pearl fishery builds its piers on the existing inlet. Its rim
+                // follows the native bed and shore, including the submerged reef.
+                let natural_shore = f.follows_terrain() || (slot, site.variant) == (0, 3);
                 let mut rim: Vec<_> = native_rim
                     .into_iter()
                     .map(|(_, native, after)| {
-                        let expected = if f.follows_terrain() { native } else { f.floor };
+                        let expected = if natural_shore { native } else { f.floor };
                         (after - expected).abs()
                     })
                     .collect();
@@ -1187,7 +1197,7 @@ mod tests {
             let mut world = World::new(seed);
             let mut heights = Vec::new();
             world.generate_zone_stages(zx, zy, &mut |stage, z| {
-                if stage == Stage::Decor2 {
+                if stage == Stage::NativeTerrain {
                     for dx in (-w..=w).step_by(3) {
                         for dy in (-h..=h).step_by(3) {
                             heights.push(ground_surface(z, cx + dx, cy + dy));

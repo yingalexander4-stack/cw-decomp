@@ -106,6 +106,52 @@ fn three_blocks_face_counts() {
 }
 
 #[test]
+fn architectural_finishes_share_a_course_across_adjacent_chunks() {
+    use cw_world::surface::Finish;
+    let mut zone = flat_zone(ZX, ZY);
+    // A lower strip of ground gives the right chunk a different slab origin.
+    for x in X0 + 40..X0 + 45 {
+        for y in BY..BY + 5 {
+            zone.column_mut(x, y).height = -4;
+        }
+    }
+    for (i, finish) in [Finish::Ashlar, Finish::Sandstone, Finish::Planks, Finish::Iron, Finish::Obsidian].into_iter().enumerate() {
+        let block = finish.apply([189, 155, 110, 0x81]);
+        assert_eq!(block[3] & !31, 0x80);
+        for x in X0 + 31..=X0 + 32 {
+            put(&mut zone, x, BY + 2 * i as i32, 5, block);
+        }
+        for kind in [0, 2, 3, 7, 8, 13] {
+            let special = [18, 24, 73, kind | 0x40];
+            assert_eq!(finish.apply(special), special);
+            assert_eq!(Finish::face_slot(special), 0);
+        }
+    }
+    let mut world = World::new(1234);
+    world.insert_zone(zone);
+    let builds = [CX, CX + 1].map(|cx| build_chunk_mesh(&mut world, cx, CY, false).unwrap());
+    assert_ne!(builds[0].min_z.rem_euclid(4), builds[1].min_z.rem_euclid(4));
+    for build in builds {
+        let mut counts = [0; 5];
+        for slab in &build.buffers {
+            for quad in slab.vertices.chunks_exact(4) {
+                let code = quad[0].pos[3];
+                let slot = (code >> 3) & 7;
+                if slot == 0 {
+                    assert_eq!(code, quad[0].face());
+                    continue;
+                }
+                assert!(quad.iter().all(|v| v.pos[3] == code && v.face() < 6));
+                assert_eq!(i32::from(code >> 6), slab.base_z.rem_euclid(4));
+                counts[usize::from(slot - 1)] += 1;
+            }
+        }
+        // A joined pair crosses the seam. Five external faces remain on each side.
+        assert_eq!(counts, [5; 5]);
+    }
+}
+
+#[test]
 fn three_blocks_light_values() {
     let mut world = three_block_world(|_| {});
     let build = build_chunk_mesh(&mut world, CX, CY, false).unwrap();

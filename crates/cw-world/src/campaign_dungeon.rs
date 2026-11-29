@@ -20,7 +20,12 @@ mod lighting;
 mod landscape;
 mod lavalands;
 pub mod pottery;
+mod ramparts;
 mod region_decor;
+mod roofscape;
+mod earthworks;
+mod harbour_bed;
+pub(crate) use earthworks::prepare_ground;
 mod sand_ice;
 pub mod treasure;
 
@@ -872,11 +877,15 @@ impl Builder<'_> {
                         self.put(x,y,z, if z==height { t.trim } else { t.wall });
                     }
                 }
-                self.put(x, y, top, shade(t.accent, (dy.div_euclid(3).rem_euclid(3)*3) as i16));
+                let finish = if slot<2 { crate::surface::Finish::Planks } else if matches!(roof,Roof::Gable) {crate::surface::Finish::Iron} else {crate::surface::Finish::Ashlar};
+                self.put(x, y, top, finish.apply(shade(t.accent, (dy.div_euclid(3).rem_euclid(3)*3) as i16)));
                 if (side || end) && matches!(roof, Roof::Battlement) && (dx+dy).rem_euclid(6) < 3 {
                     self.slab([x,y,top+1],[x,y,top+3], t.trim);
                 }
             }
+        }
+        if !boss {
+            self.crown_garrison(slot, room, [cx,cy], [w,l], height, roof);
         }
     }
 
@@ -893,39 +902,7 @@ impl Builder<'_> {
 
     fn enclosure(&mut self, slot: usize, timber: bool) {
         let [w, h] = GRASSLANDS_SIZES[slot];
-        for axis in [0, 1] {
-            let end = [w, h][axis];
-            let side = [h, w][axis];
-            for k in -end..=end {
-                for sign in [-1, 1] {
-                    if axis == 0 && sign < 0 && k.abs() < 7 {
-                        continue;
-                    }
-                    let (x, y) = if axis == 0 {
-                        (k, sign * side)
-                    } else {
-                        (sign * side, k)
-                    };
-                    let z = if timber {
-                        8 + (k & 3)
-                    } else {
-                        11 + if k.rem_euclid(6) < 3 { 3 } else { 0 }
-                    };
-                    self.slab(
-                        [x, y, 1],
-                        [x, y, z],
-                        if timber && k % 4 == 0 {
-                            self.t.trim
-                        } else {
-                            self.t.wall
-                        },
-                    );
-                    if !timber {
-                        self.put(x, y, 10, self.t.trim);
-                    }
-                }
-            }
-        }
+        self.curtain_wall([w, h], timber);
         for sx in [-1, 1] {
             for sy in [-1, 1] {
                 self.tower(
@@ -955,10 +932,7 @@ impl Builder<'_> {
             );
         }
         self.level_lot([0, -h + 5], [19, 9]);
-        self.slab([-8, -h, 10], [8, -h + 2, 13], self.t.trim);
-        for x in (-7..=7).step_by(2) {
-            self.slab([x, -h + 1, 8], [x, -h + 1, 10], self.t.accent);
-        }
+        self.gatehouse_entrance(h, timber);
     }
 
     fn palm(&mut self, x: i32, y: i32) {
@@ -1002,7 +976,7 @@ impl Builder<'_> {
                 } else {
                     shade(t.trim, (((r - d) / 4 % 3) - 1) as i16 * 5)
                 };
-                self.slab([x, y, z], [x, y, z + 1], cap);
+                self.slab([x, y, z], [x, y, z + 1], crate::surface::Finish::Sandstone.apply(cap));
                 if d % 4 == 0 && d < r {
                     self.slab([x, y, z - 3], [x, y, z], t.wall);
                 }
@@ -1208,88 +1182,8 @@ fn terrain_surface(zone: &Zone, x: i32, y: i32) -> i32 {
     col.height + last.map_or(-1, |i| i as i32)
 }
 
-/// Blend the plinth into the existing hillside. Move each native column together
-/// with its soil, canopy and decorations; the apron retains its biome surface.
-fn terrace(zone: &mut Zone, cx: i32, cy: i32, floor: i32, chapter: usize, extent: [i32; 2]) {
-    let [w, h] = extent;
-    let width = crate::campaign::SHOULDER;
-    let earth: Block = [
-        [128, 98, 65, 6],
-        [172, 126, 75, 6],
-        [132, 144, 160, 6],
-        [106, 80, 56, 6],
-        [153, 132, 95, 6],
-        [87, 66, 72, 6],
-    ][chapter];
-    // Work in absolute coordinates across zone seams. Each loaded zone writes
-    // only its own columns, independently of which neighbour generated first.
-    let [x0, y0] = [zone.x * 256 - cx, zone.y * 256 - cy];
-    let mut shifts = vec![0i32; 256 * 256];
-    for x in x0.max(-w-width)..=(x0+255).min(w+width) {
-        for y in y0.max(-h-width)..=(y0+255).min(h+width) {
-            let distance =
-                (((x.abs() - w).max(0).pow(2) + (y.abs() - h).max(0).pow(2)) as f32).sqrt();
-            if (distance == 0.0 && chapter != 4) || distance >= width as f32 {
-                continue;
-            }
-            let bx = cx + x;
-            let by = cy + y;
-            // On a shore we move the seabed or island soil, keeping the
-            // waterline at the Alpha's sea level across every column.
-            let top = if chapter == 4 { terrain_surface(zone, bx, by) } else { surface(zone, bx, by) };
-            let t = distance / width as f32;
-            let influence = 1.0 - t * t * (3.0 - 2.0 * t);
-            let delta = ((floor - top) as f32 * influence).round() as i32;
-            if delta == 0 || chapter != 4 && top == 0 && (floor - top).abs() <= 2 {
-                continue;
-            }
-            let col = zone.column_mut(bx, by);
-            if chapter == 4 && top < 0 {
-                col.blocks.truncate((top + 1 - col.height).max(0) as usize);
-            }
-            // The Alpha represents everything beneath a column by uniform grey stone.
-            // Supply an actual soil profile where the lowering cuts through the slope.
-            let depth = (col.height - (top - 6)).clamp(0, 7);
-            if depth > 0 {
-                col.resize(col.blocks.len() as i32 + depth, depth);
-                col.blocks[..depth as usize].fill(earth);
-            }
-            col.height += delta;
-            col.f14 += delta;
-            if chapter == 4 {
-                let bed = top + delta;
-                if bed >= 0 && top < 0 {
-                    col.set_raw(bed-col.height, [183, 162, 119, 1]);
-                } else if bed < 0 {
-                    // Fill water to z=0 even where the old surface was land.
-                    col.blocks.truncate((bed-col.height+1).max(0) as usize);
-                    col.blocks.resize((1-col.height).max(0) as usize, crate::zone::WATER_BLOCK);
-                }
-            }
-            shifts[((bx & 255) + (by & 255) * 256) as usize] = delta;
-        }
-    }
-    let lift = |x: i64, y: i64| {
-        let col = (((x >> 16) & 255) + ((y >> 16) & 255) * 256) as usize;
-        i64::from(shifts[col]) << 16
-    };
-    for s in &mut zone.spawns {
-        s.z += lift(s.x, s.y);
-    }
-    for s in &mut zone.statics {
-        s.z += lift(s.x, s.y);
-    }
-    for it in &mut zone.items {
-        it.z += lift(it.x, it.y);
-    }
-    for p in &mut zone.props {
-        p.z += lift(p.x, p.y);
-    }
-}
-
-pub(crate) fn install(world: &mut World, zone: &mut Zone) {
+pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::campaign::Foundation) {
     let seed = world.seeds.seed();
-    let Some(site_plan) = crate::campaign::foundation(seed, zone.x, zone.y) else { return };
     let [sx, sy] = site_plan.zone;
     let Some((chapter, slot)) = dungeon_at(seed, sx, sy) else { return };
     let dungeon = chapters(seed)[chapter].dungeons[slot];
@@ -1299,13 +1193,11 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     let [cx, cy] = dungeon.center();
     let [w, h] = site_plan.half_size;
     let ship = site == 13;
+    let fishery = (site, dungeon.variant) == (12, 3);
     let floor = if ship { 10 } else { site_plan.floor };
-    if !ship && !site_plan.follows_terrain() && zone.record.kind == 0 {
-        terrace(zone, cx, cy, floor, chapter, [w, h]);
-    }
     if [zone.x, zone.y] != site_plan.zone {
-        let native_props = landscape::driveway(zone, &dungeon, &site_plan, zone.props.len());
-        outskirts::install(world, zone, &dungeon, &site_plan, native_props);
+        let native_props = landscape::driveway(zone, &dungeon, site_plan, zone.props.len());
+        outskirts::install(world, zone, &dungeon, site_plan, native_props);
         if zone.campaign_site.is_some() { restore_previous_rooms(world, zone, site); }
         return;
     }
@@ -1326,7 +1218,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     let mut statics = std::mem::take(&mut zone.statics);
     let mut items = std::mem::take(&mut zone.items);
     let relocate = |x: &mut i64, y: i64, z: &mut i64| {
-        if !site_plan.follows_terrain() && inside(*x, y) {
+        if !site_plan.follows_terrain() && !fishery && inside(*x, y) {
             let bx = if (*x >> 16) < cx as i64 {
                 cx - w - 3
             } else {
@@ -1348,14 +1240,15 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     zone.spawns = spawns;
     zone.statics = statics;
     zone.items = items;
-    if !site_plan.follows_terrain() {
+    if !site_plan.follows_terrain() && !fishery {
         zone.props.retain(|p| !inside(p.x, p.y));
     }
 
     let native_statics = zone.statics.len();
     let mut native_props = zone.props.len();
     let native_land = site_plan.follows_terrain().then(|| zone.columns.clone());
-    let verges = if !ship && native_land.is_none() { landscape::remember_verges(zone,[w,h]) } else { Vec::new() };
+    let shore = fishery.then(|| landscape::remember_shore(zone, [w, h]));
+    let verges = if !ship && !fishery && native_land.is_none() { landscape::remember_verges(zone,[w,h]) } else { Vec::new() };
     let mut build = Builder {
         zone,
         x: cx,
@@ -1380,23 +1273,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
         }
     }
     if ship {
-        // The world can generate an islet, reef or even a tree inside a harbor.
-        // Dredge the keel to a block below the lower deck before laying planks,
-        // keeping the native seabed wherever it is already deep enough.
-        for y in -approach_y..=h + 1 {
-            let width = if y < -h { 6 } else { w + 1 };
-            for x in -width..=width {
-                let c = build.zone.column_mut(cx + x, cy + y);
-                let bed = (floor - 11).min(-1);
-                if c.height > bed {
-                    c.height = bed;
-                    c.blocks.clear();
-                }
-                c.blocks.truncate((bed + 1 - c.height).max(0) as usize);
-                c.blocks
-                    .resize((-c.height + 1).max(0) as usize, crate::zone::WATER_BLOCK);
-            }
-        }
+        // Reconcile any native features written into the surveyed berth after the terrain pass.
+        harbour_bed::dredge(build.zone, [cx, cy], [w, h], floor);
     }
     // The boarding plank starts at water level. On land the ramp meets the
     // actual untouched column at its foot, including on a mountain slope.
@@ -1464,6 +1342,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             );
         }
     }
+    if (site, dungeon.variant) == (16, 1) {
+        lavalands::cut_track_beds(&mut build, &halls);
+    }
     for (room, hall) in halls.iter().enumerate() {
         build.furnish_hall(site, dungeon.variant, room, hall, room + 1 == count);
     }
@@ -1498,6 +1379,10 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             build.stitch_approach(y, top);
             build.floor_lane(&entrance_path, top - floor, stations[0][2]);
         }
+    }
+    if let (Some(shore), Some(marks)) = (shore, build.marked.as_deref()) {
+        let shifts = landscape::restore_shore(build.zone, marks, shore, floor);
+        native_props = contour::fit_native(build.zone, marks, &shifts, native_props, native_statics);
     }
     for (room, &[rx, ry, rz]) in stations.iter().enumerate() {
         let boss_room = room + 1 == count;
@@ -1567,8 +1452,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     pottery::install(world, &mut build, dungeon);
     set_boss_gate(build.zone, world.visible_dungeon_access().is_open(chapter, slot));
     world.rng = rng;
-    let native_props = landscape::driveway(zone, &dungeon, &site_plan, native_props);
-    outskirts::install(world, zone, &dungeon, &site_plan, native_props);
+    let native_props = landscape::driveway(zone, &dungeon, site_plan, native_props);
+    outskirts::install(world, zone, &dungeon, site_plan, native_props);
     // Restore only the authored encounter records from the old site's save.
     // The new zone's own blob, if present, is applied after generation and wins.
     restore_previous_rooms(world, zone, site);

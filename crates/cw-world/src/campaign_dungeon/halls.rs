@@ -1,5 +1,7 @@
 //! The authored routes place landmarks and stairs. These plans reserve a full fighting
 //! room at each retained landmark and join its actual doorways at floor height.
+mod walls;
+
 use super::{Builder, gate, guard_count, shade};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -482,6 +484,9 @@ impl Builder<'_> {
                 hall.radii,
                 boss,
             );
+        }
+        if enclosed(site, variant, room) {
+            walls::dress(self, site, variant, room, hall, boss);
         }
         super::furnishings::furnish(
             self,

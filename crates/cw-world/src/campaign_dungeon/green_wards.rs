@@ -1,7 +1,7 @@
 //! The outlying sawyers, ferrymen, traders and fishers have their own streets
 //! and work yards. Distances between streets follow the size of the village;
 //! buildings, boats and their fittings stay at the same scale as their owners.
-use super::{outskirts::Outskirts, shade, Block};
+use super::{Block, outskirts::Outskirts, shade};
 
 type Point = [i32; 2];
 const BARK: Block = [93, 69, 49, 1];
@@ -127,26 +127,28 @@ fn dwelling(
     };
     let overhang = if site == 9 { 4 } else { 3 };
     if site != 1 || i % 2 == 0 {
+        // An uphill doorstep can rise several blocks under the outer edge of
+        // the canopy. Keep the full headroom through the last covered tread.
+        let [tx, ty] = face.point(0, deep + 7);
+        let rise = (b.ground(tx, ty) - floor).max(0);
+        let cover = floor + 6 + (rise as f32 * overhang as f32 / 7.).round() as i32;
         for u in -wide + 1..wide {
             let cloth = if site == 11 && (u + wide) / 2 % 2 == 0 {
                 CANVAS
             } else {
                 canopy
             };
-            face.slab(
-                b,
-                [u, deep + 1, floor + 6],
-                [u, deep + overhang, floor + 6],
-                cloth,
-            );
+            face.slab(b, [u, deep + 1, cover], [u, deep + overhang, cover], cloth);
         }
         for u in [-wide + 1, wide - 1] {
-            face.slab(
-                b,
-                [u, deep + overhang, floor],
-                [u, deep + overhang, floor + 5],
-                BARK,
-            );
+            for v in [1, overhang] {
+                face.slab(
+                    b,
+                    [u, deep + v, floor - v + 1],
+                    [u, deep + v, cover - 1],
+                    BARK,
+                );
+            }
         }
     }
     if site == 1 {
@@ -515,8 +517,9 @@ fn on_lane(
     let front = f.at(origin);
     let depth = if larger { 7 } else { 5 };
     let center = front.point(0, bank * (depth + 7));
-    let stoop = front.point(0, bank * 7);
-    b.street(&[origin, stoop], 2, road_material(site));
+    // The two facing thresholds meet at the same street center. Each house
+    // grades its own half; grading across the center again for the second house
+    // would cut away the first home's last pair of steps.
     dwelling(b, site, f, center, -bank, index, larger);
 }
 

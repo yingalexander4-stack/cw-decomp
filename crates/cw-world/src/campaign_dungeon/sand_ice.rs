@@ -1272,6 +1272,7 @@ fn icefall(b: &mut Builder<'_>) {
     b.flag(13, 81, 19, 14);
 }
 fn winter_halls(b: &mut Builder<'_>, variant: usize) {
+    use crate::surface::Finish;
     let p = rooms(7, variant);
     let t = b.t;
     let branches = if variant == 1 {
@@ -1286,6 +1287,9 @@ fn winter_halls(b: &mut Builder<'_>, variant: usize) {
         for cx in [-40, 38] {
             for x in -16i32..=16 {
                 for y in -57i32..=57 {
+                    if x.abs() <= 14 && y.abs() <= 54 {
+                        stand(b, cx + x, y, 0, TIMBER);
+                    }
                     let wall = x.abs() == 14 || y.abs() == 54;
                     if wall {
                         let (d, _) = roads.nearest(cx + x, y);
@@ -1302,11 +1306,28 @@ fn winter_halls(b: &mut Builder<'_>, variant: usize) {
                     }
                 }
             }
+            // Paired braces carry the ridge above the feast floor. The iron
+            // hanger sits over the smoke opening at the center of each lodge.
+            for y in [-39, -13, 13, 39] {
+                for side in [-1, 1] {
+                    b.beam([cx + 13 * side, y, 11], [cx + 6 * side, y, 20], 1, TIMBER);
+                }
+                b.slab([cx - 13, y, 12], [cx + 13, y + 1, 12], TIMBER);
+            }
+            b.slab([cx - 7, -1, 15], [cx + 7, 0, 16], TIMBER);
+            let forged = Finish::Iron.apply([70, 66, 67, 1]);
+            for dx in [-4, 4] {
+                b.slab([cx + dx, -1, 10], [cx + dx, -1, 14], forged);
+            }
+            b.slab([cx - 4, -1, 10], [cx + 4, -1, 10], forged);
             for side in [-1, 1] {
                 b.beam([cx, side * 55, 28], [cx, side * 62, 35], 1, TIMBER);
             }
         }
-        for x in -23..=22 {
+        for x in -25i32..=23 {
+            for y in -7..=-1 {
+                stand(b, x, y, 0, TIMBER);
+            }
             b.slab([x, -7, 12], [x, -1, 13], TIMBER);
             if x % 10 == 0 {
                 for y in [-7, -1] {
@@ -1345,4 +1366,77 @@ fn winter_halls(b: &mut Builder<'_>, variant: usize) {
         }
     }
     road_floor(b, 7, p, &roads, t.trim);
+    if variant == 1 {
+        // Carry the floor through the doorways and beneath the covered walk. The
+        // open judging ring outside keeps its snow; the route through the hall is dry.
+        for x in -25i32..=23 {
+            let wood = if x.rem_euclid(5) == 0 {
+                TIMBER
+            } else {
+                [147, 108, 75, 1]
+            };
+            b.slab([x, -7, 0], [x, -1, 0], Finish::Planks.apply(wood));
+        }
+        for cx in [-40, 38] {
+            for x in -14i32..=14 {
+                let across = (x + 14).div_euclid(2);
+                for y in -54i32..=54 {
+                    let bond = (y + 5 * (across & 1)).div_euclid(12);
+                    let shade_by = ((across + bond).rem_euclid(4) * 3) as i16;
+                    let material = if x.abs() == 14 || y.abs() == 54 {
+                        Finish::Ashlar.apply(STONE)
+                    } else {
+                        Finish::Planks.apply(shade([133, 98, 68, 1], shade_by))
+                    };
+                    b.put(cx + x, y, 0, material);
+                }
+            }
+            for dx in -2i32..=2 {
+                for dy in -4i32..=4 {
+                    let hearth = if dx.abs() == 2 || dy.abs() == 4 {
+                        STONE
+                    } else if (dx + dy).rem_euclid(3) == 0 {
+                        b.t.light
+                    } else {
+                        [87, 59, 45, 1]
+                    };
+                    b.put(cx + dx, dy, 0, hearth);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod lodge_tests {
+    use crate::{campaign::chapters, surface::Finish, World};
+
+    #[test]
+    fn twin_lodges_keep_snow_in_the_yard_and_hearths_inside() {
+        let mut world = World::new(0);
+        let site = chapters(0)[2].dungeons[1];
+        assert_eq!(site.variant, 1);
+        let [zx, zy] = site.zone;
+        let [cx, cy] = site.center();
+        world.generate_zone(zx, zy);
+        let zone = world.zone(zx, zy).unwrap();
+        let geometry = zone.campaign_site.as_ref().unwrap();
+        let z = geometry.room_bounds(0).unwrap().0[2];
+        let floor_kind = |x, y| zone.block(cx + x, cy + y, z)[3] & 31;
+        for lodge in [-40, 38] {
+            for x in -13..=13 {
+                for y in -53..=53 {
+                    assert!(
+                        !matches!(floor_kind(lodge + x, y), 0 | 2 | 10),
+                        "unfinished floor at {lodge}+{x},{y}"
+                    );
+                }
+            }
+            assert_eq!(floor_kind(lodge, 0), 13);
+        }
+        for (x, y) in [(-29, -19), (50, 19), (0, -4)] {
+            assert_eq!(floor_kind(x, y), Finish::Planks as u8);
+        }
+        assert_eq!(floor_kind(0, 35), 10);
+    }
 }

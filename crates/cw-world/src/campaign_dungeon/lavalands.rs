@@ -1,6 +1,8 @@
 //! Twelve Lavalands expeditions. The first slot explores inhabited volcanic terrain,
 //! the second follows the workings of an industry, and the third leads to a stronghold.
 mod fourth;
+mod railway;
+pub(super) use railway::cut_track_beds;
 
 use super::{Block, Builder, shade};
 use crate::zone::AIR_BLOCK;
@@ -210,6 +212,7 @@ fn rock_shelf(b: &mut Builder<'_>, [cx, cy, top]: Point, radius: [i32; 2], botto
 enum Road {
     Trestle,
     Track,
+    Freight,
     Causeway,
 }
 
@@ -233,16 +236,19 @@ fn way(b: &mut Builder<'_>, a: Point, end: Point, width: i32, road: Road) {
             let slope = ((along - landing) / (length - 2.0 * landing)).clamp(0.0, 1.0);
             let h = a[2] + ((end[2] - a[2]) as f32 * slope).round() as i32;
             let station = along.round() as i32;
+            if !matches!(road, Road::Freight) {
+                b.put(x, y, h - 1, BASALT);
+            }
             let material = match road {
                 Road::Trestle if station.rem_euclid(5) == 0 => shade(WOOD, -18),
                 Road::Trestle => WOOD,
+                Road::Freight => railway::lay_track(b, [x, y, h], across, station),
                 Road::Track if (across.abs() - 2.5).abs() < 0.64 => [137, 129, 123, 1],
                 Road::Track if station.rem_euclid(4) == 0 => WOOD,
                 Road::Track => [88, 71, 68, 1],
                 Road::Causeway if across.abs() >= width as f32 - 1.0 => RUST,
                 Road::Causeway => shade(BASALT, (station.div_euclid(4).rem_euclid(2) * 6) as i16),
             };
-            b.put(x, y, h - 1, BASALT);
             b.put(x, y, h, material);
             b.slab([x, y, h + 1], [x, y, h + 9], AIR_BLOCK);
         }
@@ -1032,7 +1038,7 @@ fn railway(b: &mut Builder<'_>) {
         (RAIL[8], [-2, 45, 16]),
         ([-2, 45, 16], RAIL[9]),
     ] {
-        way(b, a, e, 4, Road::Track);
+        way(b, a, e, 4, Road::Freight);
     }
     for (x, y, z) in [(45, -68, 4), (-62, -52, 4), (9, 37, 14)] {
         for s in [-1, 1] {
@@ -1057,7 +1063,11 @@ fn railway(b: &mut Builder<'_>) {
         for dy in -20i32..=20 {
             let d = dx * dx + dy * dy;
             if d <= 400 {
-                let material = if d > 320 || dy.abs() == 4 { IRON } else { WOOD };
+                let material = if d > 320 {
+                    crate::surface::Finish::Iron.apply(IRON)
+                } else {
+                    crate::surface::Finish::Planks.apply(WOOD)
+                };
                 b.put(cx + dx, cy + dy, z, material);
             }
         }
@@ -1085,7 +1095,8 @@ fn railway(b: &mut Builder<'_>) {
             );
         }
     }
-    route(b, [0, -103, 0], &RAIL, 5, Road::Track);
+    route(b, [0, -103, 0], &RAIL, 5, Road::Freight);
+    railway::freight_yard(b);
 }
 
 /// The sulfur works extends between coloured mineral pools. Pipe bridges, boiler

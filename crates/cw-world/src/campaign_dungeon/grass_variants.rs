@@ -566,14 +566,25 @@ fn quarry(b: &mut Builder<'_>) {
     }
 }
 fn stone_wall(b: &mut Builder<'_>, a: Point, c: Point, h: i32) {
+    use crate::surface::Finish;
+    let stone = Finish::Ashlar.apply(STONE);
+    let coping = Finish::Ashlar.apply(MORTAR);
     let len = (c[0] - a[0]).abs().max((c[1] - a[1]).abs()).max(1);
     for j in 0..=len {
         let x = a[0] + (c[0] - a[0]) * j / len;
         let y = a[1] + (c[1] - a[1]) * j / len;
         let z = a[2] + (c[2] - a[2]) * j / len;
-        b.slab([x - 1, y - 1, z], [x + 1, y + 1, z + h], STONE);
+        b.slab([x - 1, y - 1, z], [x + 1, y + 1, z + h], stone);
         if j % 8 < 4 {
-            b.slab([x - 1, y - 1, z + h + 1], [x + 1, y + 1, z + h + 3], MORTAR);
+            b.slab([x - 1, y - 1, z + h + 1], [x + 1, y + 1, z + h + 3], coping);
+        }
+        // The stepped feet visibly anchor the curtain to its hillside. Keep the
+        // ends clear where the lane rounds a tower or passes between two walls.
+        if j >= 8 && j + 8 <= len && j % 18 == 9 {
+            b.slab([x - 3, y - 3, z - 3], [x + 3, y + 3, z + 2], stone);
+            b.slab([x - 3, y - 3, z + 3], [x + 3, y + 3, z + 3], coping);
+            b.slab([x - 2, y - 2, z + 4], [x + 2, y + 2, z + h - 2], stone);
+            b.slab([x - 2, y - 2, z + h - 1], [x + 2, y + 2, z + h - 1], coping);
         }
     }
 }

@@ -57,9 +57,9 @@ impl WorldVertex {
         [(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]
     }
 
-    /// The face index in `pos[3]`.
+    /// The low three bits of the packed face byte are its axis and sign.
     pub fn face(&self) -> u8 {
-        self.pos[3]
+        self.pos[3] & 7
     }
 }
 
@@ -297,7 +297,7 @@ enum Target {
 /// One quad: the six indices first (`FUN_0046eeb0`, or inlined for the x faces), then the four
 /// vertices, each lit by [`vertex_light`] at its world corner (`Cube.exe 0x0049ef4c..` for -x).
 #[allow(clippy::too_many_arguments)]
-fn emit_quad(world: &World, slab: &mut ChunkMesh, target: Target, face: usize, world_pos: [i32; 3], local: [i32; 3], color: [f32; 4]) {
+fn emit_quad(world: &World, slab: &mut ChunkMesh, target: Target, face: usize, finish_bits: u8, world_pos: [i32; 3], local: [i32; 3], color: [f32; 4]) {
     let (normal, corners) = FACES[face];
     let base = slab.vertices.len() as u32;
     let idx = match target {
@@ -307,7 +307,9 @@ fn emit_quad(world: &World, slab: &mut ChunkMesh, target: Target, face: usize, w
     idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     for c in corners {
         let lit = vertex_light(world, world_pos[0] + c[0], world_pos[1] + c[1], world_pos[2] + c[2], color, normal, false);
-        slab.vertices.push(cube_vertex([local[0] + c[0], local[1] + c[1], local[2] + c[2]], normal, lit));
+        let mut vertex = cube_vertex([local[0] + c[0], local[1] + c[1], local[2] + c[2]], normal, lit);
+        vertex.pos[3] |= finish_bits;
+        slab.vertices.push(vertex);
     }
 }
 
@@ -366,6 +368,12 @@ fn mesh_column(world: &World, slabs: &mut [ChunkMesh], x0: i32, y0: i32, x: i32,
         }
         // Every face lies in the slab of its block; exposed blocks are always within
         // [min_z, max_z], so the index is in range whenever a face is emitted.
+        let material = cw_world::surface::Finish::face_slot(b);
+        // Keep native vertices byte-identical. For a built finish, bits 6–7
+        // carry the slab height modulo four so courses line up across chunks.
+        let finish_bits = if material == 0 { 0 } else {
+            (material << 3) | ((base_z.rem_euclid(4) as u8) << 6)
+        };
         let wp = [x, y, z];
         let local = [x - x0, y - y0, z - base_z];
         let neighbours = [(x - 1, y, z), (x + 1, y, z), (x, y - 1, z), (x, y + 1, z), (x, y, z - 1), (x, y, z + 1)];
@@ -378,9 +386,9 @@ fn mesh_column(world: &World, slabs: &mut [ChunkMesh], x0: i32, y0: i32, x: i32,
             if face == 5 && t == 3 && nb[3] & 0x1f == 0 {
                 // 0x004a01f0..0x004a0588: a type-3 block under open air (not water) gets an extra
                 // top quad in the second buffer, coloured (0, 0, 1, 1), before its normal one.
-                emit_quad(world, slab, Target::Second, face, wp, local, [0.0, 0.0, 1.0, 1.0]);
+                emit_quad(world, slab, Target::Second, face, 0, wp, local, [0.0, 0.0, 1.0, 1.0]);
             }
-            emit_quad(world, slab, target, face, wp, local, color);
+            emit_quad(world, slab, target, face, finish_bits, wp, local, color);
         }
     }
 }

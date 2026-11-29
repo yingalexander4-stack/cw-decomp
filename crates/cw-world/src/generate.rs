@@ -105,6 +105,9 @@ impl World {
         if self.zone(zx, zy).is_some() {
             return;
         }
+        // The atlas fixes all 18 layouts before the first voxel zone is built.
+        // Use the same site and surveyed elevations in this zone and its neighbours.
+        let foundation = self.campaign_terrain.then(|| crate::campaign::foundation(self.seeds.seed(), zx, zy)).flatten();
         let mut zone = Zone::new(zx, zy);
         let seed188 = self.seeds.at(0x800188);
         self.rng.seed(seed188.wrapping_add(zy.wrapping_mul(0x10000)).wrapping_add(zx) as u32);
@@ -337,6 +340,11 @@ impl World {
         zone.stats = stats;
         drop(heights);
         zone.record = self.region(rx, ry).expect("region exists").zones[((zx & 63) * 64 + (zy & 63)) as usize];
+        on_stage(Stage::NativeTerrain, &zone);
+        let earthworks = foundation.as_ref().map_or_else(Vec::new, |site| {
+            crate::campaign_dungeon::prepare_ground(self.seeds.seed(), &mut zone, site)
+        });
+        let grade_at = |x: i32, y: i32| earthworks.get(((x & 255) + (y & 255) * 256) as usize).copied().unwrap_or(0);
         on_stage(Stage::Terrain, &zone);
 
         // Positions of placed features (the `std::list` at generateZone's local_137c), in 16.16
@@ -355,7 +363,10 @@ impl World {
         let cell_center = ((cell.x / 65536) as i32, (cell.y / 65536) as i32);
         let center_in_zone = div_trunc(cell_center.0, 256) == zx && div_trunc(cell_center.1, 256) == zy;
 
-        let foundation = self.campaign_terrain.then(|| crate::campaign::foundation(self.seeds.seed(), zx, zy)).flatten();
+        let landing_zone = self.campaign_terrain && crate::campaign_encounter::landing_zone(self.seeds.seed(), &zone);
+        if foundation.is_some() || landing_zone {
+            zone.site_trees = Some(Box::default());
+        }
         let clear_of_dungeon = |px, py, sx, sy| !foundation.as_ref().is_some_and(|f| f.intersects_rock(px, py, sx, sy));
         // Boulder field (cell kind 6): a 3x3 grid across the zone (the loop counters are
         // `float*` locals in the decompilation, so their `+ 0x40` step is 256).
@@ -390,7 +401,9 @@ impl World {
             let (px, py) = (x0 + 128, y0 + 128);
             let r = self.rng.rand();
             let z = zone.top(px, py);
-            self.place_boulder(&mut zone, px, py, z, 100, 100, r % 100 + 100);
+            if clear_of_dungeon(px, py, 100, 100) {
+                self.place_boulder(&mut zone, px, py, z, 100, 100, r % 100 + 100);
+            }
             placed_landmark = true;
         } else if cell.kind == 12 && center_in_zone {
             // One huge tree at the zone centre.
@@ -444,11 +457,12 @@ impl World {
                 let bh = self.base_height(x, y);
                 let bh0 = if bh < 0.0 { 0.0 } else { bh };
                 let inv = 1.0 - k;
-                let h1 = (bh0 + 1.0) as i32;
+                let grade = grade_at(x, y);
+                let h1 = (bh0 + 1.0) as i32 + grade;
                 let e = 1.0 - inv * inv * inv;
                 let yd = f64::from(y);
                 let n = noise(xd * 0.02 + 55432.0, yd * 0.02 + 974.0);
-                let mut top = ((n + 1.0) * 4.0 + e * 5.0 + bh0) as i32;
+                let mut top = ((n + 1.0) * 4.0 + e * 5.0 + bh0) as i32 + grade;
                 let b = zone.block(x, y, h1);
                 if b[3] & 0x1f == 0 || b[3] & 0x1f == 2 || b[3] & 0x40 != 0 {
                     continue;
@@ -501,6 +515,13 @@ impl World {
                 if bh < 0.0 {
                     bh = 0.0;
                 }
+                let grade = grade_at(x, y);
+                // Keep the sea at its native waterline. New quays and shores
+                // already hold solid fill or water up to sea level; the old
+                // sea-terrace cutter must not excavate underneath their caps.
+                if grade != 0 && bh < 1.0 {
+                    continue;
+                }
                 let q = (bh as i32 / 5) * 5;
                 let fq = q as f32;
                 let frac = (bh - fq) / 5.0;
@@ -510,8 +531,9 @@ impl World {
                 } else {
                     frac * 2.0
                 };
-                let hq = if t < 0.0 { (fq - t * 5.0) as i32 } else { q };
-                let hstart = ((fq - t * 5.0) + 2.0) as i32;
+                let hq = if t < 0.0 { (fq - t * 5.0) as i32 } else { q } + grade;
+                let q = q + grade;
+                let hstart = ((fq - t * 5.0) + 2.0) as i32 + grade;
                 for h in hstart..=q {
                     if zone.block(x, y, h)[3] & 0x40 == 0 {
                         let inv = 1.0 - t;
@@ -531,7 +553,7 @@ impl World {
                 let inv = 1.0 - k;
                 let k2 = 1.0 - inv * inv * inv;
                 let n = noise(xd * 0.02 + 55432.0, f64::from(y) * 0.02 + 974.0);
-                let top = ((n + 1.0) * 2.0 + k2 * 5.0 + bh) as i32;
+                let top = ((n + 1.0) * 2.0 + k2 * 5.0 + bh) as i32 + grade;
                 for h in hq + 1..top {
                     if zone.block(x, y, h)[3] & 0x40 == 0 {
                         set_block(self, &mut zone, x, y, h, AIR_BLOCK);
@@ -1101,14 +1123,33 @@ impl World {
         }
         // spawnCellNpc 0x0050d260: the cell's saved boss, or with no saved NPC state a
         // wandering group per zone (except the world-spawn zone) of a named world.
-        if self.campaign_terrain {
-            crate::campaign_dungeon::install(self, &mut zone);
+        let mut stand = zone.site_trees.take();
+        if foundation.is_some() {
+            if let Some(trees) = &mut stand {
+                trees.lift(&mut zone);
+            }
+            if let Some(site) = &foundation {
+                crate::campaign_dungeon::install(self, &mut zone, site);
+            }
+            if !landing_zone && let Some(trees) = stand.take() {
+                trees.plant(&mut zone, foundation.as_ref(), &[]);
+            }
         }
         zone.gen_spawn_count = zone.spawns.len(); // zone+0xa0 (0x00521b3e)
         before_cell_npc(self);
         self.spawn_cell_npc(&mut zone);
-        if self.campaign_terrain {
-            crate::campaign_encounter::build_landings(self, &mut zone);
+        if landing_zone {
+            let plans = crate::campaign_encounter::landings(self, &zone);
+            // A native inn needs no construction. Keep its own trees untouched.
+            if !plans.is_empty() || foundation.is_some() {
+                if foundation.is_none() && let Some(trees) = &mut stand {
+                    trees.lift(&mut zone);
+                }
+                crate::campaign_encounter::build_landings(self, &mut zone, &plans);
+                if let Some(trees) = stand {
+                    trees.plant(&mut zone, foundation.as_ref(), &plans);
+                }
+            }
         }
         // The zone's save blob (0x00521bed): ground items, modified blocks, spawn and static
         // state of a previously saved zone, for a named world.
@@ -1272,10 +1313,13 @@ pub(crate) fn near_feature(features: &[(i64, i64, i64)], x: i32, y: i32, limit: 
     })
 }
 
-/// The points of `generateZone` at which the oracle snapshots the original, in order.
+/// Terrain and feature snapshots, in generation order. `NativeTerrain` exposes
+/// the ungraded site survey. The other stages correspond to Alpha oracle hooks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
-    /// After the terrain pass (climate, heights, surface, valleys and lakes).
+    /// Native climate, heights, surface, valleys and lakes, before campaign earthworks.
+    NativeTerrain,
+    /// Finished base terrain, including reserved campaign foundations and their slopes.
     Terrain,
     /// After the boulder and rock placements that depend on the cell kind.
     Features,
@@ -1300,9 +1344,10 @@ pub enum Stage {
 }
 
 impl Stage {
-    /// The oracle's `--stage` name.
+    /// The snapshot name used by zone comparison tools.
     pub fn name(self) -> &'static str {
         match self {
+            Stage::NativeTerrain => "native_terrain",
             Stage::Terrain => "terrain",
             Stage::Features => "features",
             Stage::Layers => "layers",
@@ -1318,7 +1363,7 @@ impl Stage {
     }
 
     pub fn from_name(name: &str) -> Option<Stage> {
-        [Stage::Terrain, Stage::Features, Stage::Layers, Stage::Terraces, Stage::Dungeons, Stage::Decor1, Stage::Trees, Stage::Creatures, Stage::Decor2, Stage::Appearance, Stage::Full].into_iter().find(|s| s.name() == name)
+        [Stage::NativeTerrain, Stage::Terrain, Stage::Features, Stage::Layers, Stage::Terraces, Stage::Dungeons, Stage::Decor1, Stage::Trees, Stage::Creatures, Stage::Decor2, Stage::Appearance, Stage::Full].into_iter().find(|s| s.name() == name)
     }
 }
 

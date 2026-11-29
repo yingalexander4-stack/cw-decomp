@@ -3,6 +3,28 @@
 mod landmarks;
 mod scenes;
 
+pub(super) fn decoration_alignment(room: usize, variant: usize, site: usize, map_x: i32) -> usize {
+    (room + variant + site + (map_x >> 8).rem_euclid(4) as usize) % 4
+}
+
+/// Horizontal centre of a tapestry or glazed panel, measured clockwise around
+/// this face. The mason leaves a flat backing for the weaver or tile setter.
+pub(super) fn panel_center(
+    site: usize,
+    room: usize,
+    span: i32,
+    alignment: usize,
+    side: usize,
+) -> Option<i32> {
+    let opposite = (side + 4 - alignment) % 4;
+    if opposite == 0 || opposite == 2 && !matches!(site, 0 | 13) {
+        let sign = if (room + opposite / 2) % 2 == 0 { 1 } else { -1 };
+        Some((span - 7) * sign)
+    } else {
+        None
+    }
+}
+
 use super::Builder;
 use crate::surface::Block;
 use crate::zone::Static;

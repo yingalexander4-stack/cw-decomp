@@ -410,12 +410,12 @@ impl MapBlobs {
     }
 
     fn zone_tile_key(&self, zx: i32, zy: i32) -> String {
-        let prefix = if self.rebuilt_zones.contains(&(zx, zy)) { "exp6_" } else { self.terrain_prefix() };
+        let prefix = if self.rebuilt_zones.contains(&(zx, zy)) { "exp7_" } else { self.terrain_prefix() };
         format!("{prefix}{}", tile_key(zx, zy))
     }
 
     fn region_prefix(&self, rx: i32, ry: i32) -> &'static str {
-        if self.rebuilt_regions.contains(&(rx, ry)) { "exp6_" } else { self.terrain_prefix() }
+        if self.rebuilt_regions.contains(&(rx, ry)) { "exp7_" } else { self.terrain_prefix() }
     }
 
 }
@@ -538,10 +538,10 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
     // Import explored flags from older maps. Their terrain images and sites refer
     // to the previous geography. Read the current version second when both exist.
     let mut region_keys = keys.iter().filter_map(|key| {
-        if let Some(coords) = key.strip_prefix(prefix).or_else(|| key.strip_prefix("exp6_")).and_then(|s| s.strip_prefix("reg")).and_then(parse) {
+        if let Some(coords) = key.strip_prefix(prefix).or_else(|| key.strip_prefix("exp7_")).and_then(|s| s.strip_prefix("reg")).and_then(parse) {
             Some((key == &format!("{}{}", blobs.region_prefix(coords.0, coords.1), region_key(coords.0, coords.1)), coords, key))
         } else if blobs.campaign {
-            key.strip_prefix("exp5_").or_else(|| key.strip_prefix("exp2_")).unwrap_or(key).strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
+            key.strip_prefix("exp6_").or_else(|| key.strip_prefix("exp5_")).or_else(|| key.strip_prefix("exp2_")).unwrap_or(key).strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
         } else {
             None
         }
@@ -556,7 +556,7 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
                 let z = rec.zones[(i * 64 + j) as usize];
                 if let Some(e) = t.entry_mut(rx * 64 + i, ry * 64 + j) {
                     if current {
-                        e.flags = z.flags;
+                        e.flags = z.flags | (e.flags & 1);
                         e.site = z.site();
                     } else {
                         e.flags |= z.flags & 1;
@@ -567,7 +567,7 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
         if current { blobs.regions.insert((rx, ry), rec); }
     }
     for k in &keys {
-        let record = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp6_"));
+        let record = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp7_"));
         let Some((zx, zy)) = record.and_then(|s| s.strip_prefix("tile")).and_then(parse) else { continue };
         if *k != blobs.zone_tile_key(zx, zy) { continue; }
         let Ok(Some(blob)) = db.get(k) else { continue };
@@ -587,7 +587,7 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
     // The `"land"` blobs, which `buildLandscapeTile 0x006024d0` reads when it finds a region
     // without a tile object (the visible byte `+0x28` included).
     for k in &keys {
-        let Some((rx, ry)) = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp6_")).and_then(|s| s.strip_prefix("land")).and_then(parse) else { continue };
+        let Some((rx, ry)) = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp7_")).and_then(|s| s.strip_prefix("land")).and_then(parse) else { continue };
         let Ok(Some(blob)) = db.get(k) else { continue };
         if *k != format!("{}{}", blobs.region_prefix(rx, ry), land_key(rx, ry)) { continue; }
         let b = LandBlob::from_bytes(&blob);
@@ -681,12 +681,12 @@ mod tests {
                 if i > 0 {
                     for hub in [ch.hub, cw_world::campaign::regional_hub(seed, i)] {
                         let [x, y] = hub.map(|v| v >> 8);
-                        assert_eq!(blobs.zone_tile_key(x,y), format!("exp6_{}", tile_key(x,y)));
+                        assert_eq!(blobs.zone_tile_key(x,y), format!("exp7_{}", tile_key(x,y)));
                     }
                 }
                 for dungeon in ch.dungeons {
                     let [x,y] = dungeon.zone;
-                    assert_eq!(blobs.zone_tile_key(x,y), format!("exp6_{}", tile_key(x,y)));
+                    assert_eq!(blobs.zone_tile_key(x,y), format!("exp7_{}", tile_key(x,y)));
                 }
             }
         }
@@ -702,6 +702,11 @@ mod tests {
         old.zones[0].flags = 3;
         old.zones[0].b10[0] = 6;
         db.put("exp2_reg512_512", &old.to_bytes()).unwrap();
+        // A settled expedition save can hold both the previous terrain and
+        // a partly redrawn regional preview. Keep the union of visited flags.
+        old.zones[0].flags = 0;
+        old.zones[1].flags = 3;
+        db.put("exp6_reg512_512", &old.to_bytes()).unwrap();
         let land = LandBlob { header: 0, min_zone: [32800; 2], visible: 1, size: [1; 3],
             voxels: vec![[255; 3]], point: [0; 0x1c] };
         db.put("exp2_land512_512", &land.to_bytes()).unwrap();
@@ -716,6 +721,16 @@ mod tests {
         assert!(entry.tile.is_none());
         assert!(tiles.take_saved_land(512,512).is_none());
         assert!(campaign.regions.is_empty());
+        assert_eq!(tiles.entry(32768, 32769).unwrap().flags, 1);
+        drop(tiles);
+        let db = SaveDb::open(&map_db_path(&dir, "Home")).unwrap();
+        db.put("exp7_reg512_512", &RegBlob::default().to_bytes()).unwrap();
+        drop(db);
+        campaign.rebuilt_regions.insert((512, 512));
+        load_map(&dir, "Home", &back, &mut campaign);
+        let tiles = back.lock().unwrap();
+        assert_eq!(tiles.entry(32768, 32768).unwrap().flags, 1);
+        assert_eq!(tiles.entry(32768, 32769).unwrap().flags, 1);
         drop(tiles);
         let _ = std::fs::remove_dir_all(&dir);
     }

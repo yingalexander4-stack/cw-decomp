@@ -12,7 +12,7 @@ use crate::entity::{ENTITY_SIZE, EntityData};
 
 /// A legacy-compatible system chat line sent before Seed. A stock client can
 /// display the announcement; a campaign client uses it to select the matching terrain.
-pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v6).";
+pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v7).";
 
 /// Packet ids, both directions (`receiveLoop` jump table `0x0042671c`; send sites in `sendLoop`
 /// and `acceptLoop`).
@@ -79,13 +79,13 @@ impl Interact {
     /// the signature and starts sending expedition progress and room visits.
     pub fn campaign_subscription() -> Self {
         let mut request = Self::default();
-        request.0[0x124..0x128].copy_from_slice(b"QST6");
+        request.0[0x124..0x128].copy_from_slice(b"QST7");
         request.0[0x128] = 0xff;
         request
     }
 
     pub fn requests_campaign(&self) -> bool {
-        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST6"
+        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST7"
     }
 }
 /// A distinct wire value leaves malformed dungeon slots distinguishable from inns.

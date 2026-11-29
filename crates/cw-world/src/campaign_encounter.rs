@@ -115,16 +115,51 @@ fn roadside_inn(world: &World, zone: &mut Zone, [x, y]: [i32; 2], chapter: usize
     zone.campaign_inn = Some([x, y - 4]);
 }
 
-pub(crate) fn build_landings(world: &World, zone: &mut Zone) {
-    if !world.campaign_terrain { return; }
+/// Native ground around these small quest clearings stays wooded. The combat
+/// floor and inn porch must also be clear of crowns rooted outside the plot.
+pub(crate) fn landing_zone(seed: i32, zone: &Zone) -> bool {
+    chapters(seed).iter().any(|ch| [ch.hub, ch.arena].iter().any(|&[x, y]| zone.contains(x, y)))
+}
+
+pub(crate) enum Landing {
+    Inn { plot: [i32; 2], chapter: usize },
+    Arena([i32; 2]),
+}
+
+impl Landing {
+    pub(crate) fn reserves(&self, x: i32, y: i32) -> bool {
+        let (center, radius) = match self {
+            Self::Inn { plot, .. } => (*plot, 6),
+            Self::Arena(center) => (*center, 10),
+        };
+        (x - center[0]).abs().max((y - center[1]).abs()) <= radius
+    }
+}
+
+pub(crate) fn landings(world: &World, zone: &Zone) -> Vec<Landing> {
+    let mut plans = Vec::new();
     for (chapter, ch) in chapters(world.seeds.seed()).iter().enumerate() {
         if zone.contains(ch.hub[0], ch.hub[1]) && native_keeper(zone, ch.hub).is_none()
             && let Some(plot) = vacant_plot(zone, ch.hub)
         {
-            roadside_inn(world, zone, plot, chapter);
+            plans.push(Landing::Inn { plot, chapter });
         }
-        let [x, y] = ch.arena;
-        if !zone.contains(x, y) { continue; }
+        if zone.contains(ch.arena[0], ch.arena[1]) {
+            plans.push(Landing::Arena(ch.arena));
+        }
+    }
+    plans
+}
+
+pub(crate) fn build_landings(world: &World, zone: &mut Zone, plans: &[Landing]) {
+    for plan in plans {
+        let [x, y] = match *plan {
+            Landing::Inn { plot, chapter } => {
+                roadside_inn(world, zone, plot, chapter);
+                continue;
+            }
+            Landing::Arena(center) => center,
+        };
         // On dry, gently graded open ground the boss fights on the original terrain.
         // An offshore arena instead gets a pier; mountain and lava arenas get stone.
         let ground = surface(zone, x, y) - 1;

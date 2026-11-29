@@ -263,7 +263,7 @@ pub(super) fn dress(
 ) {
     let [cx, cy, z] = center;
     let village = super::super::village(site / 3, site % 3, variant);
-    let alignment = (room + variant + site + (b.x >> 8) as usize) % 4;
+    let alignment = super::decoration_alignment(room, variant, site, b.x);
     let closed = super::super::halls::enclosed(site, variant, room);
     if !village {
         paint_floor(
@@ -317,7 +317,9 @@ pub(super) fn dress(
 /// a voxel's collision, lighting kind or flood-prevention flag.
 pub(super) fn face(b: &mut Builder<'_>, [x, y, z]: [i32; 3], color: Block) {
     let old = b.zone.block(b.x + x, b.y + y, b.floor + z);
-    if matches!(old[3] & 31, 1 | 3 | 4 | 5 | 6 | 9 | 10 | 11) {
+    if matches!(old[3] & 31, 1 | 3 | 4 | 5 | 6 | 9 | 10 | 11)
+        || crate::surface::Finish::face_slot(old) != 0
+    {
         b.put(x, y, z, [color[0], color[1], color[2], old[3]]);
     }
 }
@@ -491,12 +493,13 @@ fn dress_walls(
     // Burial chambers use glazed masonry rather than cloth. Fortresses fly
     // swallowtailed colors; watch posts hang a single small banner.
     let glazed = matches!(site, 4 | 5 | 10 | 14);
-    let count = if site == 0 || site == 13 { 1 } else { 2 };
-    for n in 0..count {
-        let side = (alignment + n * 2) % 4;
+    for side in 0..4 {
+        let Some(along) = super::panel_center(site, room, radii[1 - side % 2], alignment, side)
+        else {
+            continue;
+        };
         let yaw = (side as i32 + 1) % 4;
         let normal = radii[side % 2];
-        let along = (radii[1 - side % 2] - 7) * if (room + n) % 2 == 0 { 1 } else { -1 };
         let ground = if glazed { b.t.trim } else { b.t.accent };
         let top = if site == 13 { 5 } else { 7 };
         for (row, line) in CRESTS[chapter].iter().enumerate() {

@@ -23,6 +23,10 @@ pub struct SiteGeometry {
 }
 
 impl SiteGeometry {
+    pub(crate) fn built_column(&self, index: usize) -> bool {
+        self.footprint[index / 64] & (1 << (index % 64)) != 0
+    }
+
     /// Absolute room floor center and horizontal half-extents to its enclosing walls.
     pub fn room_bounds(&self, room: usize) -> Option<([i32; 3], [i32; 2])> {
         Some((*self.rooms.get(room)?, *self.radii.get(room)?))
@@ -243,8 +247,7 @@ pub fn discovered_at(zone: Option<&Zone>, dungeon: &Dungeon, x: i32, y: i32) -> 
         return false;
     }
     let index = (x.rem_euclid(256) + y.rem_euclid(256) * 256) as usize;
-    let marked = site.footprint[index / 64] & (1 << (index % 64)) != 0;
-    if !marked {
+    if !site.built_column(index) {
         return false;
     }
     let col = zone.column(x, y);

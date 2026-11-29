@@ -125,6 +125,92 @@ pub(super) fn oasis(b: &mut Builder<'_>) {
     }
 }
 
+// Chamber doors face the nearest avenue. Keep a real pier on either side of
+// the opening even where a street curves around the corner of the building.
+fn mausoleum(b: &mut Builder<'_>, roads: &Roads, x: i32, y: i32, w: i32, h: i32, high: i32) {
+    let stone = crate::surface::Finish::Sandstone;
+    let wall = stone.apply(b.t.wall);
+    let trim = stone.apply(b.t.trim);
+    let door = [[0, 1], [1, 0], [0, -1], [-1, 0]]
+        .into_iter()
+        .min_by(|a, c| {
+            let distance = |[dx, dy]: [i32; 2]| roads.nearest(x + dx * w, y + dy * h).0;
+            distance(*a).total_cmp(&distance(*c))
+        })
+        .unwrap();
+    let [dx, dy] = door;
+    let offset = |depth, side| [x + dx * depth + dy * side, y + dy * depth - dx * side];
+    let depth = dx.abs() * w + dy.abs() * h;
+    b.level_lot([x, y], [w + 1, h + 1]);
+    for i in -w - 1..=w + 1 {
+        for j in -h - 1..=h + 1 {
+            stand(b, x + i, y + j, 0, stone.apply(SHALE));
+            if i.abs() == w && j.abs() <= h || j.abs() == h && i.abs() <= w {
+                let side = (dy * i - dx * j).abs();
+                let entry = dx * i + dy * j == depth;
+                let bottom = if entry && side <= 2 {
+                    7 - i32::from(side == 2)
+                } else {
+                    1
+                };
+                b.slab([x + i, y + j, bottom], [x + i, y + j, high], wall);
+            }
+        }
+    }
+    for side in [-3, 3] {
+        let [u, v] = offset(depth + 1, side);
+        b.slab([u, v, 1], [u, v, 5], trim);
+    }
+    for side in -3i32..=3 {
+        let [u, v] = offset(depth + 1, side);
+        let crown = 7 - i32::from(side.abs() >= 2);
+        b.slab([u, v, crown], [u, v, crown + 1], trim);
+    }
+    for normal in [[0, 1], [1, 0], [0, -1], [-1, 0]] {
+        if normal == door {
+            continue;
+        }
+        // A closed funerary niche has a shadowed back one block inside the
+        // masonry and an offering ledge facing the street.
+        let [nx, ny] = normal;
+        let niche = |side, out| {
+            [
+                x + nx * (w + out) + ny * side,
+                y + ny * (h + out) - nx * side,
+            ]
+        };
+        for side in -2i32..=2 {
+            let [u, v] = niche(side, 0);
+            let [tx, ty] = niche(side, 1);
+            if side.abs() < 2 {
+                b.slab([u, v, 3], [u, v, 5], crate::zone::AIR_BLOCK);
+                b.slab([u - nx, v - ny, 3], [u - nx, v - ny, 5], shade(wall, -23));
+            } else {
+                b.slab([tx, ty, 3], [tx, ty, 5], trim);
+            }
+            b.put(tx, ty, 2, trim);
+            b.put(tx, ty, 6, trim);
+        }
+    }
+    // Continuous shoulders support the stepped roof. The burial bench faces
+    // the entrance so the processional aisle remains clear regardless of bearing.
+    for i in 0..=3 {
+        b.slab(
+            [x - w + i - 1, y - h + i - 1, high + i + 1],
+            [x + w - i + 1, y + h - i + 1, high + i + 1],
+            if i % 2 == 0 { trim } else { wall },
+        );
+    }
+    let a = offset(-depth + 1, -3);
+    let c = offset(-depth + 3, 3);
+    let lo = [a[0].min(c[0]), a[1].min(c[1])];
+    let hi = [a[0].max(c[0]), a[1].max(c[1])];
+    b.slab([lo[0], lo[1], 1], [hi[0], hi[1], 2], wall);
+    b.slab([lo[0], lo[1], 3], [hi[0], hi[1], 3], trim);
+    let [u, v] = offset(-depth + 4, 0);
+    b.light_home([u, v, 0]);
+}
+
 pub(super) fn necropolis(b: &mut Builder<'_>) {
     let roads = street_grid(&[
         ([0, -105], [0, 86]),
@@ -141,35 +227,26 @@ pub(super) fn necropolis(b: &mut Builder<'_>) {
     // Independent family mausoleums flank a processional avenue. Each has an accessible
     // entry, a burial bench and sloping stone shoulders rather than a single shared roof.
     for (x, y, w, h, high) in [
-        (-23, -72, 7, 8, 10),
-        (24, -71, 7, 7, 11),
+        (-23, -79, 7, 8, 10),
+        (24, -79, 7, 7, 11),
         (-83, -82, 7, 6, 7),
         (75, -87, 8, 5, 8),
         (-81, -49, 8, 6, 8),
         (79, -45, 9, 6, 9),
         (-33, -27, 7, 6, 12),
         (31, -27, 7, 6, 9),
-        (-89, 2, 6, 6, 8),
-        (89, 2, 7, 6, 8),
+        (-96, 2, 6, 6, 8),
+        (97, 2, 7, 6, 8),
         (-30, 28, 7, 7, 10),
         (29, 29, 7, 7, 11),
         (-85, 48, 7, 5, 8),
         (81, 49, 6, 6, 9),
-        (-16, 74, 6, 8, 12),
-        (16, 74, 6, 8, 10),
+        (-16, 80, 6, 8, 12),
+        (16, 80, 6, 8, 10),
         (-64, 89, 8, 5, 8),
         (58, 88, 8, 5, 8),
     ] {
-        courtyard_house(b, x, y, w, h, high, &roads);
-        for dz in 1..=3 {
-            b.slab(
-                [x - w + dz, y - h + dz, high + dz],
-                [x + w - dz, y + h - dz, high + dz],
-                shade(SHALE, 8 * dz as i16),
-            );
-        }
-        b.slab([x - w + 1, y - 3, 1], [x - w + 3, y + 3, 2], t.trim);
-        b.slab([x + w - 2, y - 2, 1], [x + w - 1, y + 2, 3], t.wall);
+        mausoleum(b, &roads, x, y, w, h, high);
     }
     // The king's raised bier has four approaches and an open colonnade on the central square.
     b.level_lot([0, 0], [14, 13]);
@@ -195,8 +272,8 @@ pub(super) fn necropolis(b: &mut Builder<'_>) {
         b.slab([-12, y - 1, 16], [12, y + 1, 17], SHALE);
     }
     // In the outer burial gardens burial markers form ordered family plots, not rooms.
-    for cx in [-89, 90] {
-        for cy in [-81, 76] {
+    for cx in [-90, 92] {
+        for cy in [-68, 75] {
             for dx in [-3, 3] {
                 for dy in [-4, 4] {
                     b.slab([cx + dx - 1, cy + dy, 1], [cx + dx + 1, cy + dy, 3], t.trim);
@@ -292,4 +369,43 @@ pub(super) fn border_village(b: &mut Builder<'_>) {
     }
     b.flag(-10, -90, 0, 16);
     b.flag(10, -90, 0, 16);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn theden_tombs_keep_their_corner_piers_and_an_open_avenue() {
+        let mut world = crate::World::new(26879);
+        let tombs = crate::campaign::chapters(26879)[1].dungeons[1];
+        assert_eq!(tombs.variant, 2);
+        let [cx, cy] = tombs.center();
+        world.generate_zone(tombs.zone[0], tombs.zone[1]);
+        let zone = world.zone(tombs.zone[0], tombs.zone[1]).unwrap();
+        for (x, y, w, h) in [(-23, -79, 7, 8), (24, -79, 7, 7)] {
+            let col = zone.column(cx + x, cy + y);
+            let mat = |i, j, z| zone.block(cx + x + i, cy + y + j, z)[3] & 31;
+            let z = (col.height..col.height + col.blocks.len() as i32)
+                .find(|&k| {
+                    mat(0, 0, k) == crate::surface::Finish::Sandstone as u8 && mat(0, 0, k + 1) == 0
+                })
+                .expect("crypt floor");
+            for i in [-w, w] {
+                for j in [-h, h] {
+                    assert!((1..=7).all(|k| mat(i, j, z + k) != 0));
+                }
+            }
+            let mut tread = z;
+            for j in h - 1..=h + 2 {
+                tread = [tread, tread + 1, tread - 1]
+                    .into_iter()
+                    .find(|&t| mat(0, j, t) != 0 && (1..=5).all(|k| mat(0, j, t + k) == 0))
+                    .unwrap_or_else(|| {
+                        panic!("blocked aisle at ({x},{y}) door row {j}, floor {tread}")
+                    });
+            }
+            assert!(zone.props.iter().any(|p| p.flags & 1 != 0
+                && ((p.x >> 16) as i32 - cx - x).abs() < w
+                && ((p.y >> 16) as i32 - cy - y).abs() < h));
+        }
+    }
 }

@@ -10,6 +10,10 @@ Every landmark has one or two treasure chests, with a third in about one dungeon
 
 As a living dragon, press **J** or choose **Escape → Dragon travel**. Each biome lists its three dungeon entrances and an **Innkeeper** destination. Choosing the inn lands you on foot near its keeper and saves your new position. On the ground or in flight, aim the camera and press **1** to dash, including straight up or down. The wings recharge in two seconds. Future-biome fights are temporary playtests and award no loot or quest credit.
 
+The seed chooses the layouts and their locations before generating the surrounding voxel terrain. The generator blends castle foundations into the adjoining hills, gives village courts local grades, and reserves water for anchored ships and working quays. Adjoining zones use the same survey wherever the landscape crosses a zone boundary.
+
+[Compare six playtest sites before and after](media/dungeon-materials.webp)
+
 [Open the visual atlas of all 72 dungeons](media/biome-dungeons.webp)
 
 [See the Grand Bazaar, abbey organ, funerary barge and galleon gun deck up close](media/dungeon-highlights.webp)
@@ -61,7 +65,7 @@ The Desert biome boss is level 20.
 | 22 | Border Village · **settlement** | Sledges wait at the customs post. Follow the roads past drovers’ pens and the winter sawyard to the wardens’ gathering place. | `10` · Likutar Border Village |
 | 22 | Logging Camp | Logging roads follow an icy timber sluice between log piles and saw sheds. | `1` · Narmi Logging Camp |
 | 25 | Great Hall | Hearths and gathering rooms fill a great northern timber hall. | `5` · Semor Great Hall |
-| 25 | Twin Lodges | Two long lodges face each other across a judging ring and covered walk. | `0` · Gegor Twin Lodges |
+| 25 | Twin Lodges | Two timber longhouses with plank floors and hearths face a snowy judging ring. A covered boardwalk joins them. | `0` · Gegor Twin Lodges |
 | 25 | Ruined Hall | Burnt walls and a scorched yard lead into the surviving mead hall. | `26879` · Sedara Ruined Hall |
 | 25 | Icebound Prison | A prison route passes barred cells, guard posts and an exercise yard. | `3` · Durasel Icebound Prison |
 | 28 | Citadel | Glacial terraces and ice spires surround a fortified citadel. | `26879` · Landen Citadel |
@@ -97,7 +101,7 @@ The Jungle biome boss is level 43.
 | 46 | Lighthouse | A harbour breakwater leads to a tall coastal beacon. | `26879` · Narla Lighthouse |
 | 46 | Wharf | Dockside stores and boarding piers rise toward the harbour watch. | `14` · Lugodara Wharf |
 | 46 | Fishing Village · **settlement** | Fishing boats, waterfront homes and shore workshops surround the defended landing. | `4` · Terokor Fishing Village |
-| 46 | Pearl Fishery | Work platforms overlook four oyster beds, a suspended diving bell and a counting house. | `1` · Ankor Pearl Fishery |
+| 46 | Pearl Fishery | Timber quays follow the native shoreline around four oyster beds, a suspended diving bell and a counting house. | `1` · Ankor Pearl Fishery |
 | 49 | Galleon | Board a large pirate galleon and fight through its decks and hold. | `6` · Terogar Galleon |
 | 49 | Shipwreck | A broken hull exposes surviving holds and a difficult passage between decks. | `26879` · Arula Shipwreck |
 | 49 | Flotilla | Lashed vessels create a route across multiple hulls and boarding bridges. | `0` · Asrok Flotilla |
@@ -118,12 +122,12 @@ The Ocean biome boss is level 55.
 | 58 | Pilgrim Steps | A pilgrim trail climbs exposed volcanic steps between shrines. | `8` · Astar Pilgrim Steps |
 | 58 | Thermal Baths | Channels and bathhouses divide a set of geothermal bathing pools. | `4` · Lugoden Thermal Baths |
 | 61 | Mines | Mine headframes, carts and excavated chambers lead into volcanic rock. | `4` · Ankor Mines |
-| 61 | Railway | Freight tracks connect loading sheds and an engine house. | `0` · Seron Railway |
+| 61 | Railway | Steel rails on sleepers pass a loading crane, ore wagons and a shunting engine. A turntable spans a recessed pit. | `0` · Seron Railway |
 | 61 | Sulfur Wells | Patrols occupy open ground around sulfur vents and working wells. | `26879` · Aruden Sulfur Wells |
 | 61 | Glassworks | Furnaces, glassmaking floors and stock yards make up a volcanic glassworks. | `3` · Lansel Glassworks |
 | 64 | Iron Citadel | Curtain walls, furnaces and flying buttresses encircle an iron stronghold. | `26879` · Krodar Iron Citadel |
 | 64 | Chainbridge Bastion | Suspended chain bridges link detached fortified terraces. | `4` · Geden Chainbridge Bastion |
 | 64 | Obsidian Arena | Gladiator quarters and open fighting pits lead to the arena. | `2` · Thekor Obsidian Arena |
-| 64 | Obsidian Cathedral | An obsidian cathedral with a ceremonial nave and a fortified sanctuary. | `0` · Arumor Obsidian Cathedral |
+| 64 | Obsidian Cathedral | A paved processional aisle crosses beneath ribbed vaults and pointed stained-glass windows on the way to the fortified sanctuary. | `0` · Arumor Obsidian Cathedral |
 
 The Lavalands biome boss is level 68.

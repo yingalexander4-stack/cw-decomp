@@ -10,7 +10,7 @@ impl Builder<'_> {
         self.zone.block(self.x + x, self.y + y, self.floor + z)[3] & 31
     }
 
-    fn emitter(&mut self, [x, y, z]: [i32; 3], kind: u32, height: f32, angle: f32) {
+    pub(super) fn emitter(&mut self, [x, y, z]: [i32; 3], kind: u32, height: f32, angle: f32) {
         let [r, g, b, _] = self.t.light;
         self.zone.props.push(Prop {
             kind,

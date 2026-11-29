@@ -9,6 +9,8 @@
 // The comparisons mirror the original's branch conditions, including their NaN behaviour.
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)]
 
+pub(crate) mod construction;
+
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cw_math::value_noise_2d as noise;
@@ -277,6 +279,19 @@ impl World {
     /// `generateTree(x, y, z, radius, height, kind, zone)`, `Server.exe 0x00513760`.
     #[allow(clippy::too_many_arguments)]
     pub fn generate_tree(&mut self, zone: &mut Zone, x: i32, y: i32, z: i32, radius: i32, height: i32, kind: i32) {
+        let first_prop = zone.props.len();
+        let Some(stand) = zone.site_trees.as_mut() else {
+            self.paint_tree(zone, x, y, z, radius, height, kind);
+            return;
+        };
+        stand.drawing = Some(Default::default());
+        let soil_kind = zone.block(x, y, z - 1)[3] & 31;
+        self.paint_tree(zone, x, y, z, radius, height, kind);
+        zone.site_trees.as_mut().unwrap().finish_tree([x, y, z], soil_kind, first_prop..zone.props.len());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_tree(&mut self, zone: &mut Zone, x: i32, y: i32, z: i32, radius: i32, height: i32, kind: i32) {
         let (bx, by) = (x, y);
         let mut r = radius;
         let mut h = height;

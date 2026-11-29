@@ -30,6 +30,31 @@ pub(super) fn restore_verges(
     if samples.is_empty() {
         return;
     }
+    let dist = distance_to_construction(marks);
+    for (i, margin, mut original) in samples {
+        let d = i32::from(dist[i]);
+        if d < 5 {
+            continue;
+        }
+        let top = original
+            .blocks
+            .iter()
+            .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
+            .map_or(original.height - 1, |z| original.height + z as i32);
+        if top < 1 {
+            continue;
+        }
+        // Ease the bank into a walkable slope near the wall. Farther away,
+        // keep the relief of the native soil and the height of its groundcover.
+        let relief = (d - 4).min(margin).min(25 - margin);
+        let fitted = top.clamp(floor - relief, floor + relief);
+        original.height += fitted - top;
+        original.f14 += fitted - top;
+        zone.columns[i] = original;
+    }
+}
+
+fn distance_to_construction(marks: &[u64]) -> Vec<u8> {
     let mut dist: Vec<u8> = (0..256 * 256)
         .map(|i| {
             if marks[i / 64] & (1 << (i % 64)) != 0 {
@@ -55,27 +80,70 @@ pub(super) fn restore_verges(
             dist[i] = dist[i].min(dist[i + 256] + 1);
         }
     }
-    for (i, margin, mut original) in samples {
-        let d = i32::from(dist[i]);
-        if d < 5 {
+    dist
+}
+
+/// Sample the actual island and seabed before the fishery's platforms go in.
+/// Its approach and the packed ground directly beneath its buildings stay firm.
+pub(super) fn remember_shore(zone: &Zone, [w, h]: [i32; 2]) -> Vec<(usize, Column)> {
+    let mut samples = Vec::new();
+    for y in -h..=h {
+        for x in -w..=w {
+            if x.abs() <= 5 && y < -h + 4 {
+                continue;
+            }
+            let i = ((x + 128) + 256 * (y + 128)) as usize;
+            samples.push((i, zone.columns[i].clone()));
+        }
+    }
+    samples
+}
+
+pub(super) fn restore_shore(
+    zone: &mut Zone,
+    marks: &[u64],
+    samples: Vec<(usize, Column)>,
+    floor: i32,
+) -> Vec<i32> {
+    let distance = distance_to_construction(marks);
+    let mut shifts = vec![0; zone.columns.len()];
+    for (i, mut original) in samples {
+        let d = i32::from(distance[i]);
+        if d == 0 {
             continue;
         }
-        let top = original
+        let bed = original
             .blocks
             .iter()
             .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
-            .map_or(original.height - 1, |z| original.height + z as i32);
-        if top < 1 {
-            continue;
+            .map_or(original.height - 1, |k| original.height + k as i32);
+        // A shallow apron around the active beds tapers into the original
+        // seabed within eight blocks. Its water stays at sea level. Beyond the
+        // quay the unworked shore, islets and deeper channels keep their shape.
+        let edge = if bed < 0 { -1 } else { floor };
+        let delta = if d >= 8 {
+            0
+        } else {
+            ((edge - bed) as f32 * ((8 - d) as f32 / 8.).powi(2)).round() as i32
+        };
+        if delta != 0 {
+            if bed < 0 {
+                original
+                    .blocks
+                    .truncate((bed + 1 - original.height).max(0) as usize);
+            }
+            original.height += delta;
+            original.f14 += delta;
+            if bed < 0 {
+                original
+                    .blocks
+                    .resize((1 - original.height).max(0) as usize, WATER_BLOCK);
+            }
+            shifts[i] = delta;
         }
-        // Trees and native soil share a translated column. Near a wall its
-        // outer bank is walkable, farther away the full terrain relief returns.
-        let relief = (d - 4).min(margin).min(25 - margin);
-        let fitted = top.clamp(floor - relief, floor + relief);
-        original.height += fitted - top;
-        original.f14 += fitted - top;
         zone.columns[i] = original;
     }
+    shifts
 }
 
 fn track_material(chapter: usize, at: [i32; 2], wheel_rut: bool) -> Block {
@@ -244,4 +312,51 @@ pub(super) fn driveway(
         .as_ref()
         .map_or(zone.statics.len(), |s| s.native_statics);
     contour::fit_native(zone, &marks, &shifts, native_props, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{World, campaign, generate::Stage, zone::Column};
+
+    #[test]
+    fn pearl_fishery_stays_open_to_the_native_sea() {
+        let mut world = World::new(1);
+        let site = campaign::chapters(1)[4].dungeons[0];
+        assert_eq!(site.variant, 3);
+        let [zx, zy] = site.zone;
+        let mut native_water = Vec::new();
+        let bed = |c: &Column| {
+            c.blocks
+                .iter()
+                .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
+                .map_or(c.height - 1, |i| c.height + i as i32)
+        };
+        world.generate_zone_stages(zx, zy, &mut |stage, zone| {
+            if stage != Stage::Decor2 {
+                return;
+            }
+            // This outer strip belongs to the original sea on the east of the
+            // pearl beds. The former rectangular earthwork entirely filled it.
+            for x in 77..=86 {
+                for y in -66..=58 {
+                    let (bx, by) = (zx * 256 + 128 + x, zy * 256 + 128 + y);
+                    let top = bed(zone.column(bx, by));
+                    if top < -1 {
+                        native_water.push((bx, by, top));
+                    }
+                }
+            }
+        });
+        let zone = world.zone(zx, zy).unwrap();
+        let restored = native_water
+            .iter()
+            .filter(|&&(x, y, z)| bed(zone.column(x, y)) == z && zone.block(x, y, 0)[3] & 31 == 2)
+            .count();
+        assert!(native_water.len() > 300);
+        assert!(
+            restored * 10 >= native_water.len() * 9,
+            "only {restored}/{} native water columns remain",
+            native_water.len()
+        );
+    }
 }

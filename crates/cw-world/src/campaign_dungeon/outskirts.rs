@@ -1,5 +1,7 @@
 //! Cross-zone village streets. Coordinates are relative to one shared survey, so
 //! adjoining parcels agree on heights and can be generated in either order.
+mod homes;
+
 use super::{
     Block, district_center, district_patrols, gate, green_wards, shade, treasure, winter_sand_wards,
 };
@@ -15,6 +17,7 @@ pub(super) struct Outskirts<'a> {
     pub(super) core: [i32; 2],
     pub(super) extent: [i32; 2],
     plan: &'a Foundation,
+    site: usize,
     low: [i32; 2],
     high: [i32; 2],
     marked: Vec<u64>,
@@ -385,64 +388,6 @@ impl Outskirts<'_> {
         self.glow(x, y, z + 5);
         self.put(x, y, z + 6, [82, 78, 74, 1]);
     }
-    pub(super) fn house(
-        &mut self,
-        [x, y]: [i32; 2],
-        [rx, ry]: [i32; 2],
-        h: i32,
-        door: [i32; 2],
-        wall: Block,
-        roof: Block,
-    ) -> i32 {
-        let z = self.pad([x, y], [rx + 1, ry + 1], shade(wall, -15));
-        if x + rx + 1 < self.low[0]
-            || x - rx - 1 > self.high[0]
-            || y + ry + 1 < self.low[1]
-            || y - ry - 1 > self.high[1]
-        {
-            return z;
-        }
-        let timber = [91, 70, 56, 1];
-        for dy in -ry..=ry {
-            for dx in -rx..=rx {
-                if dx.abs() != rx && dy.abs() != ry {
-                    continue;
-                }
-                let entry = (door[0] != 0 && dx == door[0] * rx && dy.abs() <= 2)
-                    || (door[1] != 0 && dy == door[1] * ry && dx.abs() <= 2);
-                let window = !entry
-                    && ((dx.abs() == rx && dy.abs() <= 1) || (dy.abs() == ry && dx.abs() <= 1));
-                for k in 1..=h {
-                    if entry && k <= 5 || window && (3..=5).contains(&k) {
-                        continue;
-                    }
-                    let frame = dx.abs() == rx && dy.abs() == ry || k == h || k == 2;
-                    self.put(x + dx, y + dy, z + k, if frame { timber } else { wall });
-                }
-            }
-        }
-        for dy in -ry - 1..=ry + 1 {
-            let rise = (ry + 1 - dy.abs()) / 2;
-            self.slab(
-                [x - rx - 1, y + dy, z + h + 1 + rise],
-                [x + rx + 1, y + dy, z + h + 1 + rise],
-                roof,
-            );
-            if rise > 0 {
-                for side in [-rx, rx] {
-                    self.slab(
-                        [x + side, y + dy, z + h + 1],
-                        [x + side, y + dy, z + h + rise],
-                        wall,
-                    );
-                }
-            }
-        }
-        self.fixture([x - rx + 2, y - ry + 2, z], 0x13, 0);
-        self.fixture([x + rx - 2, y + ry - 2, z], 0x20, 0);
-        self.glow(x - rx + 1, y + ry - 1, z + 5);
-        z
-    }
 }
 
 pub(super) fn install(
@@ -484,6 +429,7 @@ pub(super) fn install(
             .collect()
     });
     let mut b = Outskirts {
+        site,
         fishing_seabed,
         zone,
         origin,
@@ -571,7 +517,21 @@ fn forge_harbour(b: &mut Outskirts<'_>, road: Block) {
                     b.slab([cx - 14, cy + dy, z + 2], [cx + 14, cy + dy, z + 2], iron);
                 }
                 for dx in [-9, 2, 10] {
-                    b.fixture([cx + dx, cy, z + 2], 0x1a, 0);
+                    // The original narrow ore tub fits on a timber truck. Its
+                    // axles span the full gauge and the wheels sit on the rails.
+                    for axle in [-1, 1] {
+                        b.slab(
+                            [cx + dx + axle, cy - 3, z + 3],
+                            [cx + dx + axle, cy + 3, z + 3],
+                            crate::surface::Finish::Iron.apply(iron),
+                        );
+                    }
+                    b.slab(
+                        [cx + dx - 2, cy - 3, z + 4],
+                        [cx + dx + 2, cy + 3, z + 4],
+                        crate::surface::Finish::Planks.apply(wood),
+                    );
+                    b.fixture([cx + dx, cy, z + 4], 0x1a, 0);
                 }
                 b.slab([cx + 12, cy + 7, z + 1], [cx + 13, cy + 8, z + 13], wood);
                 b.slab([cx + 4, cy + 7, z + 13], [cx + 13, cy + 8, z + 14], wood);
@@ -609,16 +569,25 @@ fn forge_harbour(b: &mut Outskirts<'_>, road: Block) {
         }
         for (a, r) in [(35, 65), (59, 88), (91, 49), (38, 89), (90, 23)] {
             let [x, y] = [sx * w * a / 100, sy * h * r / 100];
-            b.street(&[[x, sy * h * 3 / 4], [x, y]], 2, road);
-            b.house(
-                [x, y],
-                [6, 6],
-                8,
-                [0, if r > 75 { -sy } else { sy }],
-                brick,
-                iron,
-            );
-            b.lamp([x + 8, y, b.ground(x + 8, y)]);
+            let door = if a >= 90 {
+                // Both side-street homes share an alley. Continuing the road on
+                // their centre line used to carve five columns through the first
+                // house when the second was built, leaving its furniture in midair.
+                let alley = sx * w * 82 / 100;
+                b.street(
+                    &[[alley, sy * h * 3 / 4], [alley, y], [x - sx * 7, y]],
+                    2,
+                    road,
+                );
+                [-sx, 0]
+            } else {
+                b.street(&[[x, sy * h * 3 / 4], [x, y]], 2, road);
+                [0, if r > 75 { -sy } else { sy }]
+            };
+            b.house([x, y], [6, 6], 8, door, brick, iron);
+            let [dx, dy] = door;
+            let [lx, ly] = [x + 8 * dx + 5 * dy, y + 8 * dy - 5 * dx];
+            b.lamp([lx, ly, b.ground(lx, ly)]);
         }
     }
 }
@@ -626,6 +595,49 @@ fn forge_harbour(b: &mut Outskirts<'_>, road: Block) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forge_harbour_side_streets_leave_the_workers_cottages_intact() {
+        let mut world = World::new(2);
+        let d = crate::campaign::chapters(2)[5].dungeons[0];
+        assert_eq!(d.variant, 1);
+        let plan = crate::campaign::foundation(2, d.zone[0], d.zone[1]).unwrap();
+        let [w, h] = plan.reserved_half_size;
+        let [cx, cy] = d.center();
+        for sx in [-1, 1] {
+            for sy in [-1, 1] {
+                let [u, v] = [sx * w * 91 / 100, sy * h * 49 / 100];
+                let (x, y) = (cx + u, cy + v);
+                world.generate_zone(x >> 8, y >> 8);
+                let floor = plan.floor_at(u, v);
+                let kind = |x, y, h| world.block(x, y, h)[3] & 31;
+                for dx in -6..=6 {
+                    for dy in -6..=6 {
+                        assert!(
+                            !matches!(kind(x + dx, y + dy, floor), 0 | 2),
+                            "open floor at {u} {v} {dx} {dy}"
+                        );
+                        assert!(
+                            (8..=15).any(|k| kind(x + dx, y + dy, floor + k) != 0),
+                            "cut roof at {u} {v} {dx} {dy}"
+                        );
+                    }
+                }
+                // Trace an ordinary walking NPC’s clearance from door to alley.
+                let mut tread = floor;
+                for step in 0..=6 {
+                    let xx = x - sx * (6 + step);
+                    tread = [tread, tread + 1, tread - 1]
+                        .into_iter()
+                        .find(|&z| {
+                            !matches!(kind(xx, y, z), 0 | 2)
+                                && (1..=4).all(|k| kind(xx, y, z + k) == 0)
+                        })
+                        .expect("unwalkable cottage threshold");
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "generates two complete fishing villages"]
