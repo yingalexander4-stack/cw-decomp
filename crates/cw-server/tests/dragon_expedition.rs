@@ -64,14 +64,8 @@ impl Players {
 }
 
 #[test]
-fn future_open_guardians_can_be_practised_then_cleared_again_normally() {
-    // Seed 26879 has both an oasis village and a guided pyramid in the desert.
-    for slot in [0, 2] {
-        practice_open_guardian(slot);
-    }
-}
-
-fn practice_open_guardian(slot: usize) {
+fn a_future_settlement_can_be_practised_then_cleared_again_normally() {
+    let slot = 0;
     let mut world = World::new(SEED);
     world.has_name = true;
     world.attach_save(cw_formats::SaveDb::in_memory().unwrap());
@@ -227,8 +221,8 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     assert!(!dungeon::is_sentry(attendant));
     let mut party = Players::default();
     party.arrive(&mut world, 1, cw_world::dragon::ENTITY, arrival);
-    assert!(party.alive(boss));
-    assert!(party.alive(attendant));
+    assert!(!party.entities.contains_key(&boss));
+    assert!(!party.entities.contains_key(&attendant));
     let guards = (0..visits.len()).flat_map(|r| {
         (0..dungeon::guard_count(c, s, r)).map(move |n| dungeon::guard_id(c, s, r, n))
     });
@@ -236,8 +230,8 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
         assert_eq!(party.strike(&mut world, 1, id).kills.len(), 1);
     }
     party.spawn(&mut world, d.zone);
-    assert!(party.alive(boss));
-    assert!(party.alive(attendant));
+    assert!(!party.entities.contains_key(&boss));
+    assert!(!party.entities.contains_key(&attendant));
     assert!(world.guardian_is_sealed(boss));
     assert!(world.guardian_is_sealed(attendant));
     assert!(party.strike(&mut world, 1, attendant).hits.is_empty());
@@ -250,6 +244,8 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     for (i, &pos) in visits.iter().take(required).enumerate() {
         party.arrive(&mut world, 1, cw_world::dragon::ENTITY, pos);
         assert_eq!(world.guardian_is_sealed(boss), i + 1 < required);
+        assert_eq!(party.alive(boss), i + 1 == required);
+        assert_eq!(party.alive(attendant), i + 1 == required);
     }
     assert!(!world.guardian_is_sealed(boss));
     assert!(!world.guardian_is_sealed(attendant));
@@ -285,8 +281,8 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     let mut party = Players::default();
     party.arrive(&mut normal, 2, 2, arrival);
     assert!(party.alive(dungeon::guard_id(c, s, 0, 0)));
-    assert!(party.alive(boss));
-    assert!(party.alive(attendant));
+    assert!(!party.entities.contains_key(&boss));
+    assert!(!party.entities.contains_key(&attendant));
     assert!(normal.guardian_is_sealed(boss));
     assert_eq!(normal.zone(x,y).unwrap().spawns.iter().find(|a|a.id()==attendant).unwrap().f38[1], u32::MAX);
     assert_eq!(
@@ -388,7 +384,61 @@ fn practice_vases_give_no_loot_and_return_for_the_real_expedition() {
 }
 
 #[test]
-fn vault_guardian_and_attendants_live_at_their_posts_before_the_door_opens() {
+fn two_players_unlock_the_vault_and_spawn_its_household_once() {
+    let mut world = World::new(0);
+    let (chapter, slot) = (2, 1);
+    world.progress.chapter = chapter;
+    let site = campaign::chapters(0)[chapter].dungeons[slot];
+    let [x, y] = site.zone;
+    world.generate_zone(x, y);
+    let zone = world.zone(x, y).unwrap();
+    let entrance = dungeon::arrival(zone, &site);
+    let household: Vec<_> = zone.spawns.iter()
+        .filter(|s| dungeon::guardian_room_site(s.id()) == Some((chapter, slot)))
+        .map(|s| s.id()).collect();
+    assert!(household.len() >= 2);
+    let ordinary = dungeon::room_count(chapter, slot) - 1;
+    let needed = cw_world::dungeon_access::required_room_visits(ordinary);
+    let visits: Vec<_> = (0..needed).map(|r| {
+        let guard = zone.spawns.iter().find(|s| s.id() == dungeon::guard_id(chapter, slot, r, 0)).unwrap();
+        [guard.x, guard.y, guard.z]
+    }).collect();
+    let mut party = Players::default();
+    party.arrive(&mut world, 1, 2, entrance);
+    party.arrive(&mut world, 2, 2, entrance);
+    assert!(household.iter().all(|id| !party.entities.contains_key(id)));
+    let boss = dungeon::boss_id(chapter, slot);
+    let stale_hit = party.strike(&mut world, 1, boss);
+    assert!(stale_hit.kills.is_empty() && stale_hit.hits.is_empty());
+    assert_eq!(world.progress.cleared, 0);
+    // Another player's room visits count for the same shared vault, but visits
+    // alone cannot put any member of the household into the simulation.
+    for (i, &pos) in visits.iter().enumerate() {
+        party.arrive(&mut world, 1 + (i % 2) as i64, 2, pos);
+    }
+    assert_eq!(world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize, needed);
+    let target_count = dungeon::sentry_count(chapter, slot).div_ceil(2);
+    let guards = (0..ordinary).flat_map(|r| {
+        (0..dungeon::guard_count(chapter, slot, r)).map(move |n| dungeon::guard_id(chapter, slot, r, n))
+    });
+    for (i, guard) in guards.take(target_count).enumerate() {
+        assert!(household.iter().all(|id| !party.entities.contains_key(id)));
+        assert_eq!(party.strike(&mut world, 2, guard).kills.len(), 1);
+        party.spawn(&mut world, site.zone);
+        assert_eq!(world.dungeon_access.is_open(chapter, slot), i + 1 == target_count);
+    }
+    assert!(household.iter().all(|&id| party.alive(id)));
+    for id in &household {
+        party.entities.get_mut(id).unwrap().0[0x15c..0x160].copy_from_slice(&12f32.to_le_bytes());
+    }
+    party.spawn(&mut world, site.zone);
+    for id in household {
+        assert_eq!(f32::from_le_bytes(party.entities[&id].0[0x15c..0x160].try_into().unwrap()), 12.);
+    }
+}
+
+#[test]
+fn stale_vault_entities_and_projectiles_respect_a_closed_door() {
     use cw_sim::{combat::apply_passives, combat_ai::creature_attack, update::update_creature};
     use std::collections::BTreeSet;
 
@@ -416,8 +466,13 @@ fn vault_guardian_and_attendants_live_at_their_posts_before_the_door_opens() {
         })
         .collect();
     assert!(vault.len() >= 2);
+    // Model an actor snapshot or projectile arriving after access was reset.
+    // The normal spawn path no longer creates any actor while the vault is sealed.
+    world.dungeon_access.opened |= 1 << (chapter * 3 + slot);
     let mut party = Players::default();
     party.arrive(&mut world, 1, 2, entrance);
+    world.dungeon_access.opened = 0;
+    dungeon::set_boss_gate(world.zone_mut(x, y).unwrap(), false);
     let mut out = ServerUpdate::default();
     let mut dirty = BTreeSet::new();
     let mut shots = Vec::new();
@@ -497,4 +552,34 @@ fn vault_guardian_and_attendants_live_at_their_posts_before_the_door_opens() {
     }
     assert_eq!(world.progress.cleared, 0);
     assert!(shots.is_empty() && out.hits.is_empty() && out.kills.is_empty());
+}
+
+#[test]
+fn old_ikoden_victories_open_the_gate_before_streaming_and_keep_the_guardian_defeated() {
+    for record in [[0, 4, 1, 0], [1, 0, 0, 0]] {
+        let db = cw_formats::SaveDb::in_memory().unwrap();
+        db.put("expedition_v2", &record).unwrap();
+        db.put("expedition_room_visits_v2", &[0; 76]).unwrap();
+        let mut world = World::new(SEED);
+        world.has_name = true;
+        world.attach_save(db);
+        let site = campaign::chapters(SEED)[0].dungeons[2];
+        let [x, y] = site.zone;
+        let boss = dungeon::boss_id(0, 2);
+        assert!(!world.guardian_is_sealed(boss));
+        assert!(world.visible_dungeon_access().is_open(0, 2));
+        let wire = world.dungeon_access_for(1).encode_for_client(SEED);
+        assert!(cw_world::dungeon_access::DungeonAccess::decode(&wire).unwrap().is_open(0, 2));
+        world.generate_zone(x, y);
+        let zone = world.zone_mut(x, y).unwrap();
+        assert!(!dungeon::set_boss_gate(zone, true));
+        let arrival = dungeon::arrival(zone, &site);
+        let mut party = Players::default();
+        for day in [1, 50] {
+            world.day = day;
+            party.arrive(&mut world, 1, 2, arrival);
+            assert!(!party.entities.contains_key(&boss));
+            assert!(party.alive(dungeon::guard_id(0, 2, 0, 0)));
+        }
+    }
 }

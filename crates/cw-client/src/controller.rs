@@ -2068,6 +2068,9 @@ impl Controller {
             *seed == world.seeds.seed() && *seed == nw.world_seed as i32 && name == &nw.world_name
         }) {
             world.dungeon_access = nw.remote_access.unwrap_or_default();
+            if let Some(zone) = crate::threads::resume_online_dungeon(world, nw) {
+                self.dirty_zones.insert(zone);
+            }
         }
         if nw.regions_reset {
             // The join (0x0047040e..0x0047053d): every loaded region's 64 mission cells cleared

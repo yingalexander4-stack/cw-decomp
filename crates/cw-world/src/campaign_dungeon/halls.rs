@@ -29,6 +29,7 @@ pub(super) fn door_radius(site: usize, variant: usize) -> i32 {
 struct Lane {
     radius: i32,
     headroom: i32,
+    open_quarry: bool,
 }
 
 impl Lane {
@@ -36,6 +37,7 @@ impl Lane {
         Self {
             radius: door_radius(site, variant),
             headroom: if site == 13 || (site, variant) == (3, 2) { 6 } else { 9 },
+            open_quarry: (site, variant) == (1, 2),
         }
     }
 }
@@ -128,8 +130,8 @@ pub(super) fn plan(
             halls.push(Hall {
                 center: guardian_center(anchors[room], extent),
                 radii: [gate::RADIUS; 2],
-                doors: [!super::guided_route(chapter, slot, variant) || (site, variant) == (3, 2);
-                    4],
+                // A guided vault opens only onto the galleries actually built below.
+                doors: [!super::guided_route(chapter, slot, variant); 4],
             });
             continue;
         }
@@ -233,6 +235,48 @@ enum PassageSearch {
     Shared,
 }
 
+/// Follow the centre line of a gallery through its right-angle turns.
+fn gallery(start: [i32; 2], turns: &[[i32; 2]]) -> Vec<[i32; 2]> {
+    let mut path = vec![start];
+    let mut p = start;
+    for &goal in turns {
+        for axis in 0..2 {
+            let step = (goal[axis] - p[axis]).signum();
+            while p[axis] != goal[axis] {
+                p[axis] += step;
+                path.push(p);
+            }
+        }
+    }
+    path
+}
+
+/// The forest fort's eight stockyards surround the chief's hall. Adjacent
+/// yards share a straight gate. An inner lane connects both final yards to
+/// the chief, so following the stockade round never ends against a fence.
+fn forest_fort_link(
+    halls: &[Hall], entry: [i32; 3], from: Option<usize>, to: usize,
+) -> (Option<usize>, usize, Vec<[i32; 2]>) {
+    let Some(from) = from else {
+        let threshold = halls[to].stub(3);
+        return (None, 3, gallery([entry[0], entry[1]], &[threshold]));
+    };
+    let last_yard = halls.len() - 2;
+    if from == last_yard {
+        let start = halls[from].stub(2);
+        let end = halls[to].stub(0);
+        let west_edge = halls[0].center[0] + halls[0].radii[0];
+        let east_edge = halls[from].center[0] - halls[from].radii[0];
+        let lane_x = (west_edge + east_edge) / 2;
+        return (Some(2), 0, gallery(start, &[[lane_x, start[1]], [lane_x, end[1]], end]));
+    }
+    let a = halls[from].center;
+    let b = halls[to].center;
+    let face = gate::face(b[0] - a[0], b[1] - a[1]);
+    let opposite = (face + 2) % 4;
+    (Some(face), opposite, gallery(halls[from].stub(face), &[halls[to].stub(opposite)]))
+}
+
 /// The bow hold lies beneath the fighting deck. A companionway drops along
 /// starboard, then turns into the hold from the forepeak. Planning independently
 /// in a 2-D footprint would send this stair round the outside of the entire ship.
@@ -240,16 +284,7 @@ fn fore_companionway(halls: &[Hall]) -> (Option<usize>, usize, Vec<[i32; 2]>) {
     let top = halls[1].stub(0);
     let bottom = halls[2].stub(3);
     let starboard = halls[2].center[0] + halls[2].radii[0] + 11;
-    let mut path = vec![top];
-    for goal in [[starboard, top[1]], [starboard, bottom[1]], bottom] {
-        let mut p = *path.last().unwrap();
-        let step = [(goal[0] - p[0]).signum(), (goal[1] - p[1]).signum()];
-        while p != goal {
-            p = [p[0] + step[0], p[1] + step[1]];
-            path.push(p);
-        }
-    }
-    (Some(0), 3, path)
+    (Some(0), 3, gallery(top, &[[starboard, top[1]], [starboard, bottom[1]], bottom]))
 }
 
 /// A path passes between closed walls, never through an adjoining room. Prefer paths
@@ -378,6 +413,7 @@ impl Builder<'_> {
             Lane {
                 radius: 2,
                 headroom: 6,
+                open_quarry: false,
             },
             &[],
             None,
@@ -453,6 +489,9 @@ impl Builder<'_> {
             }
             if let Some(plan) = passage.as_deref_mut() {
                 plan.record(x, y, z);
+            }
+            if lane.open_quarry {
+                super::grass_variants::cut_quarry_bench(self, x, y, z);
             }
             if matches!(
                 self.zone.block(self.x + x, self.y + y, self.floor + z)[3] & 31,
@@ -543,12 +582,40 @@ impl Builder<'_> {
         let junction = crate::dungeon_access::required_room_visits(boss).saturating_sub(1);
         for i in 0..halls.len() {
             let previous = i.checked_sub(1);
+            if (site, variant) == (16, 0) && i == boss {
+                // The sorting floor meets the vault through a timbered rock drift.
+                // Its two mouths belong to the same narrow seam under the hillside.
+                halls[boss - 1].doors[2] = true;
+                halls[boss].doors[0] = true;
+                continue;
+            }
+            if (site, variant) == (1, 0) {
+                let link = forest_fort_link(halls, entry, previous, i);
+                let path = self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, lane, passage.as_mut());
+                if i == 0 { entrance_path = path; }
+                if i == boss {
+                    let first_inner_gate = Some(boss - 2);
+                    let link = forest_fort_link(halls, entry, first_inner_gate, boss);
+                    self.lay_hall_link(halls, first_inner_gate, boss, entry[2], link, &mut used, lane, passage.as_mut());
+                }
+                continue;
+            }
             // At a suitable junction the remaining wing becomes an optional detour.
             if i == boss && junction + 1 < boss
                 && let Some(link) = connect(self, halls, Some(junction), i, entry, &used, PassageSearch::Disjoint, lane)
             {
                 self.lay_hall_link(halls, Some(junction), i, entry[2], link, &mut used, lane, passage.as_mut());
-                if let Some(link) = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint, lane) {
+                // On tightly packed decks and terraces there may be no room
+                // for a second disjoint gallery. Let the last ward join the
+                // existing guardian approach through a fresh door there.
+                let onward = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint, lane)
+                    .or_else(|| match (site, variant) {
+                        (4, 3) | (6, 0) | (13, 2 | 3) => {
+                            connect(self, halls, previous, i, entry, &used, PassageSearch::FreshExit, lane)
+                        }
+                        _ => None,
+                    });
+                if let Some(link) = onward {
                     self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, lane, passage.as_mut());
                 }
             } else {

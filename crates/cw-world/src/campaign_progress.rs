@@ -41,6 +41,14 @@ impl Objective {
 }
 
 impl Progress {
+    /// A guardian defeated in an earlier build may have had no gate to unlock.
+    /// Restore its earned gate before generating terrain or publishing a join.
+    fn cleared_gate_bits(self) -> u32 {
+        let offset = 3 * self.chapter.min(CHAPTERS.len());
+        let past = (1u32 << offset) - 1;
+        (past | (u32::from(self.cleared) << offset)) & crate::dungeon_access::SITE_BITS
+    }
+
     /// Result of speaking to this keeper, also used for client-side conversation text.
     pub fn after_inn_visit(mut self, chapter: usize) -> Self {
         if chapter == self.chapter && chapter < CHAPTERS.len() {
@@ -94,6 +102,7 @@ impl World {
         } else {
             Progress::default()
         };
+        self.dungeon_access.opened |= self.progress.cleared_gate_bits();
         self.progress_dirty = false;
     }
 
@@ -132,6 +141,7 @@ impl World {
             return false;
         }
         self.progress = next;
+        self.dungeon_access.opened |= next.cleared_gate_bits();
         self.progress_dirty = self.save.is_some();
         self.flush_campaign_progress();
         true

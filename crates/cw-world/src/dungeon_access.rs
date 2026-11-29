@@ -212,7 +212,7 @@ impl World {
         if let Some(zone) = self.zone_mut(at[0], at[1]) {
             campaign_dungeon::set_boss_gate(zone, open);
         }
-        ready
+        open
     }
 
     pub(crate) fn load_room_visits(&mut self) {
@@ -244,8 +244,7 @@ impl World {
         }
     }
 
-    /// Record room visits and update the vault. The return value reports whether
-    /// the sentry requirement has been met, independently of the visit requirement.
+    /// Record room visits and report whether the guardian and its attendants may spawn.
     pub fn update_dungeon_access(
         &mut self,
         chapter: usize,
@@ -298,7 +297,7 @@ impl World {
         if let Some(zone) = self.zone_mut(zx, zy) {
             campaign_dungeon::set_boss_gate(zone, open);
         }
-        ready
+        open
     }
 
     pub fn guardian_is_sealed(&self, id: i64) -> bool {
@@ -318,7 +317,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn joining_clients_receive_open_guided_doors_with_their_saved_progress() {
+    fn joining_clients_receive_earned_gates_and_open_settlements() {
         let seed = crate::campaign::SEED;
         let mut record = [0; 76];
         record[..4].copy_from_slice(&1u32.to_le_bytes());
@@ -327,11 +326,12 @@ mod tests {
             let snapshot = DungeonAccess::decode(&access.encode_for_client(seed)).unwrap();
             assert_eq!(snapshot.visit_mask(0, 0), access.visit_mask(0, 0));
             assert!(!snapshot.is_open(0, 0)); // The watchtower still requires progress.
-            assert!(snapshot.is_open(0, 2)); // Ikoden always opens on arrival.
+            assert!(!snapshot.is_open(0, 2)); // Ikoden requires both thresholds.
+            assert!(snapshot.is_open(1, 0)); // The oasis is an open settlement.
             assert_eq!(access.opened, 0);
             let mut earned = access;
-            earned.opened |= 1;
-            assert!(DungeonAccess::decode(&earned.encode_for_client(seed)).unwrap().is_open(0, 0));
+            earned.opened |= 1 << 2;
+            assert!(DungeonAccess::decode(&earned.encode_for_client(seed)).unwrap().is_open(0, 2));
         }
     }
 

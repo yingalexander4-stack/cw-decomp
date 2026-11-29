@@ -1,6 +1,8 @@
 //! Alternate Grasslands watches and forts, and the bridge castle’s island shores.
 use super::{Block, Builder, Roof, shade};
 mod fourth;
+#[cfg(test)]
+mod support_tests;
 type Point = [i32; 3];
 const TIMBER: Block = [108, 76, 48, 1];
 const PLANK: Block = [160, 121, 77, 1];
@@ -232,7 +234,9 @@ fn fir(b: &mut Builder<'_>, x: i32, y: i32, z: i32, h: i32) {
 
 /// Keep copses along the perimeter of forest compounds after their courtyards
 /// have been graded. Never put a trunk on a hall, an approach, or a fort roof.
-pub(super) fn woodland_fringe(b: &mut Builder<'_>, slot: usize, variant: usize) {
+pub(super) fn woodland_fringe(
+    b: &mut Builder<'_>, slot: usize, variant: usize, treasury: Option<super::treasury::Branch>,
+) {
     let woods: &[(i32, i32, i32)] = if slot == 0 {
         &[
             (-59, -53, 26),
@@ -271,6 +275,13 @@ pub(super) fn woodland_fringe(b: &mut Builder<'_>, slot: usize, variant: usize) 
         {
             continue;
         }
+        let trunk_plot_clear = (-2..=2).all(|dx| (-2..=2).all(|dy| {
+            let idx = ((x + dx + 128) + 256 * (y + dy + 128)) as usize;
+            b.marked.as_ref().is_none_or(|bits| bits[idx / 64] & (1 << (idx % 64)) == 0)
+        }));
+        if !trunk_plot_clear || treasury.is_some_and(|wing| wing.reserves([x, y], [8, 8])) {
+            continue;
+        }
         let z = super::surface(b.zone, b.x + x, b.y + y) - b.floor;
         if (-2..=8).contains(&z) && b.zone.block(b.x + x, b.y + y, b.floor + z)[3] & 31 != 2 {
             fir(b, x, y, z, h);
@@ -285,7 +296,7 @@ fn timber_pavilion(b: &mut Builder<'_>, p: Point, r: i32, h: i32) {
         for dy in [-r, r] {
             b.slab(
                 [x + dx - 1, y + dy - 1, z],
-                [x + dx + 1, y + dy + 1, z + h],
+                [x + dx + 1, y + dy + 1, z + h + 2],
                 TIMBER,
             );
         }
@@ -521,6 +532,32 @@ fn timber_village(b: &mut Builder<'_>) {
     }
 }
 
+/// A lower fighting bench cuts down from the sky. Merely cutting its headroom
+/// can leave a thin piece of the higher terrace over the guards.
+pub(super) fn quarry_benches(b: &mut Builder<'_>, halls: &[super::halls::Hall]) {
+    for (room, hall) in halls.iter().enumerate() {
+        let [cx, cy, z] = hall.center;
+        let [rx, ry] = hall.radii;
+        let shape = super::halls::RoomShape::at(1, 2, room);
+        for dx in -rx..=rx {
+            for dy in -ry..=ry {
+                if !shape.contains(hall.radii, dx, dy) { continue; }
+                let (x, y) = (cx + dx, cy + dy);
+                cut_quarry_bench(b, x, y, z);
+            }
+        }
+    }
+}
+
+pub(super) fn cut_quarry_bench(b: &mut Builder<'_>, x: i32, y: i32, z: i32) {
+    let top = super::terrain_surface(b.zone, b.x + x, b.y + y);
+    // All natural benches were cut at or below the quarry rim. Leave cranes
+    // and the stockade intact wherever they rise above the excavation.
+    if (b.floor + z + 1..=b.floor).contains(&top) {
+        b.grade(x, y, b.floor + z, STONE);
+    }
+}
+
 fn quarry(b: &mut Builder<'_>) {
     for x in -88i32..=88 {
         for y in -84i32..=84 {
@@ -537,14 +574,16 @@ fn quarry(b: &mut Builder<'_>) {
             b.grade(x, y, b.floor + z, mat);
         }
     }
-    for (x, y, z) in [(48, -30, -4), (-57, 44, -6), (17, 46, -15)] {
+    // Hoists stand on benches outside the haul road and the fighting courts.
+    for (x, y) in [(89, -61), (-85, 53), (12, 41)] {
+        let z = super::terrain_surface(b.zone, b.x + x, b.y + y) - b.floor;
         b.level_lot([x + 6, y - 2], [9, 5]);
         b.slab([x - 2, y - 2, z], [x + 2, y + 2, z + 23], TIMBER);
         b.beam([x, y, z + 17], [x + 14, y - 5, z + 23], 1, PLANK);
         b.slab([x + 14, y - 5, z + 8], [x + 14, y - 5, z + 22], TIMBER);
     }
     palisade(b, [-83, -68, 1], [-28, -80, 1]);
-    palisade(b, [24, -82, 1], [71, -70, 1]);
+    palisade(b, [28, -101, 1], [77, -100, 1]);
     path(b, QUARRY, extent(1, 2), CLAY, false);
     // The open quarry has a wagon track linking two distant benches.
     ribbon(b, QUARRY[1], QUARRY[7], 3, PLANK, false);
@@ -631,9 +670,6 @@ pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
         }
         (1, 2) => quarry(b),
         _ => unreachable!("unknown Grasslands design"),
-    }
-    if site == 1 {
-        woodland_fringe(b, site, variant);
     }
     if b.planned_routes {
         return;

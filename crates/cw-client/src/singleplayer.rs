@@ -379,7 +379,7 @@ pub struct MapBlobs {
 
 // Rebuild the thumbnails for old and new landmark sites when their terrain changes.
 // Older region records still supply the player's exploration flags.
-const LANDMARK_MAP_PREFIX: &str = "exp8_";
+const LANDMARK_MAP_PREFIX: &str = "exp9_";
 
 impl MapBlobs {
     fn terrain_prefix(&self) -> &'static str {
@@ -548,7 +548,10 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
         if let Some(coords) = key.strip_prefix(prefix).or_else(|| key.strip_prefix(LANDMARK_MAP_PREFIX)).and_then(|s| s.strip_prefix("reg")).and_then(parse) {
             Some((key == &format!("{}{}", blobs.region_prefix(coords.0, coords.1), region_key(coords.0, coords.1)), coords, key))
         } else if blobs.campaign {
-            key.strip_prefix("exp7_").or_else(|| key.strip_prefix("exp6_")).or_else(|| key.strip_prefix("exp5_")).or_else(|| key.strip_prefix("exp2_")).unwrap_or(key).strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
+            ["exp8_", "exp7_", "exp6_", "exp5_", "exp2_"].into_iter()
+                .find_map(|prefix| key.strip_prefix(prefix))
+                .unwrap_or(key).strip_prefix("reg").and_then(parse)
+                .map(|coords| (false, coords, key))
         } else {
             None
         }
@@ -688,12 +691,12 @@ mod tests {
                 if i > 0 {
                     for hub in [ch.hub, cw_world::campaign::regional_hub(seed, i)] {
                         let [x, y] = hub.map(|v| v >> 8);
-                        assert_eq!(blobs.zone_tile_key(x,y), format!("exp8_{}", tile_key(x,y)));
+                        assert_eq!(blobs.zone_tile_key(x,y), format!("exp9_{}", tile_key(x,y)));
                     }
                 }
                 for dungeon in ch.dungeons {
                     let [x,y] = dungeon.zone;
-                    assert_eq!(blobs.zone_tile_key(x,y), format!("exp8_{}", tile_key(x,y)));
+                    assert_eq!(blobs.zone_tile_key(x,y), format!("exp9_{}", tile_key(x,y)));
                 }
             }
         }
@@ -713,7 +716,7 @@ mod tests {
         // a partly redrawn regional preview. Keep the union of visited flags.
         old.zones[0].flags = 0;
         old.zones[1].flags = 3;
-        db.put("exp7_reg512_512", &old.to_bytes()).unwrap();
+        db.put("exp8_reg512_512", &old.to_bytes()).unwrap();
         let land = LandBlob { header: 0, min_zone: [32800; 2], visible: 1, size: [1; 3],
             voxels: vec![[255; 3]], point: [0; 0x1c] };
         db.put("exp2_land512_512", &land.to_bytes()).unwrap();
@@ -731,7 +734,7 @@ mod tests {
         assert_eq!(tiles.entry(32768, 32769).unwrap().flags, 1);
         drop(tiles);
         let db = SaveDb::open(&map_db_path(&dir, "Home")).unwrap();
-        db.put("exp8_reg512_512", &RegBlob::default().to_bytes()).unwrap();
+        db.put("exp9_reg512_512", &RegBlob::default().to_bytes()).unwrap();
         drop(db);
         campaign.rebuilt_regions.insert((512, 512));
         load_map(&dir, "Home", &back, &mut campaign);

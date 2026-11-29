@@ -55,8 +55,8 @@ fn windmill(b: &mut Builder<'_>) {
     b.level_lot([x, y], [19, 18]);
     // The lower watchroom sits below the windmill roof. The sails stand clear
     // of its entrance and turn around a high axle facing the approach road.
-    for h in 15i32..=38 {
-        let r = 12 - (h - 15) / 6;
+    for h in super::super::gate::HEIGHT..=38 {
+        let r = 12 - (h - 15).max(0) / 6;
         for dx in -r..=r {
             for dy in -r..=r {
                 let edge = dx.abs().max(dy.abs());
@@ -140,14 +140,17 @@ fn works(b: &mut Builder<'_>) {
         [[-96, -87, 0], [-74, -99, 0]],
         [[26, -95, 0], [68, -89, 0]],
         [[-101, 38, 0], [-100, 86, 0]],
-        [[49, 99, 0], [92, 84, 0]],
+        // Screen the artillery park from beyond its northeast corner. A
+        // diagonal stockade through the yard was cropped into stepping stones.
+        [[30, 105, 0], [74, 105, 0]],
+        [[74, 105, 0], [96, 84, 0]],
     ] {
         palisade(b, a, c);
     }
     for i in [1, 4, 6] {
         timber_pavilion(b, WORKS[i], 17, 14);
     }
-    for (pos, facing) in [([-101, -9], 1), ([-31, 35], 1), ([96, -33], -1)] {
+    for (pos, facing) in [([-98, 25], 1), ([-31, 31], 1), ([96, -33], -1)] {
         engine(b, pos, facing);
     }
     // Shielded battering ram with a suspended log and covered head.
@@ -172,7 +175,7 @@ fn works(b: &mut Builder<'_>) {
     }
     b.slab([31, -1, 4], [33, 24, 6], TIMBER);
     b.slab([31, -2, 4], [33, 0, 6], STONE);
-    for (x, y) in [(-93, 72), (-27, -38), (92, 57)] {
+    for (x, y) in [(-93, 72), (-98, -59), (92, 57)] {
         b.level_lot([x, y], [7, 10]);
         for dx in -7i32..=7 {
             let z = 2 + (7 - dx.abs()) * 2;

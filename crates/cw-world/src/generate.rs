@@ -585,7 +585,9 @@ impl World {
             let a = self.rng.rand() % 3 + 2;
             let b = self.rng.rand() % 3 + 2;
             let c = self.rng.rand() % 3 + 2;
-            self.blob(&mut zone, x, y, h, a, b, c, 6, true, true);
+            if earthworks.clear_for_rock(x, y, a, b) {
+                self.blob(&mut zone, x, y, h, a, b, c, 6, true, true);
+            }
         }
         on_stage(Stage::Decor1, &zone);
 
@@ -595,7 +597,9 @@ impl World {
             let a = self.rng.rand() % 4 + 4;
             let b = self.rng.rand() % 4 + 4;
             let c = self.rng.rand() % 6 + 4;
-            self.blob(&mut zone, x, y, h, a, b, c, 0x26, true, false);
+            if earthworks.clear_for_rock(x, y, a, b) {
+                self.blob(&mut zone, x, y, h, a, b, c, 0x26, true, false);
+            }
         }
         // (The spawn-point model is only stamped for a world without a name, never on a server.)
 
@@ -634,7 +638,10 @@ impl World {
                 let c = self.rng.rand() % 8 + 3;
                 let px = self.rng.rand() % ((64 - a) * 4) + (zx * 128 + a) * 2;
                 let py = self.rng.rand() % ((64 - b) * 4) + (zy * 128 + b) * 2;
-                if !far_from_spawn(px, py, 400.0) || near_feature(&features, px, py, 1600.0) {
+                if !earthworks.clear_for_rock(px, py, a, b)
+                    || !far_from_spawn(px, py, 400.0)
+                    || near_feature(&features, px, py, 1600.0)
+                {
                     continue;
                 }
                 if self.cell_falloff(px, py) > 0.25 {

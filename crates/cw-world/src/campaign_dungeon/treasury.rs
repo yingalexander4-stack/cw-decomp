@@ -92,6 +92,18 @@ impl Branch {
         })
     }
 
+    /// The four courses cleared behind the arch must lie inside the source
+    /// ward. A flat slice at the face of an L-shaped hall can sit on a narrow
+    /// projecting lip, with an exterior return wall immediately behind it.
+    fn has_landing(self, hall: Hall, shape: RoomShape) -> bool {
+        (-4..0).all(|step| {
+            (-self.radius(step)..=self.radius(step)).all(|side| {
+                let [x, y] = self.point(step, side);
+                shape.interior(hall.radii, x - hall.center[0], y - hall.center[1])
+            })
+        })
+    }
+
     /// A hanging crest makes the reward readable down the axis of the side
     /// passage. The fabric, relief and rail stand proud of the rear wall.
     fn dress_coffer(self, b: &mut Builder<'_>, chapter: usize, floor: i32, eave: i32) {
@@ -350,7 +362,7 @@ pub(super) fn plan(
                         face,
                         length,
                     };
-                    if branch.fits(halls, lanes, extent) {
+                    if branch.has_landing(h, shape) && branch.fits(halls, lanes, extent) {
                         return Some(branch);
                     }
                 }

@@ -14,6 +14,7 @@ pub(crate) struct Earthworks {
     pub(crate) shifts: Vec<i32>,
     banks: Vec<Bank>,
     earth: [u8; 4],
+    castle: Option<(usize, [i32; 2])>,
 }
 
 struct Bank {
@@ -160,10 +161,19 @@ pub(crate) fn prepare_ground(seed: i32, zone: &mut Zone, plan: &Foundation) -> E
         shifts,
         banks,
         earth,
+        castle: ((chapter, slot) == (0, 2)).then_some((site.variant, [cx, cy])),
     }
 }
 
 impl Earthworks {
+    /// Never slice a surface boulder in half against a future ward. Keep rocks
+    /// elsewhere on the hillside, including inside the castle's bounding box.
+    pub(crate) fn clear_for_rock(&self, x: i32, y: i32, rx: i32, ry: i32) -> bool {
+        self.castle.is_none_or(|(variant, [cx, cy])| {
+            super::castle_plan::foundation_distance(variant, x - cx, y - cy) > rx.max(ry) as f32
+        })
+    }
+
     pub(crate) fn finish_riverbanks(&self, zone: &mut Zone, terrace_rocks: &mut [(i32, i32, i32)]) {
         for bank in &self.banks {
             let i = bank.index;
@@ -263,6 +273,29 @@ mod tests {
     use crate::{World, campaign, generate::Stage};
 
     #[test]
+    fn native_rock_blobs_leave_castle_walls_clear() {
+        // These boulders used to form staircases straight over the Abbey's
+        // south wall, a castle herb court and the back of a barracks.
+        for (seed, x, y) in [(9, -59, -3), (17, 99, 13), (26, -108, 4)] {
+            let mut world = World::new(seed);
+            let site = campaign::chapters(seed)[0].dungeons[2];
+            let [cx, cy] = site.center();
+            let [zx, zy] = site.zone;
+            world.generate_zone(zx, zy);
+            let zone = world.zone(zx, zy).unwrap();
+            let floor = zone.campaign_site.as_ref().unwrap().room_bounds(0).unwrap().0[2];
+            for dx in -2..=2 {
+                for dy in -2..=2 {
+                    for h in floor + 2..=floor + 11 {
+                        assert_ne!(zone.block(cx + x + dx, cy + y + dy, h)[3] & 0x3f, 0x26,
+                            "native boulder breaches {} at ({}, {}, {h})", site.name, x + dx, y + dy);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn river_terracing_leaves_solid_ground_under_the_hill_castle() {
         let mut world = World::new(8);
         let site = campaign::chapters(8)[0].dungeons[2];
@@ -335,6 +368,7 @@ mod tests {
             shifts: vec![12; 3],
             banks: Vec::new(),
             earth,
+            castle: None,
         };
         for (index, (surface, influence)) in
             [(151, 1.), (151, 0.1), (143, 0.94)].into_iter().enumerate()

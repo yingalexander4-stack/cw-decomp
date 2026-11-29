@@ -30,7 +30,7 @@ const MINES: [Point; 11] = [
     [74, 7, 16],
     [47, 43, 19],
     [10, 52, 15],
-    [-25, 72, 10],
+    [-44, 52, 10], // final drift beneath the ore body, due west of the sorting floor
 ];
 const FOUNDRY_WARDS: [Point; 14] = [
     [-8, -88, 2],
@@ -549,6 +549,34 @@ fn mines(b: &mut Builder<'_>) {
     b.beam([x - 12, y + 6, z + 13], [x + 4, y + 6, z + 13], 1, IRON);
     b.beam([x + 4, y + 6, z + 13], [x + 4, y + 6, z + 7], 0, BRASS);
     b.slab([x + 2, y + 4, z + 5], [x + 6, y + 8, z + 7], RUST);
+}
+
+/// Cut the final drift through the ore body between the sorting floor and the
+/// vault. Continuous rock cheeks and overhead lagging keep the hillside outside.
+pub(super) fn finish_mine_drift(b: &mut Builder<'_>, halls: &[super::halls::Hall]) {
+    let vault = &halls[halls.len() - 1];
+    let sorting = &halls[halls.len() - 2];
+    let west = vault.center[0] + vault.radii[0];
+    let east = sorting.center[0] - sorting.radii[0];
+    let [_, cy, bottom] = vault.center;
+    let rise = sorting.center[2] - bottom;
+    debug_assert_eq!(cy, sorting.center[1]);
+    debug_assert!(east - west >= rise.abs());
+    for x in west + 1..east {
+        let tread = bottom + (x - west) * rise / (east - west);
+        let frame = (x - west).rem_euclid(6) == 2;
+        for dy in -7i32..=7 {
+            let y = cy + dy;
+            b.slab([x, y, bottom - 2], [x, y, tread], BASALT);
+            if dy.abs() == 7 {
+                b.slab([x, y, tread + 1], [x, y, tread + 8], if frame { WOOD } else { BASALT });
+                if frame && dy < 0 { b.put(x, y, tread + 5, b.t.light); }
+            } else {
+                b.slab([x, y, tread + 1], [x, y, tread + 7], [255, 255, 255, 0x40]);
+                b.put(x, y, tread + 8, if frame { WOOD } else { BASALT });
+            }
+        }
+    }
 }
 
 fn curtain(b: &mut Builder<'_>, a: Point, e: Point, height: i32) {

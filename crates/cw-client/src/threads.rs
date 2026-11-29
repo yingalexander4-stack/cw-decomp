@@ -1010,7 +1010,7 @@ fn restore_inland_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
 
 /// A character saved in an earlier floor plan can resume inside new masonry.
 fn restore_dungeon_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
-    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    let [x, y, _] = pos.map(|v| (v >> 16) as i32);
     let (zx, zy) = (x >> 8, y >> 8);
     let seed = world.seeds.seed();
     let Some((chapter, slot)) = cw_world::campaign::dungeon_at(seed, zx, zy) else { return pos };
@@ -1018,10 +1018,64 @@ fn restore_dungeon_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
     if !cw_world::campaign_dungeon::contains(&site, chapter, slot, x, y) { return pos; }
     if world.zone(zx, zy).is_none() { world.generate_zone(zx, zy); }
     let Some(zone) = world.zone(zx, zy) else { return pos };
-    if [z, z.saturating_add(1)].iter().any(|&h| !matches!(zone.block(x, y, h)[3] & 31, 0 | 2)) {
-        return cw_world::campaign_dungeon::arrival(zone, &site);
+    valid_dungeon_position(zone, &site, pos)
+}
+
+fn valid_dungeon_position(
+    zone: &cw_world::zone::Zone, site: &cw_world::campaign::Dungeon, pos: [i64; 3],
+) -> [i64; 3] {
+    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    // The previous expedition build let characters save inside a vault whose
+    // guardian they had yet to unlock. Its courtyard can contain clear air even
+    // when every exit is sealed.
+    let sealed_vault = zone.campaign_site.as_ref().is_some_and(|geometry| geometry.protects_block(x, y, z));
+    let embedded = [z, z.saturating_add(1)].iter().any(|&h| !matches!(zone.block(x, y, h)[3] & 31, 0 | 2));
+    if sealed_vault || embedded {
+        return cw_world::campaign_dungeon::arrival(zone, site);
     }
     pos
+}
+
+/// Wait for the server's gate profile and the streaming thread's collision geometry.
+/// A character who moved into another room while either was in flight can keep walking.
+pub(crate) fn resume_online_dungeon(
+    world: &mut World, nw: &mut crate::net::NetWorld,
+) -> Option<(i32, i32)> {
+    let saved = nw.pending_dungeon_resume?;
+    let access = nw.remote_access?;
+    let id = nw.local_player;
+    let actor = nw.entities.get_mut(&id)?;
+    let current = crate::player::pos_of(actor);
+    let [x, y, z] = current.map(|v| (v >> 16) as i32);
+    let (zx, zy) = (x >> 8, y >> 8);
+    let seed = world.seeds.seed();
+    let home = (saved[0] >> 24, saved[1] >> 24);
+    let site = cw_world::campaign::dungeon_at(seed, zx, zy)
+        .filter(|_| home == (i64::from(zx), i64::from(zy)));
+    let Some((chapter, slot)) = site else {
+        nw.pending_dungeon_resume = None;
+        return None;
+    };
+    let dungeon = cw_world::campaign::chapters(seed)[chapter].dungeons[slot];
+    let zone = world.zone_mut(zx, zy)?;
+    nw.pending_dungeon_resume = None;
+    let changed = cw_world::campaign_dungeon::set_boss_gate(zone, access.is_open(chapter, slot));
+    let [sx, sy, sz] = saved.map(|v| (v >> 16) as i32);
+    let same_vault = zone.campaign_site.as_ref().is_some_and(|g|
+        g.protects_block(sx, sy, sz) && g.protects_block(x, y, z));
+    if (same_vault || [sx, sy, sz] == [x, y, z])
+        && cw_world::campaign_dungeon::contains(&dungeon, chapter, slot, x, y)
+    {
+        let pos = valid_dungeon_position(zone, &dungeon, current);
+        if pos != current {
+            crate::player::set_pos(actor, pos);
+            actor.0[0x24..0x30].fill(0);
+            if let Some(state) = nw.states.get_mut(&id) {
+                state.riding.render_pos = pos;
+            }
+        }
+    }
+    changed.then_some((zx, zy))
 }
 
 fn former_footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
@@ -1047,7 +1101,11 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
     let mut world = client_world(seed, &storage_name, !stock_terrain, &shared.models, &shared.game_dir);
     let terrain_switch = shared.lock_world_cs().loaded.as_ref().is_some_and(|(s, n)| *s == seed && n == name);
     let saved = shared.positions.lock().unwrap_or_else(|e| e.into_inner()).get(&(seed, name.as_bytes().to_vec())).copied();
-    let saved = if terrain_switch || stock_terrain {
+    let online_campaign = !stock_terrain && shared.net.connected.load(Ordering::SeqCst) && {
+        let nw = shared.net.world.lock().unwrap_or_else(|e| e.into_inner());
+        nw.campaign_server && nw.world_seed as i32 == seed && nw.world_name == name
+    };
+    let saved = if terrain_switch || stock_terrain || online_campaign {
         saved
     } else {
         saved.map(|pos| match saved_layout {
@@ -1097,6 +1155,9 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
             }
             // creature+0x34..+0x3f: the velocity (entity +0x24).
             e.0[0x24..0x30].fill(0);
+            if online_campaign {
+                nw.pending_dungeon_resume = Some(pos);
+            }
             if let Some(s) = nw.states.get_mut(&id) {
                 s.riding.render_pos = pos;
             }
@@ -1172,6 +1233,52 @@ mod tests {
         let entrance = cw_world::campaign_dungeon::arrival(zone, &castle);
         assert_eq!(restore_dungeon_position(&mut world, position(z)), entrance);
         assert_eq!(restore_dungeon_position(&mut world, position(z + 80)), position(z + 80));
+        assert_eq!(restore_dungeon_position(&mut world, position(z + 1)), entrance);
+        cw_world::campaign_dungeon::set_boss_gate(world.zone_mut(zx, zy).unwrap(), true);
+        assert_eq!(restore_dungeon_position(&mut world, position(z + 1)), position(z + 1));
+    }
+
+    #[test]
+    fn online_saved_vaults_wait_for_authoritative_access_and_preserve_an_earned_gate() {
+        use cw_world::{campaign, campaign_dungeon, dungeon_access::DungeonAccess};
+        let mut world = World::new(campaign::SEED);
+        let castle = campaign::chapters(campaign::SEED)[0].dungeons[2];
+        let [zx, zy] = castle.zone;
+        let inside = campaign_dungeon::guardian_position(&world, &castle);
+        let mut nw = crate::net::NetWorld::default();
+        nw.local_player = 2;
+        let mut actor = cw_net::EntityData::constructed();
+        crate::player::set_pos(&mut actor, inside);
+        nw.entities.insert(2, actor);
+        nw.pending_dungeon_resume = Some(inside);
+        let mut earned = DungeonAccess::default();
+        earned.opened |= 1 << 2;
+        nw.remote_access = Some(earned);
+        // Both packet orders must work, without moving while a prerequisite is missing.
+        assert_eq!(resume_online_dungeon(&mut world, &mut nw), None);
+        assert_eq!(nw.pending_dungeon_resume, Some(inside));
+        nw.remote_access = None;
+        world.generate_zone(zx, zy);
+        let entrance = campaign_dungeon::arrival(world.zone(zx, zy).unwrap(), &castle);
+        assert_eq!(resume_online_dungeon(&mut world, &mut nw), None);
+        assert_eq!(crate::player::pos_of(&nw.entities[&2]), inside);
+        nw.remote_access = Some(earned);
+        resume_online_dungeon(&mut world, &mut nw);
+        assert_eq!(crate::player::pos_of(&nw.entities[&2]), inside);
+        assert!(nw.pending_dungeon_resume.is_none());
+
+        nw.remote_access = Some(DungeonAccess::default());
+        nw.pending_dungeon_resume = Some(inside);
+        resume_online_dungeon(&mut world, &mut nw);
+        assert_eq!(crate::player::pos_of(&nw.entities[&2]), entrance);
+        assert!(nw.pending_dungeon_resume.is_none());
+
+        nw.pending_dungeon_resume = Some(inside);
+        let away = [entrance[0] + (2 << 16), entrance[1], entrance[2]];
+        crate::player::set_pos(nw.entities.get_mut(&2).unwrap(), away);
+        resume_online_dungeon(&mut world, &mut nw);
+        assert_eq!(crate::player::pos_of(&nw.entities[&2]), away);
+        assert!(nw.pending_dungeon_resume.is_none());
     }
 
     #[test]

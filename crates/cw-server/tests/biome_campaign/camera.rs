@@ -38,7 +38,7 @@ fn camera_floors(zone: &Zone, start: [i32; 3]) -> (FloorTiles, FloorTiles) {
 fn principal_wings_allow_room_for_the_third_person_camera() {
     let seeds = layout_seeds();
     let mut faults = Vec::new();
-    for (site, variant) in [
+    let layouts = [
         (2, 0),
         (2, 1),
         (2, 2),
@@ -50,8 +50,12 @@ fn principal_wings_allow_room_for_the_third_person_camera() {
         (10, 0),
         (13, 0),
         (17, 3),
-    ] {
-        let seed = seeds[site][variant];
+    ];
+    // The Abbey and the Bridge Castle dress their L-shaped wards
+    // differently at these plot coordinates.
+    let fixtures = layouts.into_iter().map(|(site, variant)| (site, seeds[site][variant]))
+        .chain([(2, 9), (2, 51)]);
+    for (site, seed) in fixtures {
         let (chapter, slot) = (site / 3, site % 3);
         let d = campaign::chapters(seed)[chapter].dungeons[slot];
         let mut world = World::new(seed);

@@ -89,12 +89,13 @@ pub(super) fn foundation_distance(variant: usize, x: i32, y: i32) -> f32 {
         let ay = from.0[1] + dy * from.1[1];
         let bx = to.0[0] - dx * to.1[0];
         let by = to.0[1] - dy * to.1[1];
-        distance(ax.min(bx) - 11, ay.min(by) - 11, ax.max(bx) + 11, ay.max(by) + 11)
+        let rim = gallery_half_width([ax, ay, 0], [bx, by, 0], f % 2, variant) + 2;
+        distance(ax.min(bx) - rim, ay.min(by) - rim, ax.max(bx) + rim, ay.max(by) + rim)
     };
     for pair in wards.windows(2) {
         nearest = nearest.min(link(pair[0], pair[1]));
     }
-    nearest = nearest.min(link(wards[5], wards[8]));
+    nearest = nearest.min(link(wards[5], wards[if variant == 2 { 9 } else { 8 }]));
     (nearest as f32).sqrt()
 }
 
@@ -160,6 +161,15 @@ fn mouth(h: &Hall, face: usize) -> Point {
 }
 const DRY: Block = [255, 255, 255, 0x40];
 
+// The camera occupies a square aligned to the voxel grid. On an oblique
+// gallery the opposite corners of that square reach different cross-sections.
+fn gallery_half_width(a: Point, c: Point, axis: usize, variant: usize) -> i32 {
+    let straight = if variant == 1 { 8 } else { 9 };
+    let offset = (a[1 - axis] - c[1 - axis]).abs();
+    let run = (a[axis] - c[axis]).abs().max(1);
+    straight + (3 * offset + run - 1) / run
+}
+
 /// A continuously paved cross-section. Landings are much wider than a character;
 /// support, vault and width follow the same tread all the way round a turn.
 fn gallery(
@@ -181,10 +191,8 @@ fn gallery(
     );
     let half = if entrance {
         7
-    } else if variant == 1 {
-        8
     } else {
-        9
+        gallery_half_width(a, c, axis, variant)
     };
     let roofed = !entrance && variant != 1 && variant != 2;
     let stone = Finish::Ashlar.apply(b.t.wall);
@@ -283,6 +291,31 @@ fn pave_ward(b: &mut Builder<'_>, variant: usize, room: usize, h: &Hall) {
     }
 }
 
+/// A gallery is wider than its doorway. At a rotunda or a returning wall the
+/// masonry can recede several blocks alongside the opening. Carry both jambs
+/// back to the actual wall so the gallery only opens into the ward.
+fn join_gallery(b: &mut Builder<'_>, variant: usize, room: usize, hall: Hall, face: usize, outer: i32) {
+    let shape = RoomShape::at(2, variant, room);
+    let [nx, ny] = AXES[face];
+    let [cx, cy, z] = hall.center;
+    let frame = super::halls::door_radius(2, variant);
+    let high = if matches!(variant, 1 | 2) { 4 } else { 14 };
+    let stone = Finish::Ashlar.apply(b.t.wall);
+    let coping = Finish::Ashlar.apply(b.t.trim);
+    for sign in [-1, 1] {
+        for side in frame + 1..=outer {
+            let t = sign * side;
+            let depth = shape.wall_depth(hall.radii, face, t);
+            for r in depth..=hall.radii[face % 2] {
+                let x = cx + nx * r - ny * t;
+                let y = cy + ny * r + nx * t;
+                b.slab([x, y, z.min(0)], [x, y, z + high - 1], stone);
+                b.put(x, y, z + high, coping);
+            }
+        }
+    }
+}
+
 pub(super) fn covered(variant: usize, room: usize) -> bool {
     room == 9
         || match variant {
@@ -333,15 +366,20 @@ pub(super) fn build(
     // it so a threshold on an upper terrace cannot replace a lower stair tread.
     let entry = gallery(b, approach, mouth(&halls[0], 3), 1, variant, true, reserved);
     for (from, to, f) in links {
+        let a = mouth(&halls[from], f);
+        let c = mouth(&halls[to], (f + 2) % 4);
+        let outer = gallery_half_width(a, c, f % 2, variant) + 1;
         gallery(
             b,
-            mouth(&halls[from], f),
-            mouth(&halls[to], (f + 2) % 4),
+            a,
+            c,
             f,
             variant,
             false,
             reserved,
         );
+        join_gallery(b, variant, from, halls[from], f, outer);
+        join_gallery(b, variant, to, halls[to], (f + 2) % 4, outer);
     }
     (halls, entry)
 }

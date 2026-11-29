@@ -21,6 +21,36 @@ fn the_ikoden_treasury_can_be_looted_or_passed_by() {
     check_wing(cw_world::campaign::SEED, 0, 2);
 }
 
+#[test]
+fn exterior_walks_enter_castles_through_the_front_ward() {
+    for seed in [cw_world::campaign::SEED, 0, 7, 1] {
+        let mut world = World::new(seed);
+        let dungeon = chapters(seed)[0].dungeons[2];
+        let [zx, zy] = dungeon.zone;
+        world.generate_zone(zx, zy);
+        let zone = world.zone(zx, zy).unwrap();
+        let site = zone.campaign_site.as_deref().unwrap();
+        let entry = campaign_dungeon::arrival(zone, &dungeon).map(|p| (p >> 16) as i32);
+        let rooms: Vec<_> = (0..campaign_dungeon::room_count(0, 2))
+            .map(|room| site.room_bounds(room).unwrap().0[2])
+            .collect();
+        let mut first_rooms = std::collections::BTreeSet::new();
+        // Walk around the entire castle, including any exterior steps. Stop
+        // each path at the first fighting floor it reaches, even if the main
+        // route through the front door would have been shorter.
+        super::walk_ground(zone, entry, |[x, y, z], _| {
+            if let Some(room) = rooms.iter().enumerate().position(|(i, floor)| {
+                (floor + 1..=floor + 4).contains(&z) && site.room_interior_xy(i, x, y)
+            }) {
+                first_rooms.insert(room);
+                return false;
+            }
+            true
+        });
+        assert_eq!(first_rooms, [0].into(), "{} (seed {seed})", dungeon.name);
+    }
+}
+
 fn check_wing(seed: i32, chapter: usize, slot: usize) {
     let mut world = World::new(seed);
     let dungeon = chapters(seed)[chapter].dungeons[slot];
@@ -40,10 +70,16 @@ fn check_wing(seed: i32, chapter: usize, slot: usize) {
         "{label}: no distinct side passage"
     );
 
-    assert!(
-        site.room_interior_xy(branch.source_room, mx - 3 * dx, my - 3 * dy),
-        "{label}: doorway misses the source room"
-    );
+    for step in 1..=4 {
+        for side in -5..=5 {
+            let x = mx - step * dx - side * dy;
+            let y = my - step * dy + side * dx;
+            assert!(
+                site.room_interior_xy(branch.source_room, x, y),
+                "{label}: treasure entrance cuts the exterior wall at {x},{y}"
+            );
+        }
+    }
     for room in 0..campaign_dungeon::room_count(chapter, slot) {
         let ([_, _, floor], _) = site.room_bounds(room).unwrap();
         assert!(
@@ -73,6 +109,12 @@ fn check_wing(seed: i32, chapter: usize, slot: usize) {
     );
 
     let entry = campaign_dungeon::arrival(zone, &dungeon).map(|p| (p >> 16) as i32);
+    assert!(
+        super::reachable_floor(zone, entry).contains(&[cx + ax, cy + ay, cz + 1]),
+        "{label}: treasury locked behind the guardian"
+    );
+    campaign_dungeon::set_boss_gate(world.zone_mut(zx, zy).unwrap(), true);
+    let zone = world.zone(zx, zy).unwrap();
     // Block the entire cross-section of the spur past its doorway. The fight
     // route and the source end of the fork still have to be reachable on foot.
     let main_route = accessible_ground(zone, entry, |[x, y, z]| {

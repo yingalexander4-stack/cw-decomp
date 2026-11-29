@@ -225,7 +225,12 @@ fn wards(b: &mut Builder<'_>, halls: &[Hall], site: usize, variant: usize, style
         let overlook = if enclosed {
             None
         } else {
-            (0..4).min_by_key(|&face| {
+            (0..4).filter(|&face| {
+                // The firing step looks over the working yards. The outward
+                // face needs a full stockade, even if a wooded bank rises to it.
+                let [nx, ny] = faces[face];
+                !(site == 1 && matches!(style, Style::Palisade)) || cx * nx + cy * ny <= 0
+            }).min_by_key(|&face| {
                 let [nx, ny] = faces[face];
                 let radius = hall.radii[face % 2];
                 let end = hall.radii[(face + 1) % 2];

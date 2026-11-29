@@ -295,7 +295,9 @@ pub(in crate::campaign_dungeon) fn finish_aisles(
     for y in [-52, -36, -20] {
         candle_wheel(b, y);
     }
-    for y in -53i32..=77 {
+    // Start inside the south gable: the last paving pass must not carve a
+    // second portal back to the outside of the church.
+    for y in -52i32..=77 {
         for x in -78i32..=78 {
             if x.abs() > 7 && (y - 28).abs() > 7 {
                 continue;
@@ -401,6 +403,29 @@ pub(super) fn cathedral(b: &mut Builder<'_>) {
         }
     }
     route(b, [0, -118, 0], &CATHEDRAL, 6, Road::Causeway);
+
+    // The clerestory stands on an enclosed nave and transepts. On a shallow
+    // bank, the gaps between bare piers used to admit a walker to the choir
+    // behind the early chapels. Build the lower wall before the encounter rooms
+    // and their actual doorways are cut into the basilica.
+    let inside = |x: i32, y: i32| {
+        x.abs() <= 19 && (-53..=87).contains(&y)
+            || (-81..=83).contains(&x) && (9..=47).contains(&y)
+    };
+    for y in -53..=87 {
+        for x in -81..=83 {
+            if !inside(x, y)
+                || [[1, 0], [-1, 0], [0, 1], [0, -1]].into_iter()
+                    .all(|[dx, dy]| inside(x + dx, y + dy))
+            {
+                continue;
+            }
+            let floor = pavement_level(x, y);
+            b.slab([x, y, 0], [x, y, floor + 7], Finish::Obsidian.apply(BASALT));
+            b.put(x, y, floor + 2, Finish::Ashlar.apply(IRON));
+            b.put(x, y, floor + 8, Finish::Ashlar.apply(BASALT));
+        }
+    }
 }
 
 #[cfg(test)]

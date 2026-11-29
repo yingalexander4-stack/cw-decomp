@@ -2,7 +2,7 @@
 
 Each seed draws one of four layouts at each of the three quest levels in every biome. That gives 18 main dungeons to explore per world and 72 authored layouts across seeds. Each entry below is a real place in the indicated seed. Its fantasy name appears when you discover it.
 
-Every main dungeon has a guardian from the moment its area loads. The map marks the guardian separately from the crossed swords at the entrance. The 43 guided layouts and eight settlements give immediate access to their guardians. In the other 21 layouts, the guardian door opens after you visit roughly 70% of the ordinary rooms and defeat at least half the ordinary enemies. The map shows your remaining room count at those sites. Speak to the innkeeper after defeating all three guardians to take on the separate biome boss.
+The map marks the guardian’s chamber separately from the crossed swords at the entrance. In the 64 non-settlement layouts, visit roughly 70% of the ordinary rooms and defeat at least half the sentries. The chamber then opens and its guardian and attendants appear. The map shows how many more rooms to visit. The eight settlements have a guardian in their central quarter from the first visit. A defeated guardian stays defeated when you return. Speak to the innkeeper after defeating all three guardians to take on the separate biome boss.
 
 In 43 of the 72 layouts, the terrain and architecture guide the approach from the entrance through the ordinary rooms. In the Grasslands castles, the gatehouse opens into a succession of fighting courts, halls and keep chambers. Elsewhere, look for a turn in a gallery, a boarding bridge or a doorway in a stockade. A fork can lead straight towards the guardian or into an optional wing. The remaining 29 layouts include the villages, Market City, the railway yard and open quarries.
 
@@ -19,6 +19,8 @@ Press **Escape** to see your current main quest and progress in this biome.
 As a living dragon, press **J** or choose **Escape → Dragon travel**. Each biome lists its three dungeon entrances and an **Innkeeper** destination. Choosing the inn lands you on foot near its keeper and saves your new position. On the ground or in flight, aim the camera and press **1** to dash, including straight up or down. The wings recharge in two seconds. Future-biome fights are temporary playtests and award no loot or quest credit.
 
 The seed chooses the layouts and their locations before generating the surrounding voxel terrain. The generator blends castle foundations into the adjoining hills, gives village courts local grades, and reserves water for anchored ships and working quays. Adjoining zones use the same survey wherever the landscape crosses a zone boundary.
+
+[Compare the Forest Fort’s west watchtower](media/forest-fort-watchtower.webp) and [follow the walking route from its gate to the chief](media/arudara-guardian-route.webp).
 
 [See Ikoden Castle’s riverbank, great hall and stables before and after](media/ikoden-castle-polish.webp)
 
@@ -145,3 +147,13 @@ The Ocean biome boss is level 55.
 | 64 | Obsidian Cathedral | A paved processional aisle crosses beneath ribbed vaults and pointed stained-glass windows on the way to the fortified sanctuary. | `0` · Arumor Obsidian Cathedral |
 
 The Lavalands biome boss is level 68.
+
+## Check the generated dungeons
+
+Run the geometry tests against all 18 main dungeons in each seed from 0 through 100 and the reference seed 26879.
+
+```sh
+cargo test --release -p cw-server --test biome_campaign every_main_dungeon_in_the_seed_sweep -- --ignored --nocapture
+```
+
+For one world, prefix the command with `CW_AUDIT_SEEDS=26879`. The audit walks the actual terrain, checks the guardian chamber before and after unlocking, checks that each chest can be opened, traces the defenders’ patrols at their full body width, and reports structural pieces that appear to have lost their support. Settlement walks extend into the outlying districts.

@@ -108,6 +108,60 @@ fn open_approach(zone: &Zone, feet: [i32; 3]) -> bool {
     })
 }
 
+/// A yard may have a locked shed, a fence or a stack of furniture beside its
+/// combat floor. Verify that the proposed coffer leaves its interaction tile
+/// connected to at least one of the room's actual defender positions.
+fn village_bay_connected(
+    zone: &Zone,
+    room: usize,
+    hall: RoomBounds,
+    approach: [i32; 3],
+    chest: [i32; 2],
+) -> bool {
+    use std::collections::{HashSet, VecDeque};
+    let ([cx, cy, cz], [rx, ry]) = hall;
+    let guards: HashSet<_> = zone
+        .spawns
+        .iter()
+        .filter(|s| {
+            super::room_of(s.id()) == Some(room) && super::village_district(s.id()).is_none()
+        })
+        .map(|s| [s.x, s.y, s.z].map(|v| (v >> 16) as i32))
+        .collect();
+    let mut queue = VecDeque::from([approach]);
+    let mut seen = HashSet::from([approach]);
+    while let Some([x, y, z]) = queue.pop_front() {
+        if guards.contains(&[x, y, z]) {
+            return true;
+        }
+        for [dx, dy] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let (xx, yy) = (x + dx, y + dy);
+            if (xx - cx).abs() > rx
+                || (yy - cy).abs() > ry
+                || ((xx - chest[0]).abs() <= 1 && (yy - chest[1]).abs() <= 1)
+            {
+                continue;
+            }
+            for h in [z, z + 1, z - 1] {
+                let feet = [xx, yy, h];
+                if (h - cz - 1).abs() > 5
+                    || seen.contains(&feet)
+                    || !furnishings::zone_fits(zone, feet, [1., 1., 3.], 0)
+                {
+                    continue;
+                }
+                if (h <= z || zone.block(x, y, h + 2)[3] & 31 == 0)
+                    && (h >= z || zone.block(xx, yy, z + 2)[3] & 31 == 0)
+                {
+                    seen.insert(feet);
+                    queue.push_back(feet);
+                }
+            }
+        }
+    }
+    false
+}
+
 fn find_bay(
     b: &Builder<'_>,
     room_index: usize,
@@ -157,7 +211,9 @@ fn find_bay(
                         (s.x / 65536 - i64::from(x)).abs() <= 2
                             && (s.y / 65536 - i64::from(y)).abs() <= 2
                             && (s.z / 65536 - i64::from(z + 1)).abs() <= 3
-                    }) {
+                    }) && (!geometry.village || village_bay_connected(
+                        b.zone, room_index, halls[room_index], [x - nx * 2, y - ny * 2, z + 1], [x, y],
+                    )) {
                         return Some((pos, side));
                     }
                 }

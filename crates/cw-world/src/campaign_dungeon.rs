@@ -27,6 +27,7 @@ mod region_decor;
 mod roofscape;
 mod routes;
 mod earthworks;
+mod supports;
 mod harbour_bed;
 pub(crate) use earthworks::prepare_ground;
 mod sand_ice;
@@ -492,9 +493,9 @@ pub fn guided_route(chapter: usize, slot: usize, variant: usize) -> bool {
     routes::style(chapter * 3 + slot, variant).is_some()
 }
 
-/// A guided approach or an open settlement gives immediate access to the guardian.
+/// Settlement defenders spawn on arrival. All other guardians wait for their vault to open.
 pub fn guardian_open_on_arrival(chapter: usize, slot: usize, variant: usize) -> bool {
-    guided_route(chapter, slot, variant) || village(chapter, slot, variant)
+    village(chapter, slot, variant)
 }
 
 /// Settlements have an exposed defender at their centre from the first visit.
@@ -736,8 +737,17 @@ impl Builder<'_> {
         let len = (top - c.height + 1) as usize;
         c.blocks.resize(len, self.t.wall);
         c.blocks[len - 1] = cap;
-        for b in c.blocks.iter_mut().rev().skip(1).take(3) {
-            *b = self.t.wall;
+        // A native column can extend high over its riverbed (water, air or
+        // canopy). Resizing it does not fill the gap under a raised building lot.
+        let fill = self.t.wall;
+        let mut below = c.blocks[..len - 1].iter_mut().rev();
+        for b in below.by_ref().take(3) {
+            *b = fill;
+        }
+        if cap[3] & 31 != 2 {
+            for b in below.take_while(|b| matches!(b[3] & 31, 0 | 2 | 7 | 8)) {
+                *b = fill;
+            }
         }
     }
 
@@ -818,7 +828,7 @@ impl Builder<'_> {
             for sy in [-1, 1] {
                 self.slab(
                     [x + sx * 10 - 1, y + sy * 10 - 1, 1],
-                    [x + sx * 10 + 1, y + sy * 10 + 1, 27],
+                    [x + sx * 10 + 1, y + sy * 10 + 1, 31],
                     t.wall,
                 );
                 self.beam(
@@ -1137,7 +1147,9 @@ impl Builder<'_> {
         } else {
             self.enclosure(slot, true);
             for s in [-1, 1] {
-                self.tower(s * 84, 0, 6, 24, Gable);
+                // The flank towers flank the turn between wards. The enlarged
+                // west fighting yard reaches x = -95 at the old tower site.
+                self.tower(s * 97, 32, 6, 24, Gable);
             }
         }
     }
@@ -1169,10 +1181,14 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     let fishery = (site, dungeon.variant) == (12, 3);
     let keep = site == 2 && matches!(dungeon.variant, 0 | 3);
     let floor = if ship { 10 } else { site_plan.floor };
+    let native_fragments = supports::native_fragments(zone,dungeon);
     if [zone.x, zone.y] != site_plan.zone {
         let native_props = landscape::driveway(zone, &dungeon, site_plan, zone.props.len());
         outskirts::install(world, zone, &dungeon, site_plan, native_props);
-        if zone.campaign_site.is_some() { restore_previous_rooms(world, zone, site); }
+        if zone.campaign_site.is_some() {
+            supports::complete(zone,dungeon,&native_fragments, |_| false);
+            restore_previous_rooms(world, zone, site);
+        }
         return;
     }
     let approach_y = h + 36.min(126 - w.max(h)).max(1);
@@ -1294,7 +1310,6 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
             last = center;
         }
         build.grasslands(slot);
-        grass_variants::woodland_fringe(&mut build, slot, 0);
     } else {
         let variant = dungeon.variant;
         match site {
@@ -1329,6 +1344,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
             sand_ice::monastery::terraces(&mut build, &plan);
         }
         let entrance_y = -entrance_offset(chapter, slot, dungeon.variant);
+        if (site, dungeon.variant) == (1, 2) {
+            grass_variants::quarry_benches(&mut build, &plan);
+        }
         let entry_z = surface(build.zone, cx, cy + entrance_y) - floor;
         (entrance_path, passages) = build.link_halls(
             &mut plan,
@@ -1356,10 +1374,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
             );
         }
     }
+    let reserved = passages.as_ref().map_or(castle_lanes, routes::Passages::footprint);
     let treasury = if guided_route(chapter, slot, dungeon.variant) {
-        let reserved = passages
-            .as_ref()
-            .map_or(castle_lanes, routes::Passages::footprint);
         treasury::plan(dungeon, &halls, &reserved, [w, h])
     } else {
         None
@@ -1380,6 +1396,11 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     if let Some(passages) = passages {
         passages.finish(&mut build, &halls, site, dungeon.variant);
     }
+    if (site == 0 && dungeon.variant == 0) || (site == 1 && !settlement) {
+        // Hall thresholds, stockade passages and treasury plots must be known
+        // before planting. Clearing a path through a mature fir cuts off its trunk.
+        grass_variants::woodland_fringe(&mut build, slot, dungeon.variant, treasury);
+    }
     if ship {
         // The first deck landing splays out from the signed entrance. Refit its
         // seaward half to the boarding plank so swimmers can climb each tread.
@@ -1392,6 +1413,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         }
     }
     match (site, dungeon.variant) {
+        (16, 0) => lavalands::finish_mine_drift(&mut build, &halls),
         (16, 1) => lavalands::cut_track_beds(&mut build, &halls),
         (17, 3) => lavalands::finish_aisles(&mut build, &halls),
         _ => {}
@@ -1506,10 +1528,13 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     geometry.treasure_branch = treasure_branch;
     treasure::install(&mut build, seed, dungeon);
     pottery::install(world, &mut build, dungeon);
-    set_boss_gate(build.zone, world.visible_dungeon_access().is_open(chapter, slot));
     world.rng = rng;
     let native_props = landscape::driveway(zone, &dungeon, site_plan, native_props);
     outskirts::install(world, zone, &dungeon, site_plan, native_props);
+    supports::complete(zone, dungeon, &native_fragments, |p| {
+        reserved.contains(&p) || treasury.is_some_and(|wing| wing.reserves(p,[1,1]))
+    });
+    set_boss_gate(zone, world.visible_dungeon_access().is_open(chapter, slot));
     // Restore only the authored encounter records from the old site's save.
     // The new zone's own blob, if present, is applied after generation and wins.
     restore_previous_rooms(world, zone, site);

@@ -6,6 +6,8 @@ mod arrivals;
 mod camera;
 #[path = "biome_campaign/routes.rs"]
 mod routes;
+#[path = "biome_campaign/seed_sweep.rs"]
+mod seed_sweep;
 #[path = "biome_campaign/treasure_branches.rs"]
 mod treasure_branches;
 
@@ -136,11 +138,23 @@ fn accessible_ground(
 fn walk_ground(
     zone: &cw_world::zone::Zone,
     start: [i32; 3],
+    allowed: impl FnMut([i32; 3], usize) -> bool,
+) -> HashSet<[i32; 3]> {
+    walk_grid(
+        start, |x, y| zone.contains(x, y),
+        |x, y, z| zone.block(x, y, z)[3] & 31, &blocking_statics(zone), allowed,
+    )
+}
+
+fn walk_grid(
+    start: [i32; 3],
+    contains: impl Fn(i32, i32) -> bool,
+    kind_at: impl Fn(i32, i32, i32) -> u8,
+    furniture: &HashSet<[i32; 3]>,
     mut allowed: impl FnMut([i32; 3], usize) -> bool,
 ) -> HashSet<[i32; 3]> {
-    let furniture = blocking_statics(zone);
     let walkable = |[x, y, z]: [i32; 3]| {
-        let kind = |h| zone.block(x, y, h)[3] & 31;
+        let kind = |h| kind_at(x, y, h);
         !matches!(kind(z - 1), 0 | 2)
             && (z..z + 3).all(|h| kind(h) == 0 && !furniture.contains(&[x, y, h]))
     };
@@ -153,15 +167,15 @@ fn walk_ground(
     while let Some(([x, y, z], steps)) = queue.pop_front() {
         for [dx, dy] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
             let (xx, yy) = (x + dx, y + dy);
-            if !zone.contains(xx, yy) {
+            if !contains(xx, yy) {
                 continue;
             }
             for h in [z, z + 1, z - 1] {
                 let p = [xx, yy, h];
                 if !reached.contains(&p)
                     && walkable(p)
-                    && (h <= z || zone.block(x, y, h + 2)[3] & 31 == 0)
-                    && (h >= z || zone.block(xx, yy, z + 2)[3] & 31 == 0)
+                    && (h <= z || kind_at(x, y, h + 2) == 0)
+                    && (h >= z || kind_at(xx, yy, z + 2) == 0)
                     && allowed(p, steps + 1)
                 {
                     reached.insert(p);
@@ -405,14 +419,12 @@ fn crosses_plaza_edge(zone: &cw_world::zone::Zone, reached: &HashSet<[i32; 3]>, 
     true
 }
 
-fn check_encounters(
+/// Trace each patrol leg with the actual defender's collision volume and the native furniture.
+fn check_patrol_circuits(
     zone: &cw_world::zone::Zone,
-    dungeon: &cw_world::campaign::Dungeon,
-    reached: &HashSet<[i32; 3]>,
+    can_stand: impl Fn([i32; 3]) -> bool,
     faults: &mut Vec<String>,
-) {
-    let rooms = campaign_dungeon::room_count(dungeon.chapter, dungeon.slot);
-    let geom = zone.campaign_site.as_ref().unwrap();
+) -> BTreeMap<(usize, usize, usize), Patrol> {
     let mut groups = BTreeMap::<_, Patrol>::new();
     let furniture = blocking_statics(zone);
     for spawn in &zone.spawns {
@@ -455,7 +467,7 @@ fn check_encounters(
             let p = p.map(|v| (v >> 16) as i32);
             for q in leg(prev, p) {
                 group.path.insert(q);
-                if !reached.contains(&q) || !body_fits(q) {
+                if !can_stand(q) || !body_fits(q) {
                     faults.push(format!(
                         "room {} pack {} patrol obstructed at {q:?}",
                         pack.1, pack.2
@@ -466,6 +478,18 @@ fn check_encounters(
             prev = p;
         }
     }
+    groups
+}
+
+fn check_encounters(
+    zone: &cw_world::zone::Zone,
+    dungeon: &cw_world::campaign::Dungeon,
+    reached: &HashSet<[i32; 3]>,
+    faults: &mut Vec<String>,
+) {
+    let rooms = campaign_dungeon::room_count(dungeon.chapter, dungeon.slot);
+    let geom = zone.campaign_site.as_ref().unwrap();
+    let groups = check_patrol_circuits(zone, |p| reached.contains(&p), faults);
     if campaign_dungeon::village(dungeon.chapter, dungeon.slot, dungeon.variant) {
         let total_guards: usize = groups.values().map(|g| g.members.len()).sum();
         let mobile: usize = groups.values().filter(|g| g.moving).map(|g| g.members.len()).sum();
@@ -1049,7 +1073,7 @@ fn run_campaign(seed: i32) {
                     .map(move |member| campaign_dungeon::guard_id(chapter, slot, room, member))
             };
             let immediate = campaign_dungeon::guardian_open_on_arrival(chapter, slot, dungeon.variant);
-            assert!(party.entities.contains_key(&boss));
+            assert_eq!(party.entities.contains_key(&boss), immediate);
             assert_eq!(world.guardian_is_sealed(boss), !immediate);
             for room in 0..visits.len() {
                 assert!(
@@ -1100,13 +1124,10 @@ fn run_campaign(seed: i32) {
                             ),
                             killed
                         );
-                        assert!(party.entities.contains_key(&boss));
+                        assert_eq!(party.entities.contains_key(&boss), world.dungeon_access.is_open(chapter, slot));
                         if killed == threshold {
                             let visited = world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize;
                             assert_eq!(world.guardian_is_sealed(boss), visited < required);
-                            if visited < required {
-                                assert!(!party.strike(&mut world, boss));
-                            }
                         }
                     }
                     assert_eq!(
@@ -1173,8 +1194,7 @@ fn restart_with_every_room_visited_still_requires_half_the_guards() {
     }
     assert_eq!(world.dungeon_access.visit_mask(0, 0), full_mask);
     assert!(!world.dungeon_access.is_open(0, 0));
-    assert!(party.entities.contains_key(&boss));
-    assert!(!party.strike(&mut world, boss));
+    assert!(!party.entities.contains_key(&boss));
 
     let mut ids = (0..visits.len()).flat_map(|room| {
         (0..campaign_dungeon::guard_count(0, 0, room))
@@ -1204,7 +1224,7 @@ fn restart_with_every_room_visited_still_requires_half_the_guards() {
         party.approach(&mut world, visits[room]);
         party.defeat(&mut world, target, dungeon.level);
         party.approach(&mut world, visits[room]);
-        assert!(party.entities.contains_key(&boss));
+        assert_eq!(party.entities.contains_key(&boss), count == threshold);
         assert_eq!(world.dungeon_access.is_open(0, 0), count == threshold);
     }
 }
@@ -1240,7 +1260,7 @@ fn the_oasis_bridge_guardian_is_a_checkpoint_from_the_first_visit() {
         campaign_dungeon::defeated_sentries(world.zone(zx, zy).unwrap(), 1, 0),
         0
     );
-    // The adjacent guided pyramid also admits the player on arrival.
+    // The adjacent guided pyramid requires its own encounters.
     let pyramid = campaign_dungeon::boss_id(1, 2);
-    assert!(!world.guardian_is_sealed(pyramid));
+    assert!(world.guardian_is_sealed(pyramid));
 }

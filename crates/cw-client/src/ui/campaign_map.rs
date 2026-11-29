@@ -88,6 +88,9 @@ pub fn destinations(
     let route = chapters(world.seeds.seed());
     let progress = world.progress;
     let access = world.visible_dungeon_access();
+    let dragon_at = world.local_player.and_then(|id| entities.get(&id))
+        .filter(|e| cw_sim::dragon::living(e))
+        .map(crate::scene::entity_pos);
     let mut guardians = Vec::new();
     let mut markers = Vec::with_capacity(3 * progress.chapter.min(route.len()) + 4);
     let mut mark = |[x, y]: [i32; 2], label, symbol, edge_guidance| {
@@ -124,8 +127,7 @@ pub fn destinations(
             let cleared =
                 c < progress.chapter || (c == progress.chapter && progress.cleared & (1 << i) != 0);
             let village = cw_world::campaign_dungeon::village(c, i, dungeon.variant);
-            let open = cw_world::campaign_dungeon::guardian_open_on_arrival(c, i, dungeon.variant)
-                || access.is_open(c, i);
+            let open = village || access.is_open(c, i);
             let rooms_left = (!cleared && !open).then(|| {
                 let ordinary = cw_world::campaign_dungeon::room_count(c, i) - 1;
                 let required = cw_world::dungeon_access::required_room_visits(ordinary);
@@ -141,7 +143,11 @@ pub fn destinations(
             let id = cw_world::campaign_dungeon::boss_id(c, i);
             let actor = entities.get(&id);
             let alive = actor.is_none_or(|e| crate::player::f32_at(&e.0, crate::player::ent::HP) > 0.);
-            if !cleared && alive && (active || known && (c == progress.chapter || actor.is_some())) {
+            let practice = known && c > progress.chapter && (actor.is_some()
+                || access.visit_mask(c, i) != 0
+                || dragon_at.is_some_and(|p| cw_world::campaign_dungeon::visiting(dungeon, p)));
+            let show_guardian = active || known && c == progress.chapter || practice;
+            if !cleared && alive && show_guardian {
                 guardians.push(Destination {
                     position: actor.map(crate::scene::entity_pos)
                         .unwrap_or_else(|| cw_world::campaign_dungeon::guardian_position(world, dungeon)),
@@ -161,7 +167,7 @@ pub fn destinations(
                 };
                 if cleared {
                     label.push_str(" - Cleared");
-                } else if active || known && actor.is_some() {
+                } else if show_guardian {
                     if let Some(left) = &rooms_left {
                         label.push_str(" - ");
                         label.push_str(left);
@@ -274,14 +280,33 @@ mod tests {
     }
 
     #[test]
-    fn guided_castle_has_an_open_guardian_marker_on_a_fresh_world() {
+    fn guided_castle_marks_its_future_guardian_room_before_the_guardian_spawns() {
         let mut world = cw_world::World::new(SEED);
         world.progress.revealed = true;
         let dungeon = chapters(SEED)[0].dungeons[2];
         let guardian = cw_world::campaign_dungeon::guardian_position(&world, &dungeon);
         let marks = destinations(&world, 0);
-        assert!(marks.iter().any(|m| m.symbol == Symbol::Guardian && m.position == guardian));
-        assert!(marks[2].label.as_deref().unwrap().ends_with("Guardian door open"));
+        assert!(marks.iter().any(|m| m.symbol == Symbol::SealedGuardian && m.position == guardian));
+        assert!(marks[2].label.as_deref().unwrap().ends_with("6 rooms left"));
+    }
+
+    #[test]
+    fn a_practice_dragon_sees_the_future_vault_before_its_first_kill() {
+        let mut world = cw_world::World::new(SEED);
+        world.local_player = Some(1);
+        let (chapter, slot) = (1, 2);
+        let dungeon = chapters(SEED)[chapter].dungeons[slot];
+        let mut dragon = cw_net::EntityData::constructed();
+        dragon.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        dragon.0[crate::player::ent::HP..crate::player::ent::HP + 4].copy_from_slice(&10000f32.to_le_bytes());
+        for (axis, coord) in dungeon.entrance().into_iter().enumerate() {
+            dragon.0[8 * axis..8 * axis + 8].copy_from_slice(&(i64::from(coord) << 16).to_le_bytes());
+        }
+        let known = 1 << (chapter * 3 + slot);
+        assert!(destinations(&world, known).iter().all(|m| !m.symbol.is_guardian()));
+        let marks = super::destinations(&world, known, &[(1, dragon)].into_iter().collect());
+        let chamber = cw_world::campaign_dungeon::guardian_position(&world, &dungeon);
+        assert!(marks.iter().any(|m| m.symbol == Symbol::SealedGuardian && m.position == chamber));
     }
 
     #[test]

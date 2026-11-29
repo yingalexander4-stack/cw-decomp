@@ -95,3 +95,63 @@ fn guided_dungeons_offer_an_ordered_approach_through_their_encounters() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A centreline for the party and camera. It must stay wide enough to pass a
+/// defender and must not send the player back through a cleared encounter.
+fn check_onward_gate(dungeon: cw_world::campaign::Dungeon, seed: i32, yard: usize, radius: i32) {
+    let mut world = World::new(seed);
+    let [zx, zy] = dungeon.zone;
+    world.generate_zone(zx, zy);
+    let zone = world.zone_mut(zx, zy).unwrap();
+    campaign_dungeon::set_boss_gate(zone, true);
+    let geometry = zone.campaign_site.as_ref().unwrap();
+    let boss = campaign_dungeon::room_count(dungeon.chapter, dungeon.slot) - 1;
+    let rooms: Vec<_> = (0..boss).map(|r| geometry.room_bounds(r).unwrap()).collect();
+    let [gx, gy, gz] = geometry.gate_center;
+    let [cx, cy, z] = rooms[yard].0;
+    let limit = 2 * (cx.abs_diff(gx) + cy.abs_diff(gy)) as usize + 32;
+    let furniture = super::blocking_statics(zone);
+    let mut reached = false;
+    walk_ground(zone, [cx, cy, z + 1], |[x, y, feet], steps| {
+        if reached || steps > limit || rooms.iter().enumerate().any(|(r, (p, _))| {
+            r != yard && (feet - p[2] - 1).abs() < 4 && geometry.room_interior_xy(r, x, y)
+        }) {
+            return false;
+        }
+        if !(-radius..=radius).all(|dx| (-radius..=radius).all(|dy| {
+            let kind = |h| zone.block(x + dx, y + dy, h)[3] & 31;
+            (feet - 1..=feet + 1).any(|floor| {
+                !matches!(kind(floor - 1), 0 | 2)
+                    && (floor..floor + 4).all(|h| {
+                        kind(h) == 0 && !furniture.contains(&[x + dx, y + dy, h])
+                    })
+            })
+        })) {
+            return false;
+        }
+        reached = x.abs_diff(gx) + y.abs_diff(gy) <= 2 && feet == gz + 1;
+        true
+    });
+    assert!(reached, "{} seed {seed}: no onward walking route from room {} to guardian", dungeon.name, yard + 1);
+}
+
+#[test]
+fn forest_fort_stockyards_have_a_broad_onward_gate_to_the_chief() {
+    let seed = cw_world::campaign::SEED;
+    let dungeon = chapters(seed)[0].dungeons[1];
+    assert_eq!(dungeon.variant, 0);
+    let boss = campaign_dungeon::room_count(0, 1) - 1;
+    for yard in [boss - 2, boss - 1] {
+        check_onward_gate(dungeon, seed, yard, 2);
+    }
+}
+
+#[test]
+fn tightly_packed_wards_join_the_guardian_approach_without_retracing_rooms() {
+    for (seed, chapter, slot, variant) in [(0, 1, 1, 3), (0, 2, 0, 0), (0, 4, 1, 2), (4, 4, 1, 3)] {
+        let dungeon = chapters(seed)[chapter].dungeons[slot];
+        assert_eq!(dungeon.variant, variant);
+        let last_ward = campaign_dungeon::room_count(chapter, slot) - 2;
+        check_onward_gate(dungeon, seed, last_ward, 1);
+    }
+}
