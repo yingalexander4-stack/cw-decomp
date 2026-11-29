@@ -722,11 +722,9 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         if (hostile != 5 || parent == 0) && cs.search_ms <= 0 {
             // 0x00403343: the nearest enemy in range and in sight.
             let my_pos = pos_at(&me.0);
-            // Wait for the party to approach this patrol or attack it from range.
             let expedition_guard = cw_world::campaign_dungeon::guard_pack(id).is_some();
             let practice = world.is_dragon_dungeon_actor(id);
-            let range = if expedition_guard { cs.range.min(9.0) } else { cs.range };
-            let mut best = range * range;
+            let mut best = cs.range * cs.range;
             // Performance note for a future optimizer: every creature of the world is tested,
             // with a line-of-sight sweep for each candidate closer than the best so far.
             let ids: Vec<i64> = entities.keys().copied().collect();
