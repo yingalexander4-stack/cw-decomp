@@ -7,6 +7,7 @@ use crate::zone::{Spawn, SpawnAi, Zone};
 
 mod attendants;
 mod contour;
+mod castle_plan;
 mod district_patrols;
 mod furnishings;
 mod gate;
@@ -19,6 +20,7 @@ mod jungle_ocean;
 mod lighting;
 mod landscape;
 mod lavalands;
+mod portals;
 pub mod pottery;
 mod ramparts;
 mod region_decor;
@@ -254,6 +256,24 @@ pub fn guard_offset(chapter: usize, slot: usize, room: usize, index: usize) -> [
     formation(chapter, slot, room, index).1
 }
 
+/// Rotundas need separate flanking arcs. In a returned gallery, set the
+/// sentries back from its inside corner so the long wing can draw them out.
+fn layout_guard_offset(
+    chapter: usize, slot: usize, variant: usize, room: usize, member: usize,
+) -> [i32; 2] {
+    let (pack, [x, y]) = formation(chapter, slot, room, member);
+    let shape = halls::RoomShape::at(chapter * 3 + slot, variant, room);
+    let flank = match (guard_count(chapter, slot, room), shape, pack) {
+        (8.., halls::RoomShape::Ellipse, 0) => -2,
+        (8.., halls::RoomShape::Ellipse, 1) => 2,
+        (8.., halls::RoomShape::Elbow { toward: [1, -1], .. }, 1) => -4,
+        // The cenote's posts overlook a narrow ledge along the sunken court.
+        (8.., halls::RoomShape::Rectangle, 1) if (chapter, slot, variant) == (3, 1, 1) => -2,
+        _ => 0,
+    };
+    [x + flank, y]
+}
+
 /// The settlement's four outlying watches, separate from its original encounter rooms.
 pub fn village_district(id: i64) -> Option<usize> {
     district_member(id).map(|(_, index)| index / district_patrols::PER_WARD)
@@ -447,7 +467,7 @@ fn shade(b: Block, by: i16) -> Block {
 /// An authored layout defines both the architecture and each encounter's local walking surface.
 fn regional_rooms(site: usize, variant: usize) -> &'static [[i32; 3]] {
     match site {
-        0..=2 => grass_variants::rooms(site, variant),
+        0..=1 => grass_variants::rooms(site, variant),
         3..=8 => sand_ice::rooms(site, variant),
         9..=14 => jungle_ocean::rooms(site, variant),
         15..=17 => lavalands::rooms(site, variant),
@@ -456,7 +476,7 @@ fn regional_rooms(site: usize, variant: usize) -> &'static [[i32; 3]] {
 }
 
 const GRASSLANDS_SIZES: [[i32; 2]; 3] = [[71, 94], [105, 107], [116, 116]];
-const GRASSLANDS_ROOMS: [usize; 3] = [4, 9, 10];
+const GRASSLANDS_ROOMS: [usize; 2] = [4, 9];
 
 /// Whether the site uses architectural barriers to guide the approach through its rooms.
 pub fn guided_route(chapter: usize, slot: usize, variant: usize) -> bool {
@@ -535,7 +555,9 @@ pub fn legacy_room_index(chapter: usize, slot: usize, room: usize) -> usize {
 }
 
 fn station(chapter: usize, slot: usize, variant: usize, room: usize) -> [i32; 3] {
-    if chapter == 0 && variant == 0 {
+    if (chapter, slot) == (0, 2) {
+        castle_plan::station(variant, room)
+    } else if chapter == 0 && variant == 0 {
         let [x, y] = grasslands_center(slot, room);
         [x, y, 0]
     } else {
@@ -616,13 +638,8 @@ fn hull_width(y: i32) -> i32 {
 }
 
 // The medium compounds turn through a ring before entering their central hall.
-// The largest lead from the gatehouse around the ward and into the inner keep.
 const MEDIUM_ROUTE: [i32; 9] = [1, 0, 3, 6, 7, 8, 5, 2, 4];
 const TOWER_ROUTE: [[i32; 2]; 4] = [[0, -70], [-42, -24], [7, 21], [29, 67]];
-const HIGHWALL_ROUTE: [[i32; 2]; 10] = [
-    [0, -76], [-68, -76], [-81, -16], [-84, 39], [-29, 86],
-    [25, 79], [85, 54], [88, -9], [32, -9], [-22, -9],
-];
 
 fn grasslands_center(slot: usize, room: usize) -> [i32; 2] {
     match slot {
@@ -631,7 +648,7 @@ fn grasslands_center(slot: usize, room: usize) -> [i32; 2] {
             let n = MEDIUM_ROUTE[room];
             [(n % 3 - 1) * 63, (n / 3 - 1) * 61]
         }
-        _ => HIGHWALL_ROUTE[room],
+        _ => unreachable!("castle stations use the castle plan"),
     }
 }
 
@@ -775,60 +792,6 @@ impl Builder<'_> {
         }
     }
 
-    /// The castle's last fight takes place on the ground floor of the donjon.
-    /// A great hall, bannered upper storeys and four turrets rise from that room.
-    fn keep(&mut self) {
-        let t = self.t;
-        let [cx, cy] = grasslands_center(2, GRASSLANDS_ROOMS[2] - 1);
-        let body = 45;
-        for x in -20i32..=20 {
-            for y in -20i32..=20 {
-                let d = x.abs().max(y.abs());
-                if d == 20 {
-                    for z in 1..=body + 3 {
-                        let along = if x.abs() == 20 { y } else { x };
-                        if z < 10 && along.abs() <= 5 {
-                            continue;
-                        }
-                        if (z % 13 >= 5 && z % 13 <= 9) && along.rem_euclid(9) <= 2 {
-                            continue;
-                        }
-                        if z > body && along.rem_euclid(6) >= 3 {
-                            continue;
-                        }
-                        let stone = if z % 13 == 1 || z == body {
-                            t.trim
-                        } else {
-                            shade(t.wall, ((z / 3 + x / 5 + y / 5).rem_euclid(4) * 2) as i16)
-                        };
-                        self.put(cx + x, cy + y, z, stone);
-                    }
-                }
-                self.put(cx + x, cy + y, body, t.trim);
-            }
-        }
-        for sx in [-1, 1] {
-            for sy in [-1, 1] {
-                self.tower(cx + sx * 19, cy + sy * 19, 5, body + 8, Roof::Gable);
-            }
-        }
-        for x in [-12, 12] {
-            self.slab(
-                [cx + x - 1, cy - 21, body - 19],
-                [cx + x + 1, cy - 21, body - 3],
-                t.accent,
-            );
-        }
-        self.flag(cx, cy, body + 1, 19);
-        // An external stair along the east curtain grants access to the wall walk.
-        for y in -111i32..=111 {
-            self.slab([113, y, 10], [115, y, 10], t.trim);
-        }
-        for k in 0..10 {
-            self.slab([103 + k, 29, 1], [103 + k, 32, k + 1], t.trim);
-        }
-    }
-
     fn elf_lookout(&mut self) {
         let [x, y] = grasslands_center(0, 3);
         let t = self.t;
@@ -872,7 +835,7 @@ impl Builder<'_> {
     }
 
     /// The common room builder supplies the floor, defensive walls and working doors.
-    /// Roof the garrisons and keeps above that open fighting space; the open wards
+    /// Roof the garrisons above that open fighting space; the open wards
     /// get corner lights and standards instead.
     fn grasslands_hall(&mut self, slot: usize, room: usize, roof: Roof) {
         let [cx, cy] = grasslands_center(slot, room);
@@ -895,10 +858,7 @@ impl Builder<'_> {
                 let (x,y) = (cx + dx, cy + dy);
                 let side = dx.abs() == w;
                 let end = dy.abs() == l;
-                let top = match roof {
-                    Roof::Gable => height + (w - dx.abs()) / 2,
-                    _ => height,
-                };
+                let top = height + (w - dx.abs()) / 2;
                 if side || end {
                     let along = if side { dy } else { dx };
                     for z in 8..=if end { top } else { height } {
@@ -908,11 +868,8 @@ impl Builder<'_> {
                         self.put(x,y,z, if z==height { t.trim } else { t.wall });
                     }
                 }
-                let finish = if slot<2 { crate::surface::Finish::Planks } else if matches!(roof,Roof::Gable) {crate::surface::Finish::Iron} else {crate::surface::Finish::Ashlar};
-                self.put(x, y, top, finish.apply(shade(t.accent, (dy.div_euclid(3).rem_euclid(3)*3) as i16)));
-                if (side || end) && matches!(roof, Roof::Battlement) && (dx+dy).rem_euclid(6) < 3 {
-                    self.slab([x,y,top+1],[x,y,top+3], t.trim);
-                }
+                let planks = crate::surface::Finish::Planks;
+                self.put(x, y, top, planks.apply(shade(t.accent, (dy.div_euclid(3).rem_euclid(3)*3) as i16)));
             }
         }
         if !boss {
@@ -1142,31 +1099,8 @@ impl Builder<'_> {
         let t = self.t;
         for i in 0..GRASSLANDS_ROOMS[slot] {
             let boss = i + 1 == GRASSLANDS_ROOMS[slot];
-            let style = match slot {
-                0 => {
-                    if boss || i == 1 {
-                        Gable
-                    } else {
-                        Court
-                    }
-                }
-                1 => {
-                    if i % 3 == 0 {
-                        Gable
-                    } else {
-                        Court
-                    }
-                }
-                _ => {
-                    if boss || i % 4 == 1 {
-                        Battlement
-                    } else if i % 3 == 0 {
-                        Gable
-                    } else {
-                        Court
-                    }
-                }
-            };
+            let roofed = if slot == 0 { boss || i == 1 } else { i % 3 == 0 };
+            let style = if roofed { Gable } else { Court };
             if slot != 0 || !boss {
                 self.grasslands_hall(slot, i, style);
             }
@@ -1174,28 +1108,16 @@ impl Builder<'_> {
             let edge = if slot == 0 { 15 } else { 23 };
             for side in [-1, 1] {
                 let xx = x + edge * side;
-                if slot == 2 {
-                    self.flag(xx, y + 4, 1, 7);
-                } else {
-                    self.slab([xx - 1, y + 3, 1], [xx + 1, y + 6, 2], t.wall);
-                    self.beam([xx, y + 2, 3], [xx, y + 5, 7], 0, t.accent);
-                }
+                self.slab([xx - 1, y + 3, 1], [xx + 1, y + 6, 2], t.wall);
+                self.beam([xx, y + 2, 3], [xx, y + 5, 7], 0, t.accent);
             }
         }
-        match slot {
-            0 => self.elf_lookout(),
-            1 => {
-                self.enclosure(slot, true);
-                for s in [-1, 1] {
-                    self.tower(s * 84, 0, 6, 24, Gable);
-                }
-            }
-            _ => {
-                self.enclosure(slot, false);
-                for s in [-1, 1] {
-                    self.tower(s * 110, 0, 6, 34, Battlement);
-                }
-                self.keep();
+        if slot == 0 {
+            self.elf_lookout();
+        } else {
+            self.enclosure(slot, true);
+            for s in [-1, 1] {
+                self.tower(s * 84, 0, 6, 24, Gable);
             }
         }
     }
@@ -1234,10 +1156,13 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     }
     let approach_y = h + 36.min(126 - w.max(h)).max(1);
     let lead = surface(zone, cx, cy - approach_y);
+    let settlement = village(chapter, slot, dungeon.variant);
+    let caravanserai = (site, dungeon.variant) == (3, 2);
+    let approach_radius = if settlement || caravanserai { 5 } else { 6 };
     let inside = |x: i64, y: i64| {
         let dx = (x >> 16) as i32 - cx;
         let dy = (y >> 16) as i32 - cy;
-        if dx.abs() <= 5 && (-approach_y..-h).contains(&dy) {
+        if dx.abs() <= approach_radius && (-approach_y..-h).contains(&dy) {
             return true;
         }
         dx.abs() <= w && dy.abs() <= h
@@ -1309,9 +1234,18 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     }
     // The boarding plank starts at water level. On land the ramp meets the
     // actual untouched column at its foot, including on a mountain slope.
+    let ramp_height = |y: i32| {
+        lead + (floor - lead) * (y + approach_y).min(approach_y - h) / (approach_y - h)
+    };
+    // Leave water alongside the low end of a boarding plank. At a cut
+    // shoreline swimmers come in from the berth through these side channels.
+    let ramp_radius = |y: i32| {
+        approach_radius - i32::from(ship && y < -entrance_offset(chapter, slot, dungeon.variant) - 6)
+    };
     for y in -approach_y..=if ship { -90 } else { -h + 3 } {
-        let top = lead + (floor - lead) * (y + approach_y).min(approach_y - h) / (approach_y - h);
-        for x in -5..=5 {
+        let top = ramp_height(y);
+        let radius = ramp_radius(y);
+        for x in -radius..=radius {
             if ship {
                 build.put(x, y, top - floor, t.trim);
             } else {
@@ -1320,7 +1254,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         }
     }
     build.marked = Some(vec![0u64; 1024]);
-    if chapter == 0 && dungeon.variant == 0 {
+    if site == 2 {
+        castle_plan::landscape(&mut build, dungeon.variant);
+    } else if chapter == 0 && dungeon.variant == 0 {
         let mut last = [0, -h];
         for room in 0..GRASSLANDS_ROOMS[slot] {
             let center = grasslands_center(slot, room);
@@ -1328,13 +1264,11 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
             last = center;
         }
         build.grasslands(slot);
-        if slot < 2 {
-            grass_variants::woodland_fringe(&mut build, slot, 0);
-        }
+        grass_variants::woodland_fringe(&mut build, slot, 0);
     } else {
         let variant = dungeon.variant;
         match site {
-            0..=2 => grass_variants::build(&mut build, site, variant),
+            0..=1 => grass_variants::build(&mut build, site, variant),
             3..=8 => sand_ice::build(&mut build, site, variant),
             9..=14 => jungle_ocean::build(&mut build, site, variant),
             15..=17 => lavalands::build(&mut build, site, variant),
@@ -1348,13 +1282,16 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     let anchors: Vec<[i32; 3]> = (0..count)
         .map(|room| station(chapter, slot, dungeon.variant, room))
         .collect();
-    let settlement = village(chapter, slot, dungeon.variant);
     let mut entrance_path = Vec::new();
     let mut passages = None;
     let halls = if settlement {
         // Streets, bridges, porches and the central square were laid by the village
         // builder. Reserve just the residents' actual patrols on those surfaces.
         halls::village_stations(&mut build, chapter, slot, dungeon.variant, &anchors)
+    } else if site == 2 {
+        let (plan, path) = castle_plan::build(&mut build, dungeon.variant);
+        entrance_path = path;
+        plan
     } else {
         let mut plan = halls::plan(chapter, slot, dungeon.variant, &anchors, [w, h]);
         let entrance_y = -entrance_offset(chapter, slot, dungeon.variant);
@@ -1362,7 +1299,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         (entrance_path, passages) = build.link_halls(
             &mut plan,
             [0, entrance_y, entry_z],
-            routes::style(site, dungeon.variant),
+            site,
+            dungeon.variant,
         );
         for (room, hall) in plan[..count - 1].iter().enumerate() {
             build.ordinary_hall(site, dungeon.variant, room, hall);
@@ -1371,21 +1309,40 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     };
     let mut stations: Vec<_> = halls.iter().map(|hall| hall.center).collect();
     if !settlement {
-        build.guardian_chamber(chapter, slot, &stations);
+        build.guardian_chamber(chapter, slot, dungeon.variant, &stations);
         if chapter > 0 {
             region_decor::guardian_facade(
                 &mut build, site, dungeon.variant, stations[count - 1], gate::RADIUS,
             );
         }
     }
-    if (site, dungeon.variant) == (16, 1) {
-        lavalands::cut_track_beds(&mut build, &halls);
-    }
     for (room, hall) in halls.iter().enumerate() {
         build.furnish_hall(site, dungeon.variant, room, hall, room + 1 == count);
     }
+    if site == 2 {
+        castle_plan::upper_works(&mut build, dungeon.variant, &halls);
+    } else if !settlement {
+        build.clear_hall_thresholds(site, dungeon.variant, &halls);
+        portals::frame_passages(&mut build, &halls, site, dungeon.variant);
+    }
     if let Some(passages) = passages {
         passages.finish(&mut build, &halls, site, dungeon.variant);
+    }
+    if ship {
+        // The first deck landing splays out from the signed entrance. Refit its
+        // seaward half to the boarding plank so swimmers can climb each tread.
+        let pin_y = -entrance_offset(chapter, slot, dungeon.variant);
+        for y in -approach_y..=pin_y {
+            let z = ramp_height(y) - floor;
+            let radius = ramp_radius(y);
+            build.slab([-radius, y, z], [radius, y, z], t.trim);
+            build.slab([-radius, y, z + 1], [radius, y, z + 9], crate::zone::AIR_BLOCK);
+        }
+    }
+    match (site, dungeon.variant) {
+        (16, 1) => lavalands::cut_track_beds(&mut build, &halls),
+        (17, 3) => lavalands::finish_aisles(&mut build, &halls),
+        _ => {}
     }
     if let Some(native) = native_land {
         for (room, hall) in halls.iter().enumerate() {
@@ -1408,15 +1365,15 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         if settlement {
             let inner = -h + 14;
             let street = surface(build.zone, cx, cy + inner).max(site_plan.floor_at(0, inner) - 4);
-            build.stitch_approach(inner, street);
+            build.stitch_approach(inner, street, 3);
         } else {
             // Surveying a hillside can add its own elevation change to a stair.
             // Refit the signed approach and existing path to the first actual
             // doorway so a one-block tread never becomes a two-block obstacle.
             let y = -entrance_offset(chapter, slot, dungeon.variant);
             let top = site_plan.floor_at(0, y).max(0);
-            build.stitch_approach(y, top);
-            build.floor_lane(&entrance_path, top - floor, stations[0][2]);
+            build.stitch_approach(y, top, if caravanserai { 3 } else { approach_radius });
+            build.refit_entrance_lane(&entrance_path, top - floor, stations[0][2], site, dungeon.variant);
         }
     }
     if let (Some(shore), Some(marks)) = (shore, build.marked.as_deref()) {
@@ -1438,7 +1395,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
                 let Some(post) = attendants::post(&build, [rx, ry, rz], n - 1) else { continue };
                 post
             } else {
-                guard_offset(chapter, slot, room, n)
+                layout_guard_offset(chapter, slot, dungeon.variant, room, n)
             };
             let (lx, ly) = (rx + dx, ry + dy);
             let x = (i64::from(cx + lx) << 16) + 32768;
@@ -1485,6 +1442,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     }
     build.finish_site(chapter, slot, &stations, native_statics);
     let geometry = build.zone.campaign_site.as_mut().unwrap();
+    geometry.variant = dungeon.variant;
     geometry.radii = halls.iter().map(|hall| hall.radii).collect();
     geometry.village = settlement;
     treasure::install(&mut build, seed, dungeon);
@@ -2236,7 +2194,7 @@ mod tests {
             let count = room_count(chapter, slot);
             let mut shapes = std::collections::BTreeSet::new();
             for variant in 0..crate::campaign::DESIGNS_PER_SLOT {
-                if chapter != 0 || variant != 0 {
+                if site != 2 && (chapter != 0 || variant != 0) {
                     assert_eq!(
                         regional_rooms(site, variant).len(),
                         if chapter == 0 { count } else { legacy_room_count(chapter, slot) },

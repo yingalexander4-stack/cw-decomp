@@ -40,18 +40,25 @@ pub(crate) fn restore(zone: &mut Zone, mask: u32) {
 }
 
 fn position(b: &Builder<'_>, room: usize, rng: &mut MsvcRand) -> Option<[i64; 3]> {
-    let ([cx, cy, floor], [rx, ry]) = b.zone.campaign_site.as_ref()?.room_bounds(room)?;
+    let geometry = b.zone.campaign_site.as_ref()?;
+    let ([cx, cy, floor], radii @ [rx, ry]) = geometry.room_bounds(room)?;
+    let shape = geometry.shape(room);
     let start = rng.rand() % 4;
     let sign = if rng.rand() % 2 == 0 { 1 } else { -1 };
     for distance in [3, 5, 2] {
         for edge in 0..4 {
             let side = (start + edge) % 4;
-            let (wall, along) = if side % 2 == 0 { (rx, ry) } else { (ry, rx) };
+            let along = if side % 2 == 0 { ry } else { rx };
             if along < 11 {
                 continue;
             }
             let t = 8 + rng.rand() % (along - 10);
+            if t < geometry.loot_axis_clearance() {
+                continue;
+            }
             for tangent in [sign * t, -sign * t] {
+                let along = if side == 1 || side == 2 { -tangent } else { tangent };
+                let wall = shape.wall_depth(radii, side as usize, along);
                 let (dx, dy, inward) = match side {
                     0 => (wall - distance, tangent, [-1, 0]),
                     1 => (tangent, wall - distance, [0, -1]),

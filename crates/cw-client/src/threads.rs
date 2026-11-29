@@ -975,6 +975,22 @@ fn restore_regional_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
     world.zone(nx, ny).map_or(pos, |dest| cw_world::campaign_dungeon::arrival(dest, &dungeon))
 }
 
+/// A character saved in an earlier floor plan can resume inside new masonry.
+fn restore_dungeon_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
+    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    let (zx, zy) = (x >> 8, y >> 8);
+    let seed = world.seeds.seed();
+    let Some((chapter, slot)) = cw_world::campaign::dungeon_at(seed, zx, zy) else { return pos };
+    let site = cw_world::campaign::chapters(seed)[chapter].dungeons[slot];
+    if !cw_world::campaign_dungeon::contains(&site, chapter, slot, x, y) { return pos; }
+    if world.zone(zx, zy).is_none() { world.generate_zone(zx, zy); }
+    let Some(zone) = world.zone(zx, zy) else { return pos };
+    if [z, z.saturating_add(1)].iter().any(|&h| !matches!(zone.block(x, y, h)[3] & 31, 0 | 2)) {
+        return cw_world::campaign_dungeon::arrival(zone, &site);
+    }
+    pos
+}
+
 fn former_footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
     const GRASS: [[[i32; 2]; 3]; 3] = [
         [[24,40],[48,57],[48,58]],
@@ -1007,7 +1023,7 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
                 if p == pos { restore_regional_position(&mut world, p) } else { p }
             }
             SavedLayout::Compact | SavedLayout::Regional => restore_regional_position(&mut world, pos),
-            SavedLayout::Current => pos,
+            SavedLayout::Current => restore_dungeon_position(&mut world, pos),
         })
     };
     let arrival = if terrain_switch {
@@ -1108,6 +1124,21 @@ impl Drop for Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_character_in_new_masonry_returns_to_the_entrance() {
+        let seed = cw_world::campaign::SEED;
+        let mut world = World::new(seed);
+        let castle = cw_world::campaign::chapters(seed)[0].dungeons[2];
+        let [zx, zy] = castle.zone;
+        world.generate_zone(zx, zy);
+        let zone = world.zone(zx, zy).unwrap();
+        let [x, y, z] = zone.campaign_site.as_ref().unwrap().gate_center;
+        let position = |z| [x, y, z].map(|v| (i64::from(v) << 16) + 32768);
+        let entrance = cw_world::campaign_dungeon::arrival(zone, &castle);
+        assert_eq!(restore_dungeon_position(&mut world, position(z)), entrance);
+        assert_eq!(restore_dungeon_position(&mut world, position(z + 80)), position(z + 80));
+    }
 
     #[test]
     fn travelers_inside_a_rebuilt_dungeon_resume_at_its_gate_once() {

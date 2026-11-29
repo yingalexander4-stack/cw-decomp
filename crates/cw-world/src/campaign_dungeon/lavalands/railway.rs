@@ -2,7 +2,7 @@
 //! sleepers, then two continuous running rails. Patrol crossings are boarded
 //! flush with the rails, as are the public crossing and the loading platform.
 use super::{BASALT, BRASS, Block, Builder, Point, RUST, Road, route, way};
-use crate::campaign_dungeon::{formation, guard_count, halls::Hall, patrol_circuit, shade};
+use crate::campaign_dungeon::{layout_guard_offset, guard_count, halls::Hall, patrol_circuit, shade};
 use crate::surface::Finish;
 use crate::zone::AIR_BLOCK;
 
@@ -358,7 +358,7 @@ pub(in crate::campaign_dungeon) fn cut_track_beds(b: &mut Builder<'_>, halls: &[
             continue;
         }
         for m in 0..guard_count(5, 1, room) {
-            let (_, [dx, dy]) = formation(5, 1, room, m);
+            let [dx, dy] = layout_guard_offset(5, 1, 1, room, m);
             let route = patrol_circuit(5, 1, 1, room, m).unwrap_or([[0, 0]; 4]);
             for leg in 0..4 {
                 let aa = route[leg];
@@ -372,6 +372,15 @@ pub(in crate::campaign_dungeon) fn cut_track_beds(b: &mut Builder<'_>, halls: &[
                     );
                 }
             }
+        }
+    }
+    // The wide entrance and warehouse yards can reach the freight main line.
+    // Relay its straight run after grading; the crossing below then boards it flush.
+    for x in -80..=68 {
+        for dy in -4..=4 {
+            let y = -108 + dy;
+            let rail = lay_track(b, [x, y, 3], dy as f32, x);
+            b.put(x, y, 3, rail);
         }
     }
     for y in -120..=110 {

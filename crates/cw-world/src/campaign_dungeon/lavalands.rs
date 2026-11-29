@@ -3,6 +3,7 @@
 mod fourth;
 mod railway;
 pub(super) use railway::cut_track_beds;
+pub(super) use fourth::finish_aisles;
 
 use super::{Block, Builder, shade};
 use crate::zone::AIR_BLOCK;

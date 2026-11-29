@@ -159,6 +159,16 @@ fn track_material(chapter: usize, at: [i32; 2], wheel_rut: bool) -> Block {
     shade(base, noise - if wheel_rut { 10 } else { 0 })
 }
 
+fn waterline(column: &Column, bed: i32) -> Option<i32> {
+    column
+        .blocks
+        .iter()
+        .rposition(|block| block[3] & 31 == 2)
+        .map(|index| column.height + index as i32)
+        .filter(|&height| height > bed)
+        .or_else(|| (bed < 0).then_some(0))
+}
+
 /// Lay the surveyed approach before the outer wards. The first waypoint is at
 /// the preexisting gate or at the village road end. The last is native dry land.
 pub(super) fn driveway(
@@ -209,8 +219,7 @@ pub(super) fn driveway(
                     if r > 49 {
                         continue;
                     }
-                    let from_gate = (py - path[0][1]).abs();
-                    let meters = from_gate;
+                    let meters = (py - path[0][1]).abs();
                     tiles
                         .entry(at)
                         .and_modify(|old| {
@@ -226,20 +235,39 @@ pub(super) fn driveway(
     if tiles.is_empty() {
         return native_props;
     }
+    // Meltwater around a Ruined Hall can stand above its surveyed road. Fit
+    // the short transition onto each timber span before laying the dry treads.
+    let bridge_floor = if (d.chapter, d.slot, d.variant) == (2, 1, 2) {
+        let length = (end[1] - path[0][1]).unsigned_abs() as usize;
+        let mut profile = vec![0; length + 1];
+        for (&(x, y), &(r, _, meters)) in &tiles {
+            if r > 12 {
+                continue;
+            }
+            let (wx, wy) = (cx + x, cy + y);
+            let native = terrain_surface(zone, wx, wy);
+            if let Some(water) = waterline(zone.column(wx, wy), native) {
+                let z = &mut profile[meters as usize];
+                *z = (*z).max(water + 1);
+            }
+        }
+        for i in 1..=length {
+            profile[i] = profile[i].max(profile[i - 1] - 1);
+        }
+        for i in (0..length).rev() {
+            profile[i] = profile[i].max(profile[i + 1] - 1);
+        }
+        profile
+    } else {
+        Vec::new()
+    };
     let mut marks = vec![0u64; 1024];
     let mut shifts = vec![0; 65536];
     let mut built = false;
     for ((x, y), (r, grade, from_gate)) in tiles {
         let (wx, wy) = (cx + x, cy + y);
         let native = terrain_surface(zone, wx, wy);
-        let col = zone.column(wx, wy);
-        let wet = col
-            .blocks
-            .iter()
-            .rposition(|b| b[3] & 31 == 2)
-            .map(|h| col.height + h as i32)
-            .filter(|&h| h > native)
-            .or_else(|| (native < 0).then_some(0));
+        let wet = waterline(zone.column(wx, wy), native);
         let dist_to_end = (x - end[0]).abs().max((y - end[1]).abs());
         let mut road = grade
             .max(1)
@@ -256,6 +284,9 @@ pub(super) fn driveway(
             // The gate itself is the end of a finished walkable surface. The
             // exterior tread meets that same floor across the entire opening.
             road = gate_floor.max(wet.map_or(1, |h| h + 1));
+        }
+        if let Some(&bank) = bridge_floor.get(from_gate as usize) {
+            road = road.max(bank);
         }
         let index = ((wx & 255) + 256 * (wy & 255)) as usize;
         if r > 12 {

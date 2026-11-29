@@ -144,6 +144,12 @@ pub(super) fn dress(
     boss: bool,
 ) {
     let frame = Frame::at(site, variant);
+    let shape = super::RoomShape::at(site, variant, room);
+    let door_half = if boss || (site, variant) == (3, 2) {
+        4
+    } else {
+        super::door_radius(site, variant)
+    };
     let finish = frame.finish(site);
     let [cx, cy, base] = hall.center;
     // A raised sill keeps a running jump from turning a ward's arrow slits
@@ -158,12 +164,14 @@ pub(super) fn dress(
         8
     };
     for (face, [nx, ny]) in DIRS.into_iter().enumerate() {
-        let (r, span) = (hall.radii[face % 2], hall.radii[1 - face % 2]);
+        let span = hall.radii[1 - face % 2];
         // Carve two equal bays between the jamb and the corner.
         let half = (span - 5) / 2;
         let panel = super::super::furnishings::panel_center(site, room, span, alignment, face)
             .map(|u| if face % 2 == 0 { u } else { -u });
         for along in -span..=span {
+            let tangent = if ny == 0 { along } else { -along };
+            let r = shape.wall_depth(hall.radii, face, tangent);
             let x = cx + nx * r + ny * along;
             let y = cy + ny * r + nx * along;
             let signed = along.abs() - (half + 5);
@@ -174,7 +182,7 @@ pub(super) fn dress(
                     continue;
                 } // preserve historic openings and emissive fixtures
                 b.put(x, y, z, finish.apply(block));
-                if along.abs() < 5
+                if along.abs() <= door_half
                     || signed.abs() > half
                     || panel.is_some_and(|at| {
                         (at - along).abs() <= 4 && dz >= 3 && dz <= if site == 13 { 6 } else { 8 }

@@ -259,13 +259,16 @@ pub(super) fn dress(
     doors: [bool; 4],
     boss: bool,
     groups: &[Group; 3],
-    clear: &[([i32; 3], [i32; 2])],
+    space: &FurnishingSpace,
 ) {
     let [cx, cy, z] = center;
     let village = super::super::village(site / 3, site % 3, variant);
     let alignment = super::decoration_alignment(room, variant, site, b.x);
+    let shape = space.shape;
     let closed = super::super::halls::enclosed(site, variant, room);
-    if !village {
+    // Castle courtyards have their own grass, paving and processional lanes.
+    let court = site == 2 && !super::super::castle_plan::covered(variant, room);
+    if !village && !court {
         paint_floor(
             b,
             site,
@@ -277,7 +280,7 @@ pub(super) fn dress(
             boss,
         );
         if closed {
-            dress_walls(b, site, room, center, radii, alignment);
+            dress_walls(b, site, room, center, radii, alignment, shape);
         }
     }
     // Several village stations can share a single street. Keep their busiest
@@ -293,17 +296,17 @@ pub(super) fn dress(
             let bay = (alignment * 2 + 3 * i + 3 * bay) % 8;
             let side = bay / 2;
             let yaw = (side as i32 + 1) % 4;
-            let normal = radii[side % 2];
             let span = radii[1 - side % 2];
             let sign = if bay % 2 == 0 { -1 } else { 1 };
             for along in [span - 7, span - 5, span - 10, span - 13] {
-                if doors[side] && along < 8 {
+                if doors[side] && along < space.door_radius + 4 {
                     continue;
                 }
+                let normal = shape.wall_depth(radii, side, sign * along);
                 for inward in [3, 2, 4] {
                     let [dx, dy] = rot(sign * along, -normal + inward, yaw);
                     let p = [cx + dx, cy + dy, z + 1];
-                    if fits(b, p, obj, yaw, clear) {
+                    if fits(b, p, obj, yaw, space) {
                         install(b, p, obj, yaw, site);
                         break 'search;
                     }
@@ -488,6 +491,7 @@ fn dress_walls(
     [cx, cy, z]: [i32; 3],
     radii: [i32; 2],
     alignment: usize,
+    shape: RoomShape,
 ) {
     let chapter = site / 3;
     // Burial chambers use glazed masonry rather than cloth. Fortresses fly
@@ -499,7 +503,6 @@ fn dress_walls(
             continue;
         };
         let yaw = (side as i32 + 1) % 4;
-        let normal = radii[side % 2];
         let ground = if glazed { b.t.trim } else { b.t.accent };
         let top = if site == 13 { 5 } else { 7 };
         for (row, line) in CRESTS[chapter].iter().enumerate() {
@@ -519,12 +522,14 @@ fn dress_walls(
                     b'o' => BRASS,
                     _ => ground,
                 };
+                let normal = shape.wall_depth(radii, side, along + u);
                 let [dx, dy] = rot(along + u, -normal, yaw);
                 face(b, [cx + dx, cy + dy, z + top - row as i32], mat);
             }
         }
         if !glazed {
             for u in -4..=4 {
+                let normal = shape.wall_depth(radii, side, along + u);
                 let [dx, dy] = rot(along + u, -normal, yaw);
                 face(
                     b,

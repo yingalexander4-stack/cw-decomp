@@ -42,10 +42,10 @@ fn guided_dungeons_offer_an_ordered_approach_through_their_encounters() {
                 .collect();
 
             let room_at = |[px, py, pz]: [i32; 3]| {
-                rooms.iter().position(|&([cx, cy, floor], [rx, ry])| {
-                    (px - cx).abs() < rx
-                        && (py - cy).abs() < ry
-                        && (floor + 1..=floor + 4).contains(&pz)
+                (0..count).find(|&r| {
+                    let floor = rooms[r].0[2];
+                    (floor + 1..=floor + 4).contains(&pz)
+                        && geometry.room_interior_xy(r, px, py)
                 })
             };
             let mut normal = vec![usize::MAX; count];

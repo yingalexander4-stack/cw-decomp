@@ -5,7 +5,7 @@ mod grass_desert;
 mod ocean_lava;
 mod snow_jungle;
 
-use super::{Builder, halls::Hall, shade};
+use super::{Builder, halls::{Hall, door_radius}, shade};
 use std::collections::{BTreeSet, HashSet};
 
 #[derive(Clone, Copy)]
@@ -31,6 +31,29 @@ pub(super) fn style(site: usize, variant: usize) -> Option<Style> {
 }
 
 impl Style {
+    /// The ordinary courts meet at open terraces. A waist-high coping and spaced
+    /// posts mark their edges; the camera can look across both adjoining wards.
+    fn terrace_edge(self, b: &mut Builder<'_>, [x, y, z]: [i32; 3]) {
+        let (base, coping) = match self {
+            Self::Timber | Self::Palisade => ([98, 73, 48, 1], [149, 111, 72, 1]),
+            Self::Ice => ([142, 180, 198, 1], [215, 232, 237, 1]),
+            Self::Iron => ([65, 68, 73, 1], [112, 106, 94, 1]),
+            _ => (b.t.wall, b.t.trim),
+        };
+        let pier = (x + y).rem_euclid(8) == 0;
+        for dz in 0..=3 {
+            if dz == 2 && !pier {
+                continue;
+            }
+            if matches!(
+                b.zone.block(b.x + x, b.y + y, b.floor + z + dz)[3] & 31,
+                0 | 2
+            ) {
+                b.put(x, y, z + dz, if dz == 3 { coping } else { base });
+            }
+        }
+    }
+
     /// A low edge on a bridge or stair preserves the view of the next landmark.
     /// Across an exposed encounter court the same material forms a taller ward.
     fn section(self, b: &mut Builder<'_>, [x, y, z]: [i32; 3], yard: bool, overlook: bool) {
@@ -145,7 +168,11 @@ impl Passages {
             }
         }
         for p in rim {
-            style.section(b, p, false, false);
+            if (site, variant) == (3, 2) {
+                style.section(b, p, false, false);
+            } else {
+                style.terrace_edge(b, p);
+            }
         }
         wards(b, halls, site, variant, style);
     }
@@ -180,7 +207,7 @@ fn wards(b: &mut Builder<'_>, halls: &[Hall], site: usize, variant: usize, style
             let radius = hall.radii[face % 2];
             let end = hall.radii[(face + 1) % 2];
             for offset in -end..=end {
-                if hall.doors[face] && (3..=4).contains(&offset.abs()) {
+                if (site, variant) == (3, 2) && hall.doors[face] && (3..=4).contains(&offset.abs()) {
                     // The native arch spans nine blocks; the approach spans five.
                     // Mate the arch cheeks to the edging without a walk-through
                     // slit between the room wall and the flank of the passage.
@@ -189,7 +216,7 @@ fn wards(b: &mut Builder<'_>, halls: &[Hall], site: usize, variant: usize, style
                     b.slab([px, py, z + 1], [px, py, z + 5], b.t.trim);
                     continue;
                 }
-                if enclosed || (hall.doors[face] && offset.abs() <= 2) {
+                if enclosed || (hall.doors[face] && offset.abs() <= door_radius(site, variant)) {
                     continue;
                 }
                 style.section(

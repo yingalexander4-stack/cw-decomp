@@ -1,8 +1,10 @@
 //! The authored routes place landmarks and stairs. These plans reserve a full fighting
 //! room at each retained landmark and join its actual doorways at floor height.
 mod walls;
+mod shape;
+pub(super) use shape::RoomShape;
 
-use super::{Builder, gate, guard_count, routes::{Passages, Style}, shade};
+use super::{Builder, gate, guard_count, routes::Passages, shade};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -12,6 +14,56 @@ const DIRS: [[i32; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const BRIDGE_RADIUS: i32 = 2;
 const STUB: i32 = BRIDGE_RADIUS + 2;
 const LIMIT: i32 = 124;
+
+/// Half-width of the space reserved for a doorway and its circulation apron.
+/// The caravanserai uses its original gallery dimensions.
+pub(super) fn door_radius(site: usize, variant: usize) -> i32 {
+    match (site, variant) {
+        (3, 2) => BRIDGE_RADIUS,
+        (2, _) => 7,
+        _ => 6,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Lane {
+    radius: i32,
+    headroom: i32,
+}
+
+impl Lane {
+    fn for_site(site: usize, variant: usize) -> Self {
+        Self {
+            radius: door_radius(site, variant),
+            headroom: if site == 13 || (site, variant) == (3, 2) { 6 } else { 9 },
+        }
+    }
+}
+
+/// Between facing, offset doorways a stair can have level treads all the way
+/// across its width. Nearest-centre heights would twist at each small jog.
+pub(super) fn stair_axis(path: &[[i32; 2]], rise: i32, radius: i32) -> Option<usize> {
+    if radius <= BRIDGE_RADIUS || rise == 0 || path.len() < 3 {
+        return None;
+    }
+    let first = path[0];
+    let last = path[path.len() - 1];
+    (0..2).find(|&axis| {
+        let delta = last[axis] - first[axis];
+        let other = 1 - axis;
+        delta.abs() >= 2 * rise.abs()
+            && delta.abs() > (last[other] - first[other]).abs()
+            && first[other] == path[1][other]
+            && last[other] == path[path.len() - 2][other]
+            && path.windows(2).all(|w| (w[1][axis] - w[0][axis]) * delta >= 0)
+    })
+}
+
+pub(super) fn level_tread(path: &[[i32; 2]], axis: usize, p: [i32; 2], z0: i32, z1: i32) -> i32 {
+    let length = path[path.len() - 1][axis] - path[0][axis];
+    let t = ((p[axis] - path[0][axis]) as f32 / length as f32).clamp(0., 1.);
+    z0 + ((z1 - z0) as f32 * t).round() as i32
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Hall {
@@ -118,6 +170,7 @@ pub(super) fn plan(
         );
     }
     halls.reverse();
+    shape::stretch(&mut halls, site, variant, extent);
     halls
 }
 
@@ -179,6 +232,25 @@ enum PassageSearch {
     Shared,
 }
 
+/// The bow hold lies beneath the fighting deck. A companionway drops along
+/// starboard, then turns into the hold from the forepeak. Planning independently
+/// in a 2-D footprint would send this stair round the outside of the entire ship.
+fn fore_companionway(halls: &[Hall]) -> (Option<usize>, usize, Vec<[i32; 2]>) {
+    let top = halls[1].stub(0);
+    let bottom = halls[2].stub(3);
+    let starboard = halls[2].center[0] + halls[2].radii[0] + 11;
+    let mut path = vec![top];
+    for goal in [[starboard, top[1]], [starboard, bottom[1]], bottom] {
+        let mut p = *path.last().unwrap();
+        let step = [(goal[0] - p[0]).signum(), (goal[1] - p[1]).signum()];
+        while p != goal {
+            p = [p[0] + step[0], p[1] + step[1]];
+            path.push(p);
+        }
+    }
+    (Some(0), 3, path)
+}
+
 /// A path passes between closed walls, never through an adjoining room. Prefer paths
 /// close to the existing floors so that the landing meets the local bridge or street.
 fn connect(
@@ -189,6 +261,7 @@ fn connect(
     entry: [i32; 3],
     reserved: &[bool],
     search: PassageSearch,
+    lane: Lane,
 ) -> Option<(Option<usize>, usize, Vec<[i32; 2]>)> {
     let avoid = search == PassageSearch::Disjoint;
     let end = halls[to];
@@ -240,8 +313,19 @@ fn connect(
                     || (route.len() as i32 > rise + 10
                         && (p[0] - a[0]).abs() + (p[1] - a[1]).abs() >= rise + 8)
                 {
-                    best = Some((cost, source_face, face, route));
-                    break;
+                    // A broad stair flanked by a ninety-degree turn needs more
+                    // run than a steep service stair. Prefer two treads per rise
+                    // when the surrounding galleries allow a second doorway.
+                    let shortfall = if lane.radius > BRIDGE_RADIUS {
+                        (rise * 2 + 9 - route.len() as i32).max(0) * i32::from(rise != 0)
+                    } else {
+                        0
+                    };
+                    let score = cost + shortfall * 80;
+                    if best.as_ref().is_none_or(|(prior, _, _, _)| score < *prior) {
+                        best = Some((score, source_face, face, route));
+                    }
+                    if shortfall == 0 { break; }
                 }
             }
             for d in DIRS {
@@ -252,19 +336,22 @@ fn connect(
                 let travelled = (q[0] - a[0]).abs() + (q[1] - a[1]).abs();
                 let remaining = heuristic(q);
                 let z = z0 + (z1 - z0) * travelled / (travelled + remaining).max(1);
-                if halls.iter().enumerate().any(|(i, h)| {
-                    // The corridor may run above or below an unrelated storey.
-                    (Some(i) == from || i == to || (z - h.center[2]).abs() < 8)
-                        && (0..2).all(|axis| {
-                            (q[axis] - h.center[axis]).abs() <= h.radii[axis] + BRIDGE_RADIUS
-                        })
-                }) {
+                // In dense fortresses the shoulder can meet an existing wall. Route
+                // the centre away from that wall wherever a full-width alternative fits.
+                let clearance = halls.iter().enumerate().filter(|(i, h)| {
+                    Some(*i) == from || *i == to || (z - h.center[2]).abs() < 8
+                }).map(|(_, h)| {
+                    ((q[0] - h.center[0]).abs() - h.radii[0])
+                        .max((q[1] - h.center[1]).abs() - h.radii[1])
+                }).min().unwrap_or(i32::MAX);
+                if clearance <= BRIDGE_RADIUS {
                     continue;
                 }
                 let voxel = |dz| b.zone.block(b.x + q[0], b.y + q[1], b.floor + z + dz)[3] & 31;
                 let water_or_air = matches!(voxel(0), 0 | 2);
                 let cost2 = cost
                     + 10
+                    + (lane.radius - clearance + 1).max(0) * 6
                     + i32::from(reserved[idx(q)]) * 25
                     + i32::from(water_or_air) * 2
                     + i32::from(!matches!(voxel(2), 0 | 2)) * 6;
@@ -283,21 +370,51 @@ fn connect(
 
 impl Builder<'_> {
     pub(super) fn floor_lane(&mut self, path: &[[i32; 2]], z0: i32, z1: i32) {
-        self.floor_lane_recorded(path, z0, z1, None);
+        self.floor_lane_recorded(
+            path,
+            z0,
+            z1,
+            Lane {
+                radius: 2,
+                headroom: 6,
+            },
+            &[],
+            None,
+        );
+    }
+
+    pub(super) fn refit_entrance_lane(
+        &mut self,
+        path: &[[i32; 2]],
+        z0: i32,
+        z1: i32,
+        site: usize,
+        variant: usize,
+    ) {
+        self.floor_lane_recorded(path, z0, z1, Lane::for_site(site, variant), &[], None);
     }
 
     fn floor_lane_recorded(
-        &mut self, path: &[[i32; 2]], z0: i32, z1: i32, mut passage: Option<&mut Passages>,
+        &mut self,
+        path: &[[i32; 2]],
+        z0: i32,
+        z1: i32,
+        lane: Lane,
+        halls: &[Hall],
+        mut passage: Option<&mut Passages>,
     ) {
         // Assign each floor cell to its nearest section. Repeatedly stamping squares
         // on a bend leaves extra stair treads suspended above the inner corner.
         let mut cells = HashMap::new();
         for (j, &[x, y]) in path.iter().enumerate() {
-            let run = path.len().saturating_sub(9).max(1);
-            let tread = j.saturating_sub(4).min(run);
+            // The already paved broad landings reach to both ends of the
+            // stair. Use the full intervening run for shallow camera-friendly treads.
+            let landing = if lane.radius == BRIDGE_RADIUS { 4 } else { 1 };
+            let run = path.len().saturating_sub(2 * landing + 1).max(1);
+            let tread = j.saturating_sub(landing).min(run);
             let z = z0 + ((z1 - z0) as f32 * tread as f32 / run as f32).round() as i32;
-            for dx in -BRIDGE_RADIUS..=BRIDGE_RADIUS {
-                for dy in -BRIDGE_RADIUS..=BRIDGE_RADIUS {
+            for dx in -lane.radius..=lane.radius {
+                for dy in -lane.radius..=lane.radius {
                     let distance = dx * dx + dy * dy;
                     let entry = cells.entry([x + dx, y + dy]).or_insert((i32::MAX, z));
                     if distance < entry.0 {
@@ -306,7 +423,33 @@ impl Builder<'_> {
                 }
             }
         }
-        for ([x, y], (_, z)) in cells {
+        let axis = stair_axis(path, z1 - z0, lane.radius);
+        for ([x, y], (distance, nearest_z)) in cells {
+            let z = axis.map_or(nearest_z, |a| level_tread(path, a, [x, y], z0, z1));
+            if !(-127..=127).contains(&x) || !(-127..=127).contains(&y) {
+                continue;
+            }
+            // Let a close room provide its own outer wall. Widening a stair
+            // must not cut an extra door in a neighbouring hall or the deck above.
+            let mut headroom = lane.headroom;
+            if lane.radius > BRIDGE_RADIUS {
+                for h in halls {
+                    if (x - h.center[0]).abs() > h.radii[0] || (y - h.center[1]).abs() > h.radii[1]
+                    {
+                        continue;
+                    }
+                    let dz = h.center[2] - z;
+                    if dz > 0 {
+                        headroom = headroom.min(dz - 1);
+                    }
+                    if distance > 2 * BRIDGE_RADIUS.pow(2) && dz > -8 && dz <= 0 {
+                        headroom = 0;
+                    }
+                }
+            }
+            if headroom == 0 {
+                continue;
+            }
             if let Some(plan) = passage.as_deref_mut() {
                 plan.record(x, y, z);
             }
@@ -316,21 +459,28 @@ impl Builder<'_> {
             ) {
                 self.put(x, y, z, self.t.trim);
             }
-            for dz in 1..=6 {
+            for dz in 1..=headroom {
                 self.put(x, y, z + dz, DRY_AIR);
             }
         }
     }
 
     fn lay_hall_link(
-        &mut self, halls: &mut [Hall], from: Option<usize>, to: usize, entry_z: i32,
-        (source, destination, route): (Option<usize>, usize, Vec<[i32; 2]>), used: &mut [bool],
+        &mut self,
+        halls: &mut [Hall],
+        from: Option<usize>,
+        to: usize,
+        entry_z: i32,
+        (source, destination, route): (Option<usize>, usize, Vec<[i32; 2]>),
+        used: &mut [bool],
+        lane: Lane,
         mut passage: Option<&mut Passages>,
     ) -> Vec<[i32; 2]> {
         let reserve = |used: &mut [bool], path: &[[i32; 2]]| {
             for &[x, y] in path {
-                for dx in -5..=5 {
-                    for dy in -5..=5 {
+                let clearance = lane.radius * 2 + 1;
+                for dx in -clearance..=clearance {
+                    for dy in -clearance..=clearance {
                         let q = [x + dx, y + dy];
                         if q.iter().all(|v| (-128..128).contains(v)) {
                             used[idx(q)] = true;
@@ -341,15 +491,24 @@ impl Builder<'_> {
         };
         let z0 = from.map_or(entry_z, |j| halls[j].center[2]);
         let z1 = halls[to].center[2];
-        self.floor_lane_recorded(&route, z0, z1, passage.as_deref_mut());
-        self.light_passage(&route, z0, z1);
+        if lane.radius == BRIDGE_RADIUS {
+            self.floor_lane_recorded(&route, z0, z1, lane, halls, passage.as_deref_mut());
+            self.light_passage(&route, z0, z1, lane.radius);
+        }
         reserve(used, &route);
         let mut open_door = |room: usize, face: usize| {
             halls[room].doors[face] = true;
             let [x, y] = halls[room].stub(face);
             let [dx, dy] = DIRS[face];
             let landing: Vec<_> = (0..=STUB + 1).map(|k| [x - k * dx, y - k * dy]).collect();
-            self.floor_lane_recorded(&landing, halls[room].center[2], halls[room].center[2], passage.as_deref_mut());
+            self.floor_lane_recorded(
+                &landing,
+                halls[room].center[2],
+                halls[room].center[2],
+                lane,
+                halls,
+                passage.as_deref_mut(),
+            );
             reserve(used, &landing);
             landing
         };
@@ -357,6 +516,12 @@ impl Builder<'_> {
             open_door(room, face);
         }
         let landing = open_door(to, destination);
+        if lane.radius > BRIDGE_RADIUS {
+            // Stamp stair treads last: a broad flat landing splays into the bend
+            // and would otherwise overwrite its first or last several risers.
+            self.floor_lane_recorded(&route, z0, z1, lane, halls, passage.as_deref_mut());
+            self.light_passage(&route, z0, z1, lane.radius);
+        }
         if from.is_none() {
             let mut entry_route = route;
             entry_route.extend(landing.into_iter().skip(1));
@@ -366,8 +531,10 @@ impl Builder<'_> {
     }
 
     pub(super) fn link_halls(
-        &mut self, halls: &mut [Hall], entry: [i32; 3], style: Option<Style>,
+        &mut self, halls: &mut [Hall], entry: [i32; 3], site: usize, variant: usize,
     ) -> (Vec<[i32; 2]>, Option<Passages>) {
+        let lane = Lane::for_site(site, variant);
+        let style = super::routes::style(site, variant);
         let mut passage = style.map(|s| Passages::new(s, entry));
         let mut used = vec![false; 65536];
         let mut entrance_path = Vec::new();
@@ -377,24 +544,84 @@ impl Builder<'_> {
             let previous = i.checked_sub(1);
             // At a suitable junction the remaining wing becomes an optional detour.
             if i == boss && junction + 1 < boss
-                && let Some(link) = connect(self, halls, Some(junction), i, entry, &used, PassageSearch::Disjoint)
+                && let Some(link) = connect(self, halls, Some(junction), i, entry, &used, PassageSearch::Disjoint, lane)
             {
-                self.lay_hall_link(halls, Some(junction), i, entry[2], link, &mut used, passage.as_mut());
-                if let Some(link) = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint) {
-                    self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, passage.as_mut());
+                self.lay_hall_link(halls, Some(junction), i, entry[2], link, &mut used, lane, passage.as_mut());
+                if let Some(link) = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint, lane) {
+                    self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, lane, passage.as_mut());
                 }
             } else {
                 // When a shared junction is unavoidable, try a second face
                 // of the previous room before reusing its incoming doorway.
-                let link = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint)
-                    .or_else(|| style.and_then(|_| connect(self, halls, previous, i, entry, &used, PassageSearch::FreshExit)))
-                    .or_else(|| connect(self, halls, previous, i, entry, &used, PassageSearch::Shared))
+                let link = ((site, variant, i) == (13, 0, 2)).then(|| fore_companionway(halls))
+                    .or_else(|| connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint, lane))
+                    .or_else(|| style.and_then(|_| connect(self, halls, previous, i, entry, &used, PassageSearch::FreshExit, lane)))
+                    .or_else(|| connect(self, halls, previous, i, entry, &used, PassageSearch::Shared, lane))
                     .expect("authored room must have an accessible door");
-                let path = self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, passage.as_mut());
+                let path = self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, lane, passage.as_mut());
                 if i == 0 { entrance_path = path; }
             }
         }
         (entrance_path, passage)
+    }
+
+    /// Cut the complete portal after architectural trim and room dressings have
+    /// been placed. Keep the full landing through both faces of a thick doorway.
+    pub(super) fn clear_hall_thresholds(&mut self, site: usize, variant: usize, halls: &[Hall]) {
+        if (site, variant) == (3, 2) {
+            return;
+        }
+        let lane = Lane::for_site(site, variant);
+        for (room, h) in halls[..halls.len() - 1].iter().enumerate() {
+            let shape = RoomShape::at(site, variant, room);
+            let [cx, cy, z] = h.center;
+            for (face, [nx, ny]) in DIRS.into_iter().enumerate() {
+                if !h.doors[face] {
+                    continue;
+                }
+                let r = h.radii[face % 2];
+                // Give the camera and player space to turn immediately inside
+                // the hall. A timber frame or a shrine pier set right behind a
+                // wide arch is otherwise just as restrictive as a narrow door.
+                for step in r - 10..=r + 2 {
+                    let apron = lane.radius + i32::from(step <= r - 3) * 2;
+                    for w in -apron..=apron {
+                        let x = cx + nx * step + ny * w;
+                        let y = cy + ny * step + nx * w;
+                        // The wider turn is inside the room. On an L-shaped
+                        // landing the return wall can run beside that turn.
+                        if step < r && !shape.interior(h.radii, x - cx, y - cy) {
+                            continue;
+                        }
+                        let high = halls
+                            .iter()
+                            .filter(|other| {
+                                other.center[2] > z
+                                    && (x - other.center[0]).abs() <= other.radii[0]
+                                    && (y - other.center[1]).abs() <= other.radii[1]
+                            })
+                            .map(|other| other.center[2] - z - 1)
+                            .min()
+                            .unwrap_or(lane.headroom)
+                            .min(lane.headroom);
+                        // Only the above-floor opening: stairs may already start
+                        // beyond the arch, and their exact treads are preserved.
+                        let first = if step > r { 2 } else { 1 };
+                        if step <= r
+                            && matches!(
+                                self.zone.block(self.x + x, self.y + y, self.floor + z)[3] & 31,
+                                0 | 2
+                            )
+                        {
+                            self.put(x, y, z, self.t.trim);
+                        }
+                        for dz in first..=high {
+                            self.put(x, y, z + dz, DRY_AIR);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn ordinary_hall(&mut self, site: usize, variant: usize, room: usize, hall: &Hall) {
@@ -404,13 +631,16 @@ impl Builder<'_> {
         let high = if site == 13 { 6 } else { 8 };
         let closed = enclosed(site, variant, room);
         let timber = matches!(site, 0 | 1 | 7 | 9 | 13);
+        let shape = RoomShape::at(site, variant, room);
+        let doorway = if (site, variant) == (3, 2) { 4 } else { door_radius(site, variant) };
         for dx in -rx..=rx {
             for dy in -ry..=ry {
                 let (x, y) = (cx + dx, cy + dy);
-                let outer = dx.abs() == rx || dy.abs() == ry;
+                if !shape.contains(hall.radii, dx, dy) { continue; }
+                let outer = !shape.interior(hall.radii, dx, dy);
                 // Natural chambers meet the surrounding landscape in an uneven apron.
                 // The central floor remains clear for a full patrol circuit.
-                if !closed
+                if !closed && shape == RoomShape::Rectangle
                     && dx.abs() > rx - 5
                     && dy.abs() > ry - 5
                     && dx.abs() + dy.abs() > rx + ry - 5
@@ -438,9 +668,15 @@ impl Builder<'_> {
                     3
                 };
                 let along = if side % 2 == 0 { dy } else { dx };
-                let door = outer && hall.doors[side] && along.abs() <= 4;
+                let door = outer && (dx.abs() == rx || dy.abs() == ry) && hall.doors[side] && along.abs() <= doorway;
+                // A low retaining course marks two arcs of an open terrace.
+                // Its remaining approaches stay flush with the landscape.
+                let curb = !closed && site != 2 && shape != RoomShape::Rectangle && outer && !door
+                    && (dx > doorway && dy > 3 || dy < -doorway && dx < -3);
                 for dz in 1..=high {
-                    let mat = if !closed || !outer || door {
+                    let mat = if curb && dz == 1 {
+                        t.trim
+                    } else if !closed || !outer || door {
                         DRY_AIR
                     } else if dz == high || dz == 1 || (timber && along.rem_euclid(6) == 0) {
                         t.trim
@@ -460,7 +696,7 @@ impl Builder<'_> {
                 }
             }
         }
-        if site >= 3 {
+        if site >= 3 && shape == RoomShape::Rectangle {
             super::region_decor::dress_room(
                 self,
                 site,
@@ -490,11 +726,13 @@ impl Builder<'_> {
             }
             let n = DIRS[face];
             let r = if n[0] == 0 { ry } else { rx };
+            let half = if (site, variant) == (3, 2) { 3 } else { doorway };
             for step in r - 1..=r + 2 {
-                for w in -3..=3 {
+                for w in -half..=half {
                     let (x, y) = (cx + n[0] * step + n[1] * w, cy + n[1] * step + n[0] * w);
                     self.put(x, y, z, t.trim);
-                    for dz in 1..=6 {
+                    let clearance = if (site, variant) == (3, 2) || site == 13 { 6 } else { 8 };
+                    for dz in 1..=clearance {
                         self.put(x, y, z + dz, DRY_AIR);
                     }
                 }
@@ -513,16 +751,6 @@ impl Builder<'_> {
         if variant == 3 && (6..=8).contains(&site) {
             super::sand_ice::snow_extra::dress(self, site, room, hall.center, hall.radii, boss);
         }
-        if site == 2 && variant != 0 {
-            super::grass_variants::castle_finish(
-                self,
-                variant,
-                room,
-                hall.center,
-                hall.radii,
-                boss,
-            );
-        }
         if enclosed(site, variant, room) {
             walls::dress(self, site, variant, room, hall, boss);
         }
@@ -536,6 +764,11 @@ impl Builder<'_> {
             hall.doors,
             boss,
         );
-        self.light_room(hall, enclosed(site, variant, room), super::village(site / 3, site % 3, variant), room);
+        let shape = RoomShape::at(site, variant, room);
+        if site == 2 && !super::castle_plan::covered(variant, room) {
+            self.light_castle_yard(hall, shape);
+        } else {
+            self.light_room(hall, shape, enclosed(site, variant, room), super::village(site / 3, site % 3, variant), room);
+        }
     }
 }

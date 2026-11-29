@@ -2,6 +2,8 @@
 //! hit handlers as the live game. Opt-in surveys generate the full layout catalogue.
 #[path = "biome_campaign/arrivals.rs"]
 mod arrivals;
+#[path = "biome_campaign/camera.rs"]
+mod camera;
 #[path = "biome_campaign/routes.rs"]
 mod routes;
 
@@ -285,8 +287,7 @@ fn check_layout(
         let ([cx, cy, floor], [rx, ry]) = geom.room_bounds(room).unwrap();
         let native = zone.statics.iter().any(|s| {
             let [x, y, z] = [s.x, s.y, s.z].map(|v| (v >> 16) as i32);
-            (x - cx).abs() < rx
-                && (y - cy).abs() < ry
+            geom.room_interior_xy(room, x, y)
                 && if village {
                     (z - floor - 1).abs() <= 7 && !matches!(zone.block(x, y, z - 1)[3] & 31, 0 | 2)
                 } else {
@@ -298,7 +299,7 @@ fn check_layout(
         let built = || {
             (cx - rx + 1..cx + rx).any(|x| {
                 (cy - ry + 1..cy + ry).any(|y| {
-                    (floor + 1..=floor + 5)
+                    geom.room_interior_xy(room, x, y) && (floor + 1..=floor + 5)
                         .any(|z| matches!(zone.block(x, y, z), [186, 145, 65, 1] | [68, 71, 74, 1]))
                 })
             })
@@ -571,16 +572,21 @@ fn check_encounters(
         for axis in 0..2 {
             let (radius, span) = if axis == 0 { (rx, ry) } else { (ry, rx) };
             for side in [-1, 1] {
-                let solid = (-span..=span)
-                    .filter(|&n| {
-                        let (x, y) = if axis == 0 {
-                            (cx + side * radius, cy + n)
-                        } else {
-                            (cx + n, cy + side * radius)
-                        };
-                        !matches!(zone.block(x, y, z + 2)[3] & 31, 0 | 2)
+                // Follow the perimeter itself. A rotunda's western wall, for
+                // example, moves east as each cross-section nears its ends.
+                let edge: Vec<_> = (-span..=span)
+                    .filter_map(|n| {
+                        (-radius..=radius).rev().map(|r| {
+                            if axis == 0 {
+                                (cx + side * r, cy + n)
+                            } else {
+                                (cx + n, cy + side * r)
+                            }
+                        }).find(|&(x, y)| geom.room_contains_xy(room, x, y))
                     })
-                    .count() as i32;
+                    .collect();
+                let wall = |&(x, y): &(i32, i32)| !matches!(zone.block(x, y, z + 2)[3] & 31, 0 | 2);
+                let solid = edge.iter().filter(|p| wall(p)).count();
                 if !enclosed && geom.village {
                     let (dx, dy) = if axis == 0 { (side, 0) } else { (0, side) };
                     let lanes = (-span..=span).filter(|&n| {
@@ -588,11 +594,23 @@ fn check_encounters(
                         crosses_plaza_edge(zone, reached, [x, y, z + 1], dx, dy)
                     }).count() as i32;
                     if 2 * lanes >= 2 * span + 1 { open_sides += 1; }
-                } else if 2 * solid < 2 * span + 1 {
+                } else if 2 * solid < edge.len() {
                     open_sides += 1;
                 }
-                if enclosed && 2 * solid < 2 * span + 1 {
-                    faults.push(format!("room {room} has an open side on axis {axis} towards {side} ({solid} wall blocks)"));
+                if enclosed && 2 * solid < edge.len() {
+                    // A broad centered portal can take up half the short end of
+                    // a rectangular room. Its shoulders must still be walled on
+                    // both sides, and the center must really be a doorway.
+                    let tangent = |&(x, y): &(i32, i32)| if axis == 0 { y - cy } else { x - cx };
+                    let open_center = edge.iter().filter(|p| tangent(p).abs() <= 2).all(|p| !wall(p));
+                    let framed = [-1, 1].into_iter().all(|sign| {
+                        let wing: Vec<_> = edge.iter().filter(|p| sign * tangent(p) > 8).collect();
+                        let masonry = wing.iter().filter(|p| wall(p)).count();
+                        wing.len() >= 4 && 4 * masonry >= 3 * wing.len()
+                    });
+                    if !open_center || !framed {
+                        faults.push(format!("room {room} lacks a framed exit or closed wall on axis {axis} towards {side} ({solid} wall blocks)"));
+                    }
                 }
             }
         }
@@ -604,6 +622,9 @@ fn check_encounters(
             .map(|x| {
                 (cy - ry + 1..cy + ry)
                     .filter(|&y| {
+                        if !geom.room_interior_xy(room, x, y) {
+                            return false;
+                        }
                         if street {
                             (-8..=8).any(|dz| reached.contains(&[x, y, z + 1 + dz]))
                         } else {
@@ -613,7 +634,10 @@ fn check_encounters(
                     .count()
             })
             .sum::<usize>();
-        if inside * 2 < ((2 * rx - 1) * (2 * ry - 1)) as usize {
+        let area = (cx - rx..=cx + rx).map(|x| {
+            (cy - ry..=cy + ry).filter(|&y| geom.room_interior_xy(room, x, y)).count()
+        }).sum::<usize>();
+        if inside * 2 < area || inside < 400 {
             faults.push(format!(
                 "room {room} only has {inside} reachable floor blocks"
             ));

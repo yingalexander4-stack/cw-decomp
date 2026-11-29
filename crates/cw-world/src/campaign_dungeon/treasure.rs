@@ -110,23 +110,35 @@ fn open_approach(zone: &Zone, feet: [i32; 3]) -> bool {
 
 fn find_bay(
     b: &Builder<'_>,
-    room: RoomBounds,
+    room_index: usize,
     halls: &[RoomBounds],
     start_side: i32,
 ) -> Option<([i32; 3], i32)> {
-    let ([cx, cy, ground], [rx, ry]) = room;
+    let ([cx, cy, ground], radii @ [rx, ry]) = halls[room_index];
+    let geometry = b.zone.campaign_site.as_ref()?;
+    let shape = geometry.shape(room_index);
+    let clearance = geometry.loot_axis_clearance();
+    // Keep each cache on its playable floor. Empty space beneath a quay or a
+    // stair landing can otherwise look like a valid bay from inside its foundation.
+    let floor_offsets: &[i32] = if (geometry.site, geometry.variant) == ((1, 0), 2) {
+        &[0, 1, -1, 2, -2, 3, -3, 4, -4]
+    } else {
+        &[0, 1, -1]
+    };
     // Search from the rim toward the fighting floor, avoiding door axes. The
     // inward neighbour supplies a standing position from which to open the lid.
     for side in (0..4).map(|i| (i + start_side) % 4) {
         let (nx, ny) = [(0, 1), (1, 0), (0, -1), (-1, 0)][side as usize];
-        let (outer, along) = if nx == 0 { (ry, rx) } else { (rx, ry) };
+        let along = if nx == 0 { rx } else { ry };
         for depth in 2..=4 {
-            for t in (6..=along - 2).flat_map(|i| [i, -i]) {
+            for t in (clearance..=along - 2).flat_map(|i| [i, -i]) {
+                let face = [1, 0, 3, 2][side as usize];
+                let outer = shape.wall_depth(radii, face, -t);
                 let (x, y) = (
                     cx + nx * (outer - depth) + ny * t,
                     cy + ny * (outer - depth) - nx * t,
                 );
-                for dz in [0, 1, -1, 2, -2, 3, -3, 4, -4] {
+                for &dz in floor_offsets {
                     let z = ground + dz;
                     if halls.iter().any(|&([hx, hy, hz], _)| {
                         (hx - x).abs() <= 15 && (hy - y).abs() <= 14 && (hz - z).abs() < 6
@@ -197,7 +209,7 @@ pub(super) fn install(b: &mut Builder<'_>, seed: i32, dungeon: Dungeon) {
     };
     let mut placed = 0;
     for room in order {
-        let Some(([x, y, feet], rotation)) = find_bay(b, halls[room], &halls, rng.rand() % 4)
+        let Some(([x, y, feet], rotation)) = find_bay(b, room, &halls, rng.rand() % 4)
         else {
             continue;
         };
