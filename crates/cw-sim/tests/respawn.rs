@@ -145,9 +145,9 @@ fn dungeon_residents_respawn_until_the_party_contributes_to_their_defeat() {
     let mut dirty = BTreeSet::new();
     for (index, target, last_hit, helper) in [
         (0, guard, outsider, None),      // NPC kills an enemy that saw the player.
-        (1, guardian, -1, None),         // A trap kills the guardian before it was engaged.
+        (1, guardian, 0, None),          // A trap kills the guardian before it was engaged.
         (0, guard, outsider, Some(player)),
-        (1, guardian, -1, Some(pet)),    // Pet's owner gets the guardian credit.
+        (1, guardian, 0, Some(pet)),     // Pet's owner gets the guardian credit.
     ] {
         let spawn = &world.zone(ZX, ZY).unwrap().spawns[index];
         entities.insert(target, entity_from_spawn(spawn, (ZX, ZY), index as i32));
