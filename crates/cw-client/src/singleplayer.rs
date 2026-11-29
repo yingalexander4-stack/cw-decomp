@@ -372,6 +372,7 @@ pub fn land_key(rx: i32, ry: i32) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct MapBlobs {
     pub campaign: bool,
+    pub seed: i32,
     pub regions: BTreeMap<(i32, i32), RegBlob>,
 }
 
@@ -379,6 +380,15 @@ impl MapBlobs {
     fn terrain_prefix(&self) -> &'static str {
         if self.campaign { "exp3_" } else { "" }
     }
+
+    /// Only the authored dungeon sites need a fresh voxel preview.
+    fn zone_tile_key(&self, zx: i32, zy: i32) -> String {
+        let rebuilt = self.campaign && cw_world::campaign::dungeon_at(self.seed, zx, zy)
+            .is_some();
+        let prefix = if rebuilt { "exp4_" } else { self.terrain_prefix() };
+        format!("{prefix}{}", tile_key(zx, zy))
+    }
+
 }
 
 /// Writes the map cache of the loaded world to `Save/map_<name>.db` (`WorldMap::clear`
@@ -437,7 +447,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
             let Some(e) = t.entry(zx, zy) else { continue };
             let Some(tile) = &e.tile else { continue };
             let b = TileBlob { header: MAP_HEADER, base_z: e.base_z, size: tile.size, voxels: tile.voxels.clone(), posts: e.posts.clone() };
-            db.put(&format!("{prefix}{}", tile_key(zx, zy)), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&blobs.zone_tile_key(zx, zy), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         let land_point = |p: [i32; 2], elevation: i32| {
             let mut point = [0u8; 0x1c];
@@ -529,7 +539,9 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
         if current { blobs.regions.insert((rx, ry), rec); }
     }
     for k in &keys {
-        let Some((zx, zy)) = k.strip_prefix(prefix).and_then(|s| s.strip_prefix("tile")).and_then(parse) else { continue };
+        let record = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp4_"));
+        let Some((zx, zy)) = record.and_then(|s| s.strip_prefix("tile")).and_then(parse) else { continue };
+        if *k != blobs.zone_tile_key(zx, zy) { continue; }
         let Ok(Some(blob)) = db.get(k) else { continue };
         let b = TileBlob::from_bytes(&blob);
         if b.voxels.is_empty() || t.entry(zx, zy).is_none_or(|e| e.tile.is_some()) {
@@ -628,6 +640,20 @@ mod tests {
         load_map(&dir, "Home", &back, &mut campaign);
         assert!(campaign.regions.contains_key(&(3, 4)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_rebuilt_dungeons_replace_their_compact_world_previews() {
+        for seed in [26879, -9173] {
+            let blobs = MapBlobs { campaign: true, seed, ..Default::default() };
+            assert_eq!(blobs.zone_tile_key(32, 32), format!("exp3_{}", tile_key(32, 32)));
+            for ch in cw_world::campaign::chapters(seed).iter() {
+                for dungeon in ch.dungeons {
+                    let [x,y] = dungeon.zone;
+                    assert_eq!(blobs.zone_tile_key(x,y), format!("exp4_{}", tile_key(x,y)));
+                }
+            }
+        }
     }
 
     #[test]

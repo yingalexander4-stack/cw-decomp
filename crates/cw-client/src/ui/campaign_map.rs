@@ -63,7 +63,7 @@ pub fn visit(world: &cw_world::World, pos: [i64; 3]) -> Option<(u32, &'static st
     let [x, y, _] = pos.map(|v| (v >> 16) as i32);
     let (chapter, slot) = dungeon_at(world.seeds.seed(), x >> 8, y >> 8)?;
     let site = chapters(world.seeds.seed())[chapter].dungeons[slot];
-    cw_world::campaign_dungeon::contains(&site, chapter, slot, x, y)
+    cw_world::campaign_dungeon::discovered_at(world.zone(x >> 8, y >> 8), &site, x, y)
         .then_some((1 << (chapter * 3 + slot), site.name))
 }
 
@@ -113,8 +113,23 @@ pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination
                 } else {
                     "Unexplored site"
                 };
-                let status = if cleared { " - Cleared" } else { "" };
-                format!("{title} (Lv. {}){status}", dungeon.level)
+                let mut label = format!("{title} (Lv. {})", dungeon.level);
+                if cleared {
+                    label.push_str(" - Cleared");
+                } else if known && active {
+                    if world.dungeon_access.is_open(c, i) {
+                        label.push_str(" - Guardian door open");
+                    } else {
+                        let visited = world.dungeon_access.visit_mask(c, i).count_ones();
+                        let rooms = cw_world::campaign_dungeon::room_count(c, i) - 1;
+                        if visited as usize == rooms {
+                            label.push_str(" - Defeat half the guards");
+                        } else {
+                            label.push_str(&format!(" - {visited}/{rooms} rooms explored"));
+                        }
+                    }
+                }
+                label
             });
             mark(
                 dungeon.entrance(),

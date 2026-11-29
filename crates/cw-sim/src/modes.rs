@@ -1200,6 +1200,10 @@ pub fn clear_block(world: &mut World, bx: i32, by: i32, bz: i32) {
         return;
     }
     let Some(zone) = world.zone_mut(bx / 256, by / 256) else { return };
+    // A bomb against the guardian vault must respect the same lock as the doorway.
+    if zone.campaign_site.as_ref().is_some_and(|site| site.protects_block(bx, by, bz)) {
+        return;
+    }
     let col = zone.column_mut(bx, by);
     let h = col.height;
     if h <= bz && bz < col.blocks.len() as i32 + h {

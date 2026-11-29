@@ -214,6 +214,7 @@ fn send_loop(server: &Server, conn: &Conn) {
     let start = Instant::now();
     let mut sent: BTreeMap<i64, EntityData> = BTreeMap::new();
     let mut last_progress = None;
+    let mut last_access = None;
     let mut last = Instant::now();
     while conn.alive.load(Ordering::Relaxed) && server.running.load(Ordering::Relaxed) {
         let mut allow_new = start.elapsed() > Duration::from_millis(500);
@@ -254,17 +255,23 @@ fn send_loop(server: &Server, conn: &Conn) {
             failed = true;
         }
         sent = frame;
-        let (day, time, update, chat, progress) = {
+        let (day, time, update, chat, campaign) = {
             let world = server.world.lock().unwrap();
             let mut p = conn.pending.lock().unwrap();
             (world.day as u32, world.time_of_day as u32, std::mem::take(&mut p.update), p.chat.pop_front(),
-                p.campaign_subscribed.then_some(world.progress))
+                p.campaign_subscribed.then_some((world.progress, world.dungeon_access)))
         };
         let mut out = Vec::new();
         ServerPacket::CurrentTime { day, time }.encode(&mut out);
-        if let Some(progress) = progress && last_progress != Some(progress) {
-            ServerPacket::CampaignState(progress.encode()).encode(&mut out);
-            last_progress = Some(progress);
+        if let Some((progress, access)) = campaign {
+            if last_progress != Some(progress) {
+                ServerPacket::CampaignState(progress.encode()).encode(&mut out);
+                last_progress = Some(progress);
+            }
+            if last_access != Some(access) {
+                ServerPacket::DungeonAccess(access.encode()).encode(&mut out);
+                last_access = Some(access);
+            }
         }
         if !failed {
             ServerPacket::ServerUpdate(Box::new(update)).encode(&mut out);

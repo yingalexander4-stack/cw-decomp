@@ -84,6 +84,7 @@ impl Progress {
 
 impl World {
     pub(crate) fn load_campaign_progress(&mut self) {
+        self.load_room_visits();
         self.progress = if self.campaign_terrain {
             self.saved_blob(SAVE_KEY)
                 .or_else(|| (self.seeds.seed() == crate::campaign::SEED).then(|| self.saved_blob(LEGACY_KEY)).flatten())
@@ -140,6 +141,7 @@ impl World {
     /// during a fight or on the way back to town resumes at the correct checkpoint.
     /// A failed write is retried on the next world autosave.
     pub fn flush_campaign_progress(&mut self) {
+        self.save_room_visits();
         if !self.progress_dirty {
             return;
         }

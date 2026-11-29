@@ -46,6 +46,8 @@ pub struct World {
     pub(crate) campaign_shores: crate::campaign::Shores,
     pub progress: crate::campaign_progress::Progress,
     pub(crate) progress_dirty: bool,
+    pub dungeon_access: crate::dungeon_access::DungeonAccess,
+    pub(crate) dungeon_access_dirty: bool,
     /// `world+0x8000f0/+0x8000f4`, floats in blocks.
     pub spawn: [f32; 2],
     /// `world+0xa4 != 0`: the world has a name, so regions get a home cell and the save
@@ -135,6 +137,8 @@ impl World {
             campaign_shores: crate::campaign::Shores::new(seed),
             progress: Default::default(),
             progress_dirty: false,
+            dungeon_access: Default::default(),
+            dungeon_access_dirty: false,
             spawn: DEFAULT_SPAWN,
             has_name: true,
             rng,
@@ -187,6 +191,7 @@ impl World {
             }
         }
         self.progress = from.progress;
+        self.dungeon_access = from.dungeon_access;
         self.campaign_terrain = from.campaign_terrain;
         self.players = from.players.clone();
         self.creature_ids = from.creature_ids.clone();

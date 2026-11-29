@@ -176,6 +176,7 @@ pub struct NetWorld {
     pub world_request: Option<WorldRequest>,
     /// The reserved system banner precedes Seed on an expedition-capable server.
     pub campaign_server: bool,
+    pub remote_access: Option<cw_world::dungeon_access::DungeonAccess>,
     pub remote_campaign: Option<cw_world::campaign_progress::Progress>,
     /// Set by a successful join (0x0047040e..0x0047053d): the controller clears every loaded
     /// region's 64 mission cells (`region+0x14044`, 0x68 bytes each), sets `region+8`, and marks
@@ -381,6 +382,7 @@ pub fn resolve(host: &str) -> Option<SocketAddr> {
 /// Runs only for `id >= 0`.
 pub fn apply_join(world: &mut NetWorld, new_id: i64) {
     world.remote_campaign = None;
+    world.remote_access = None;
     world.campaign_server = false;
     world.world_request = None;
     world.interacts.retain(|interaction| !interaction.requests_campaign());
@@ -567,6 +569,15 @@ pub fn receive_packet<R: Read>(r: &mut R, shared: &NetShared, st: &mut ReceiveSt
             let mut w = shared.lock_world();
             w.time_of_day = time;
             w.day = day;
+            Ok(())
+        }
+        id::DUNGEON_ACCESS => {
+            let mut record = [0; 76];
+            r.read_exact(&mut record)?;
+            let mut world = shared.lock_world();
+            if world.campaign_server {
+                world.remote_access = cw_world::dungeon_access::DungeonAccess::decode(&record);
+            }
             Ok(())
         }
         id::CAMPAIGN_STATE => {
@@ -810,6 +821,7 @@ fn receive_seed<R: Read>(r: &mut R, shared: &NetShared) -> Result<(), ReceiveEnd
     let name = format!("online_{}", seed as i32);
     let mut w = shared.lock_world();
     w.remote_campaign = None;
+    w.remote_access = None;
     if w.campaign_server {
         w.interacts.push_front(Interact::campaign_subscription());
     }
@@ -1077,17 +1089,19 @@ mod tests {
             ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() },
             ServerPacket::Seed(cw_world::campaign::SEED as u32),
             ServerPacket::CampaignState(progress.encode()),
+            ServerPacket::DungeonAccess([0xff; 76]),
         ] {
             receive_packet(&mut io::Cursor::new(p.to_bytes()), &shared, &mut state).unwrap();
         }
         {
             let mut w = shared.lock_world();
             assert_eq!(w.remote_campaign, Some(progress));
+            assert_eq!(w.remote_access.unwrap().opened, cw_world::dungeon_access::SITE_BITS);
             assert!(w.interacts.pop_front().unwrap().requests_campaign());
         }
         receive_packet(&mut io::Cursor::new(ServerPacket::Seed(123).to_bytes()), &shared, &mut state).unwrap();
         let mut w = shared.lock_world();
-        assert!(w.interacts.pop_front().unwrap().requests_campaign() && w.remote_campaign.is_none());
+        assert!(w.interacts.pop_front().unwrap().requests_campaign() && w.remote_campaign.is_none() && w.remote_access.is_none());
         drop(w);
         // Same seed, different server: an ordinary player's chat cannot opt into
         // campaign terrain and a stock server receives no extension interaction.
@@ -1100,11 +1114,12 @@ mod tests {
         for p in [
             ServerPacket::Chat { sender: 2, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() },
             ServerPacket::Seed(cw_world::campaign::SEED as u32),
+            ServerPacket::DungeonAccess([0xff; 76]),
         ] {
             receive_packet(&mut io::Cursor::new(p.to_bytes()), &shared, &mut state).unwrap();
         }
         let w = shared.lock_world();
-        assert!(!w.campaign_server && w.remote_campaign.is_none() && w.interacts.is_empty());
+        assert!(!w.campaign_server && w.remote_campaign.is_none() && w.interacts.is_empty() && w.remote_access.is_none());
         assert_eq!(w.chat_in.back().unwrap().sender, 2);
         assert_eq!(w.world_request.as_ref().unwrap().seed, w.world_seed);
         drop(w);

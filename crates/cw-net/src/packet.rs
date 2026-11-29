@@ -12,7 +12,7 @@ use crate::entity::{ENTITY_SIZE, EntityData};
 
 /// A legacy-compatible system chat line sent before Seed. A stock client can
 /// display the announcement; a campaign client uses it to select the matching terrain.
-pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v3).";
+pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v4).";
 
 /// Packet ids, both directions (`receiveLoop` jump table `0x0042671c`; send sites in `sendLoop`
 /// and `acceptLoop`).
@@ -34,6 +34,7 @@ pub mod id {
     pub const CLIENT_VERSION: u32 = 0x11;
     pub const SERVER_FULL: u32 = 0x12;
     /// Sent only after a peer explicitly requests expedition snapshots.
+    pub const DUNGEON_ACCESS: u32 = u32::from_le_bytes(*b"DGAT");
     pub const CAMPAIGN_STATE: u32 = u32::from_le_bytes(*b"QST1");
 }
 
@@ -73,16 +74,16 @@ raw_record!(/// Client packet 6 payload (0x12c bytes), queued on the player crea
 
 impl Interact {
     /// Unknown interaction kinds are ignored by Alpha. A supporting server recognizes
-    /// the signature and starts sending the four-byte version-one progress record.
+    /// the signature and starts sending expedition progress and room visits.
     pub fn campaign_subscription() -> Self {
         let mut request = Self::default();
-        request.0[0x124..0x128].copy_from_slice(b"QST1");
+        request.0[0x124..0x128].copy_from_slice(b"QST4");
         request.0[0x128] = 0xff;
         request
     }
 
     pub fn requests_campaign(&self) -> bool {
-        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST1"
+        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST4"
     }
 }
 raw_record!(/// Client packet 7 and ServerUpdate section 2 element (0x48 bytes), relayed unchanged.
@@ -389,6 +390,7 @@ pub enum ServerPacket {
     /// `u32 0x0f, u32 seed`.
     Seed(u32),
     CampaignState([u8; 4]),
+    DungeonAccess([u8; 76]),
     /// Packet 0: `i64 id` and the masked delta, compressed together.
     EntityUpdate { id: i64, delta: Vec<u8> },
     /// `u32 2`.
@@ -416,6 +418,10 @@ impl ServerPacket {
             ServerPacket::CampaignState(progress) => {
                 out.extend_from_slice(&id::CAMPAIGN_STATE.to_le_bytes());
                 out.extend_from_slice(progress);
+            }
+            ServerPacket::DungeonAccess(bytes) => {
+                out.extend_from_slice(&id::DUNGEON_ACCESS.to_le_bytes());
+                out.extend_from_slice(bytes);
             }
             ServerPacket::Seed(seed) => {
                 out.extend_from_slice(&id::SEED.to_le_bytes());

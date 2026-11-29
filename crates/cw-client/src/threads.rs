@@ -116,7 +116,7 @@ pub struct WorldCs {
     pub requested_name: String,
     /// Stock servers use Alpha’s original geometry on every seed.
     pub requested_stock_terrain: bool,
-    pub first_compact_visit: bool,
+    pub saved_layout: SavedLayout,
     pub loaded_stock_terrain: bool,
     /// `GC+0x800448` (`World+0x800164`), `GC+0x378`: the world `World::load 0x005a52e0` last
     /// loaded. `None` before the first load (the original's constructor loads nothing either;
@@ -725,7 +725,7 @@ impl Unloaded {
 pub fn zone_pass(shared: &ClientShared, st: &mut ZoneThread) -> bool {
     let (matches, centres, player_block, request) = {
         let cs = shared.lock_world_cs();
-        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain, cs.first_compact_visit))
+        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain, cs.saved_layout))
     };
     let mut generated = false;
     if matches {
@@ -831,6 +831,28 @@ pub fn terrain_save_name(seed: i32, name: &str, stock_terrain: bool) -> String {
 
 /// The low eighteen bits in the per-world discovery record identify named dungeons.
 pub const COMPACT_LAYOUT_VISITED: u32 = 1 << 31;
+pub const REGIONAL_LAYOUT_VISITED: u32 = 1 << 30;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SavedLayout {
+    BeforeCompact,
+    Compact,
+    #[default]
+    Current,
+}
+
+impl SavedLayout {
+    pub fn from_discoveries(flags: u32) -> Self {
+        if flags & REGIONAL_LAYOUT_VISITED != 0 {
+            Self::Current
+        } else if flags & COMPACT_LAYOUT_VISITED != 0 {
+            Self::Compact
+        } else {
+            Self::BeforeCompact
+        }
+    }
+}
+
 
 fn compact_arrival_chapter(world: &mut World, pos: [i64; 3]) -> Option<usize> {
     use cw_world::campaign::{chapter_for_region, chapters, previous_chapters};
@@ -911,8 +933,31 @@ fn restore_compact_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
     pos
 }
 
+/// A saved spot inside an old hall might lie in a new wall or a sealed passage.
+fn restore_regional_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
+    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    let (zx, zy) = (x >> 8, y >> 8);
+    let seed = world.seeds.seed();
+    let Some((chapter, slot)) = cw_world::campaign::dungeon_at(seed, zx, zy) else { return pos };
+    let dungeon = cw_world::campaign::chapters(seed)[chapter].dungeons[slot];
+    let [cx, cy] = dungeon.center();
+    // Include both old and new ground plans but leave travelers overflying the site alone.
+    let [old_w, old_h] = [[24, 40], [100, 100], [116, 116]][slot];
+    let inside_old = (x - cx).abs() <= old_w && (y - cy).abs() <= old_h;
+    if !inside_old && !cw_world::campaign_dungeon::contains(&dungeon, chapter, slot, x, y) {
+        return pos;
+    }
+    if world.zone(zx, zy).is_none() { world.generate_zone(zx, zy); }
+    let Some(zone) = world.zone(zx, zy) else { return pos };
+    let col = zone.column(x, y);
+    let surface = col.height + col.blocks.iter().rposition(|b| !matches!(b[3] & 31, 0 | 2))
+        .map_or(0, |i| i as i32 + 1);
+    if z > surface + 5 { return pos; }
+    cw_world::campaign_dungeon::arrival(zone, &dungeon)
+}
+
 /// The world switch of the zone thread (0x0046af68..0x0046b6a0).
-fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool, first_compact_visit: bool) {
+fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool, saved_layout: SavedLayout) {
     // The old world's handed-off writes land before the database is opened again (the `time`
     // blob read below).
     shared.saves.flush();
@@ -921,10 +966,17 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
     let terrain_switch = shared.lock_world_cs().loaded.as_ref().is_some_and(|(s, n)| *s == seed && n == name);
     let spawn = [world.spawn[0], world.spawn[1], 0.0f32];
     let saved = shared.positions.lock().unwrap_or_else(|e| e.into_inner()).get(&(seed, name.as_bytes().to_vec())).copied();
-    let saved = if first_compact_visit && !terrain_switch && !stock_terrain {
-        saved.map(|p| restore_compact_position(&mut world, p))
-    } else {
+    let saved = if terrain_switch || stock_terrain {
         saved
+    } else {
+        saved.map(|pos| match saved_layout {
+            SavedLayout::BeforeCompact => {
+                let p = restore_compact_position(&mut world, pos);
+                if p == pos { restore_regional_position(&mut world, p) } else { p }
+            }
+            SavedLayout::Compact => restore_regional_position(&mut world, pos),
+            SavedLayout::Current => pos,
+        })
     };
     st.generator = Some(world.generator_copy());
     {
@@ -1015,6 +1067,28 @@ impl Drop for Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn travelers_inside_a_rebuilt_dungeon_resume_at_its_gate_once() {
+        use cw_world::{campaign::CHAPTERS, zone::Zone};
+        assert_eq!(SavedLayout::from_discoveries(0b1011), SavedLayout::BeforeCompact);
+        assert_eq!(SavedLayout::from_discoveries(COMPACT_LAYOUT_VISITED | 0b1011), SavedLayout::Compact);
+        assert_eq!(SavedLayout::from_discoveries(REGIONAL_LAYOUT_VISITED | 0b1011), SavedLayout::Current);
+        let mut world = World::new(cw_world::campaign::SEED);
+        let pos = |[x, y]: [i32; 2], z: i64| [i64::from(x) << 16, i64::from(y) << 16, z << 16];
+        let first = pos(CHAPTERS[0].hub, 13);
+        assert_eq!(restore_regional_position(&mut world, first), first);
+        let dungeon = CHAPTERS[1].dungeons[0];
+        let [zx, zy] = dungeon.zone;
+        let [x, y] = dungeon.center();
+        let mut zone = Box::new(Zone::new(zx, zy));
+        zone.column_mut(x, y).height = 30;
+        let arrival = cw_world::campaign_dungeon::arrival(&zone, &dungeon);
+        world.insert_zone(zone);
+        let flying = pos([x, y], 90);
+        assert_eq!(restore_regional_position(&mut world, flying), flying);
+        assert_eq!(restore_regional_position(&mut world, pos([x, y], 20)), arrival);
+    }
 
     #[test]
     fn compact_layout_moves_old_campaign_positions_and_keeps_the_starting_inn() {
