@@ -416,6 +416,7 @@ pub struct HudInputs<'a> {
     pub world: Option<&'a cw_world::World>,
     /// The dictionary (`World+0x30`, `GC+0x314`) the landscape names read.
     pub text: Option<&'a super::textdb::TextDb>,
+    pub campaign_site: Option<&'static str>,
 }
 
 /// The cast bar modes whose bar waits for the wind-up (0x00492f45..0x00492fa2).
@@ -550,6 +551,17 @@ pub fn landscape_names(state: &mut HudState, inp: &HudInputs) {
         state.landscape = None;
         return;
     };
+    if let Some(name) = inp.campaign_site {
+        let title = (name.to_ascii_uppercase(), String::new());
+        if state.landname.region.as_ref() != Some(&title) {
+            // Reaching the gate takes precedence over a fading wilderness or town banner.
+            state.landname.timer_ms = 0;
+            state.landname.last = Default::default();
+        }
+        state.landname.region = Some(title);
+        state.landscape = Some((name.to_owned(), String::new()));
+        return;
+    }
     let x = (i64_at(inp.player, 0) / 0x10000) as i32;
     let y = (i64_at(inp.player, 8) / 0x10000) as i32;
     let site = super::names::zone_site_name(inp.text, world, x, y);
@@ -835,6 +847,7 @@ mod tests {
             manacube_animating: false,
             type_name: None,
             world: None,
+            campaign_site: None,
             text: Some(&db),
         };
         let mut s = HudState::default();
@@ -857,6 +870,16 @@ mod tests {
         // 0x00494554..: the `info` text of the same block and the world's time of day.
         let info = info_text(world.climate_a(0x6000, 0x5000), world.climate_b(0x6000, 0x5000), world.time_of_day);
         assert_eq!(s.info, Some(info));
+
+        // A gate crossed while the regional title is still fading announces itself at once.
+        s.landname.step(1);
+        inp.campaign_site = Some("Elven Watchtower");
+        landscape_names(&mut s, &inp);
+        let names = ("Elven Watchtower".to_string(), String::new());
+        assert_eq!(s.landname.step(120).texts, Some(("ELVEN WATCHTOWER".to_string(), String::new())));
+        assert_eq!(s.landscape, Some(names));
+        landscape_names(&mut s, &inp);
+        assert_eq!(s.landname.step(120).texts, None);
     }
 
     /// 0x00494554..0x00494713: the `info` stream's pieces and truncations.
@@ -893,6 +916,7 @@ mod tests {
             manacube_animating: false,
             type_name: Some(&name),
             world: None,
+            campaign_site: None,
             text: None,
         };
         let mut s = HudState::default();

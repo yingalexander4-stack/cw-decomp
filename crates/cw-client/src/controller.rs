@@ -317,6 +317,7 @@ pub struct Controller {
     preview_models: ui::previews::PreviewModels,
     /// `creature+0x119c` of the local player (kept for the character record).
     player_f119c: u32,
+    discoveries: BTreeMap<persist::WorldKey, u32>,
     /// `0x0076b078`: `timeGetTime()` of the mesher's last character save.
     last_character_save: u32,
     /// Chat lines and sounds the received records asked for (`received::Effect`), handled
@@ -506,6 +507,7 @@ impl Controller {
             world_previews: Vec::new(),
             preview_models: ui::previews::PreviewModels::default(),
             player_f119c: 0,
+            discoveries: BTreeMap::new(),
             // 0 in the original against the system uptime (more than 60 s): the first check passes.
             last_character_save: net::time_get_time().wrapping_sub(CHARACTER_SAVE_MS as u32 + 1),
             effects: Vec::new(),
@@ -1131,6 +1133,7 @@ impl Controller {
         r.specialization = e.0[0x131];
         r.ride_stamina = st.riding.ride_stamina;
         r.f119c = self.player_f119c;
+        r.discoveries.clone_from(&self.discoveries);
         for k in 0..persist::ITEM_SLOTS {
             let o = persist::ITEM_SLOTS_AT + k * persist::ITEM;
             r.items[k].copy_from_slice(&e.0[o..o + persist::ITEM]);
@@ -1200,6 +1203,7 @@ impl Controller {
         drop(guard);
         self.shared.write_world().rng = rng;
         self.player_f119c = r.f119c;
+        self.discoveries.clone_from(&r.discoveries);
         self.player.held_count = 0;
         self.player.held_item = [0; Item::SIZE];
         self.player.shown_level = r.level;
@@ -1268,6 +1272,7 @@ impl Controller {
             nw.states.insert(id, fresh_player_state());
         }
         self.player_f119c = 0;
+        self.discoveries.clear();
         self.player.held_count = 0;
         self.player.held_item = [0; Item::SIZE];
         self.player.shown_level = 1;
@@ -1352,7 +1357,8 @@ impl Controller {
     fn delete_world(&mut self, index: i32, name: &str) {
         let _ = std::fs::remove_file(persist::world_db_path(&self.game_dir, name));
         let _ = std::fs::remove_file(persist::map_db_path(&self.game_dir, name));
-        let campaign = crate::threads::terrain_save_name(cw_world::campaign::SEED, name, false);
+        let campaign = name.strip_prefix("online_").and_then(|s| s.parse::<i32>().ok())
+            .map(|seed| crate::threads::terrain_save_name(seed, name, false)).unwrap_or_else(|| name.to_owned());
         if campaign != name {
             let _ = std::fs::remove_file(persist::world_db_path(&self.game_dir, &campaign));
             let _ = std::fs::remove_file(persist::map_db_path(&self.game_dir, &campaign));
@@ -1424,10 +1430,12 @@ impl Controller {
             }
             nw.world_seed = seed as u32;
             nw.world_name = name.to_string();
-            let stock = seed == cw_world::campaign::SEED && self.net.connected.load(Ordering::SeqCst) && !nw.campaign_server;
+            let stock = self.net.connected.load(Ordering::SeqCst) && !nw.campaign_server;
             nw.stock_terrain = stock;
             drop(nw);
             let mut cs = self.shared.lock_world_cs();
+            cs.first_frontier_visit = !self.net.connected.load(Ordering::SeqCst)
+                && !self.discoveries.contains_key(&(seed, name.as_bytes().to_vec()));
             cs.requested_stock_terrain = stock;
             cs.requested_seed = seed;
             cs.requested_name = name.to_string();
@@ -1562,6 +1570,10 @@ impl Controller {
                 eprintln!("cw-client: map save: {e}");
             }
             let map_name = crate::threads::terrain_save_name(seed, &name, stock);
+            if !stock && !name.is_empty() {
+                self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default();
+            }
+            self.map_blobs.campaign = !stock;
             singleplayer::load_map(&self.game_dir, &map_name, &self.shared.tiles, &mut self.map_blobs);
             self.map_world = Some(map_name);
             self.projectiles.clear();
@@ -1664,7 +1676,7 @@ impl Controller {
         let mut world_guard = shared.write_world();
         let mut rng: MsvcRand = std::mem::take(&mut world_guard.rng);
         let nw = net.world.lock().unwrap_or_else(|e| e.into_inner());
-        if self.game.connected && world_guard.is_client && world_guard.seeds.seed() == cw_world::campaign::SEED
+        if self.game.connected && world_guard.is_client && world_guard.campaign_terrain && world_guard.seeds.seed() == nw.world_seed as i32
             && world_name == nw.world_name && let Some(snapshot) = nw.remote_campaign
         {
             world_guard.progress = snapshot;
@@ -1673,10 +1685,31 @@ impl Controller {
         let tiles = shared.lock_tiles();
         // The dictionary of the landscape names (0x004e5c10 / 0x004e5320, `hud::landscape_names`).
         let text_db = self.ui.text.clone();
+        let mut first_visit = false;
         let out = {
             let screen = [self.screen[0], self.screen[1]];
             let player_e = nw.entities.get(&id).cloned().unwrap_or_else(fresh_player_entity);
             let player_pos = scene::entity_pos(&player_e);
+            let expedition = world.campaign_terrain
+                && !self.game.world_pending
+                && !world_name.is_empty()
+                && self.ui.visible(self.ui.m.gui_root)
+                && !self.ui.visible(self.ui.m.start_root)
+                && !self.ui.visible(self.ui.m.world_select_root)
+                && (!self.game.connected || nw.remote_campaign.is_some());
+            let visit = expedition.then(|| ui::campaign_map::visit(world, player_pos)).flatten();
+            let mut discovered = 0;
+            if expedition && (visit.is_some() || self.game.map_open) {
+                let key = (world.seeds.seed(), world_name.as_bytes().to_vec());
+                if let Some((site, _)) = visit {
+                    let mask = self.discoveries.entry(key).or_default();
+                    first_visit = *mask & site == 0;
+                    *mask |= site;
+                    discovered = *mask;
+                } else {
+                    discovered = self.discoveries.get(&key).copied().unwrap_or(0);
+                }
+            }
             let st = nw.states.get(&id);
             let (guard, haste) = cw_sim::util::guard_haste(&nw.states, id);
             // 0x004911e3: the pet `World::findEntity(creature+0x11c8)`.
@@ -1698,6 +1731,7 @@ impl Controller {
                 type_name: None,
                 world: Some(world),
                 text: text_db.as_deref(),
+                campaign_site: visit.map(|(_, name)| name),
             };
             // The crosshair: the aimed creature `GC+0x800a70` and static `GC+0x800a84`.
             let aimed_creature = (self.player.aimed_creature != 0).then(|| nw.entities.get(&self.player.aimed_creature)).flatten();
@@ -1756,8 +1790,18 @@ impl Controller {
                 creature: &creature,
             };
             // The map overlay (0x004c9680) over the map's stored matrices, map open.
-            let zone = |zx: i32, zy: i32| tiles.entry(zx, zy).map(ui::map_overlay::ZoneSite::from_entry);
-            let cell_site = |cx: i32, cy: i32| world.cell(cx, cy).map(ui::map_overlay::CellSite::from_cell);
+            let zone = |zx: i32, zy: i32| {
+                let mut z = ui::map_overlay::ZoneSite::from_entry(tiles.entry(zx, zy)?);
+                if z.kind != 0 && ui::campaign_map::replaces_zone_site(world, zx, zy) {
+                    z.kind = 0;
+                }
+                Some(z)
+            };
+            let cell_site = |cx: i32, cy: i32| {
+                world.cell(cx, cy)
+                    .filter(|c| ui::campaign_map::visit(world, [c.x, c.y, 0]).is_none())
+                    .map(ui::map_overlay::CellSite::from_cell)
+            };
             let cell_falloff = |cx: i32, cy: i32, x: i64, y: i64| world.cell(cx, cy).map_or(0.0, |c| c.falloff(x, y));
             let base_height = |x: i32, y: i32| world.base_height(x, y);
             // 0x004ca085..0x004ca0b9: `0x00468840((zx, zy), GC+0x800ddc)`, the picked zone.
@@ -1774,7 +1818,7 @@ impl Controller {
                     view: cw_render::map::stored_view(&matrices.view),
                     projection: matrices.projection,
                     destinations: if !self.game.connected || nw.remote_campaign.is_some() {
-                        ui::campaign_map::destinations(world)
+                        ui::campaign_map::destinations(world, discovered)
                     } else {
                         Vec::new()
                     },
@@ -1816,6 +1860,9 @@ impl Controller {
         drop(nw);
         world_guard.rng = rng;
         drop(world_guard);
+        if first_visit {
+            self.save_character(self.game.selected_character);
+        }
         let mut out = out;
         let actions = std::mem::take(&mut out.actions);
         // 0x0048b638..0x0048b6c6: the "Teleport" caption over the held-stack caption, with the
@@ -2340,14 +2387,14 @@ impl Controller {
             let nw = &mut *nw;
             let connected = world.is_client || self.game.connected;
             let progress = if connected { nw.remote_campaign } else { Some(world.progress) };
-            if world.seeds.seed() != cw_world::campaign::SEED || !progress.is_some_and(|p| p.chapter == chapter) { return; }
+            if !world.campaign_terrain || !progress.is_some_and(|p| p.chapter == chapter) { return; }
             let Some(e) = nw.entities.get_mut(&self.player.id) else { return };
             if crate::player::f32_at(&e.0, crate::player::ent::HP) <= 0.0
                 || cw_sim::interact::dist_sq(scene::entity_pos(e), origin) > 3600.0
             {
                 "You left the inn. Speak to the innkeeper to travel."
             } else {
-                let hub = cw_world::campaign::CHAPTERS[chapter].hub;
+                let hub = cw_world::campaign::chapters(world.seeds.seed())[chapter].hub;
                 if world.zone(hub[0] >> 8, hub[1] >> 8).is_none() {
                     self.inn_passage = Some((chapter, origin));
                     return;
@@ -2390,7 +2437,7 @@ impl Controller {
             if let Some((chapter, _)) = self.inn_passage {
                 // Keep the inn and player resident while prioritizing the destination
                 // in the normal save-aware zone loader. The player's chunk mesh stays local.
-                let [x, y] = cw_world::campaign::CHAPTERS[chapter].hub;
+                let [x, y] = cw_world::campaign::chapters(cs.requested_seed)[chapter].hub;
                 cs.centres.push((x >> 8, y >> 8));
                 cs.player_block = [x, y];
             }
@@ -3033,6 +3080,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arriving_at_a_gate_saves_the_current_characters_discovery() {
+        let dir = std::env::temp_dir().join(format!("cw-gate-discovery-{}", std::process::id()));
+        let seed = 19031;
+        let name = "Wayfarer";
+        let site = cw_world::campaign::chapters(seed)[0].dungeons[0];
+        let mut c = Controller::new(dir.clone(), [800, 600], vec![(800, 600)], false, String::new());
+        c.fog_distance = 16.0;
+        *c.shared.write_world() = World::new(seed);
+        {
+            let mut cs = c.shared.lock_world_cs();
+            cs.requested_seed = seed;
+            cs.requested_name = name.into();
+            cs.loaded = Some((seed, name.into()));
+        }
+        // The original PLX files are optional in this headless regression.
+        let m = c.ui.m.clone();
+        for n in [m.start_root, m.char_select_root, m.world_select_root, m.char_create_root] {
+            c.ui.set_visible(n, false);
+        }
+        if m.gui_root.is_none() {
+            c.ui.m.gui_root = Some(c.ui.gui.add_node(None, Default::default()));
+        }
+        c.ui.set_visible(c.ui.m.gui_root, true);
+        let [x, y] = site.entrance().map(|v| i64::from(v) << 16);
+        let mut nw = c.net.world.lock().unwrap();
+        crate::player::set_pos(nw.entities.get_mut(&LOCAL_PLAYER_ID).unwrap(), [x,y,0]);
+        drop(nw);
+        c.ui_frame(16);
+        let key = (seed, name.as_bytes().to_vec());
+        assert_eq!(c.discoveries.get(&key), Some(&1));
+        c.shared.saves.flush();
+        let stored = lock_records(c.char_db.as_ref().unwrap()).get(0).unwrap();
+        assert_eq!(CharacterRecord::from_blob(&stored).discoveries.get(&key), Some(&1));
+        c.new_character();
+        assert!(c.discoveries.is_empty());
+        c.load_character(0);
+        assert_eq!(c.discoveries.get(&key), Some(&1));
+        drop(c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn inn_passage_requires_consent_and_a_defeated_guardian_and_lands_on_foot() {
         use cw_world::campaign::{CHAPTERS, SEED};
         use cw_world::campaign_progress::Progress;
@@ -3049,7 +3138,6 @@ mod tests {
         let next = Progress { chapter: 1, ..first };
         assert_eq!(inn_destination(SEED, first, true, &player, &keeper), None);
         assert_eq!(inn_destination(SEED, next, false, &player, &keeper), None);
-        assert_eq!(inn_destination(SEED + 1, next, true, &player, &keeper), None);
         assert_eq!(inn_destination(SEED, next, true, &player, &keeper), Some(1));
         set_pos(&mut player, [x, y + (61 << 16), origin[2]]);
         assert_eq!(inn_destination(SEED, next, true, &player, &keeper), None);

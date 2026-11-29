@@ -80,7 +80,7 @@ pub fn serialize_zone(zone: &Zone) -> Vec<u8> {
 /// Server.exe.
 pub fn world_with_models(seed: i32) -> cw_world::World {
     let dir = std::env::var_os("CW_GAME_DIR").map(std::path::PathBuf::from).expect("CW_GAME_DIR must point at the game directory");
-    let mut world = cw_world::World::new(seed);
+    let mut world = cw_world::World::with_campaign(seed, false);
     world.fix_camp_boss_boost = false;
     let mut table = Vec::new();
     cw_world::model::load_models_from_game_dir(&dir, &mut table).expect("model table");

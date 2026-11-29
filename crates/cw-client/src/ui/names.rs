@@ -210,6 +210,9 @@ pub fn zone_site_name_of(
 /// `(x / 256, y / 256)` (C division, 0x004e5c17..0x004e5c35) through [`zone_record`], then
 /// [`zone_site_name_of`].
 pub fn zone_site_name(db: Option<&super::textdb::TextDb>, world: &cw_world::World, x: i32, y: i32) -> String {
+    if super::campaign_map::replaces_zone_site(world, x / 256, y / 256) {
+        return String::new();
+    }
     let rec = zone_record(world, x / 256, y / 256);
     zone_site_name_of(db, Some(&world.seeds), rec.as_ref(), x, y)
 }
@@ -269,7 +272,8 @@ pub fn area_name_of(
 /// position `(x << 16, y << 16)` (0x004e53b1..0x004e53dd, sign-extended `shld`/`shl`) and
 /// the nearest climate point.
 pub fn area_name(db: Option<&super::textdb::TextDb>, world: &cw_world::World, x: i32, y: i32) -> String {
-    let cell = world.cell((x / 256) / 8, (y / 256) / 8);
+    let cell = world.cell((x / 256) / 8, (y / 256) / 8)
+        .filter(|c| super::campaign_map::visit(world, [c.x, c.y, 0]).is_none());
     area_name_of(
         db,
         cell.map(|c| (c.kind, c.variant, c.id)),

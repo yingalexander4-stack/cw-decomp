@@ -9,7 +9,7 @@ use cw_world::World;
 const SEED: i32 = 26879;
 
 fn world_with_points_for(samples: &[Vec<&str>]) -> World {
-    let mut world = World::new(SEED);
+    let mut world = World::with_campaign(SEED, false);
     let mut regions: Vec<(i32, i32)> = samples
         .iter()
         .flat_map(|r| {

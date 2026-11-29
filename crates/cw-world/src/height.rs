@@ -396,6 +396,6 @@ impl World {
                 }
             }
         }
-        result
+        if self.campaign_terrain { self.campaign_shores.height(bx, by, result) } else { result }
     }
 }

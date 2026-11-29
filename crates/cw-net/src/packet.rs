@@ -12,7 +12,7 @@ use crate::entity::{ENTITY_SIZE, EntityData};
 
 /// A legacy-compatible system chat line sent before Seed. A stock client can
 /// display the announcement; a campaign client uses it to select the matching terrain.
-pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v1).";
+pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v2).";
 
 /// Packet ids, both directions (`receiveLoop` jump table `0x0042671c`; send sites in `sendLoop`
 /// and `acceptLoop`).

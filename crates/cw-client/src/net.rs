@@ -807,11 +807,10 @@ fn receive_seed<R: Read>(r: &mut R, shared: &NetShared) -> Result<(), ReceiveEnd
     let name = format!("online_{}", seed as i32);
     let mut w = shared.lock_world();
     w.remote_campaign = None;
-    let expedition = seed as i32 == cw_world::campaign::SEED;
-    if expedition && w.campaign_server {
+    if w.campaign_server {
         w.interacts.push_front(Interact::campaign_subscription());
     }
-    let stock_terrain = expedition && !w.campaign_server;
+    let stock_terrain = !w.campaign_server;
     if seed != w.world_seed || w.world_name != name || w.stock_terrain != stock_terrain {
         w.world_request = Some(WorldRequest { seed, name });
     }
@@ -1084,8 +1083,8 @@ mod tests {
             assert!(w.interacts.pop_front().unwrap().requests_campaign());
         }
         receive_packet(&mut io::Cursor::new(ServerPacket::Seed(123).to_bytes()), &shared, &mut state).unwrap();
-        let w = shared.lock_world();
-        assert!(w.interacts.is_empty() && w.remote_campaign.is_none());
+        let mut w = shared.lock_world();
+        assert!(w.interacts.pop_front().unwrap().requests_campaign() && w.remote_campaign.is_none());
         drop(w);
         // Same seed, different server: an ordinary player's chat cannot opt into
         // campaign terrain and a stock server receives no extension interaction.

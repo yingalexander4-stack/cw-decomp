@@ -337,7 +337,7 @@ fn remove_daily_creatures(world: &mut World, entities: &mut BTreeMap<i64, Entity
 fn campaign_inn(
     world: &World, player: &EntityData, npc_id: i64, npc: &EntityData, home: [i32; 3],
 ) -> Option<usize> {
-    use cw_world::campaign::{CHAPTERS, chapter_for_inn};
+    use cw_world::campaign::{chapters, chapter_for_inn};
     if player.0[0x50] != 0 || !(f32_at(&player.0, 0x15c) > 0.0)
         || npc.0[0x50] != 3 || npc.0[0x130] != 0x84 || !(f32_at(&npc.0, 0x15c) > 0.0)
         || dist_sq(pos_of(player), pos_of(npc)) > 60.0 * 60.0
@@ -347,7 +347,7 @@ fn campaign_inn(
     let hub = chapter_for_inn(world.seeds.seed(), pos_of(npc))?;
     let [zx, zy, idx] = home;
     if idx == -2 {
-        let hub_zone = CHAPTERS[hub].hub.map(|v| v >> 8);
+        let hub_zone = chapters(world.seeds.seed())[hub].hub.map(|v| v >> 8);
         return (npc_id == cw_world::campaign_encounter::keeper_id(hub) && [zx, zy] == hub_zone).then_some(hub);
     }
     let spawn = world.zone(zx, zy)?.spawns.get(usize::try_from(idx).ok()?)?;
@@ -410,7 +410,7 @@ pub fn handle_interacts(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
                     if [i32_at(&c.0, 0x1a0), i32_at(&c.0, 0x1a4), i32_at(&c.0, 0x1a8)] != target {
                         continue;
                     }
-                    if world.seeds.seed() == cw_world::campaign::SEED
+                    if world.campaign_terrain
                         && let Some(hub) = campaign_inn(world, e, npc_id, c, target)
                     {
                         world.visit_campaign_inn(hub);
@@ -694,11 +694,12 @@ mod tests {
 
     #[test]
     fn campaign_talk_requires_a_live_nearby_keeper_and_the_correct_spawn_slot() {
-        use cw_world::campaign::{CHAPTERS, SEED};
-        let [x, y] = CHAPTERS[0].hub;
+        use cw_world::campaign::chapters;
+        let seed = -706;
+        let [x, y] = chapters(seed)[0].hub;
         let pos = [i64::from(x) << 16, i64::from(y) << 16, 10 << 16];
         let [zx, zy] = [x >> 8, y >> 8];
-        let mut world = World::new(SEED);
+        let mut world = World::new(seed);
         world.time_of_day = 12 * 60 * 60 * 1000;
         let mut zone = Zone::new(zx, zy);
         zone.spawns.push(Spawn { x: pos[0], y: pos[1], z: pos[2], f28: 3, f30: 0x84, ..Spawn::NEW });

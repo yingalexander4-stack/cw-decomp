@@ -371,7 +371,14 @@ pub fn land_key(rx: i32, ry: i32) -> String {
 /// of the world's cells and the header, per region, as last loaded or saved.
 #[derive(Clone, Debug, Default)]
 pub struct MapBlobs {
+    pub campaign: bool,
     pub regions: BTreeMap<(i32, i32), RegBlob>,
+}
+
+impl MapBlobs {
+    fn terrain_prefix(&self) -> &'static str {
+        if self.campaign { "exp2_" } else { "" }
+    }
 }
 
 /// Writes the map cache of the loaded world to `Save/map_<name>.db` (`WorldMap::clear`
@@ -394,6 +401,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
     // journal sync per region and tile, many seconds on a hard disk at shutdown). It is
     // committed whatever the writes return, so a failure keeps the rows before it.
     let began = db.begin().map_err(|e| e.to_string())?;
+    let prefix = blobs.terrain_prefix();
     let written = (|| -> Result<(), String> {
         db.put("discovered", &t.discovered.to_le_bytes()).map_err(|e| e.to_string())?;
         for rx in 0..0x400 {
@@ -421,7 +429,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
                         blob.cells[k] = cell_bytes(c);
                     }
                 }
-                db.put(&region_key(rx, ry), &blob.to_bytes()).map_err(|e| e.to_string())?;
+                db.put(&format!("{prefix}{}", region_key(rx, ry)), &blob.to_bytes()).map_err(|e| e.to_string())?;
                 blobs.regions.insert((rx, ry), blob);
             }
         }
@@ -429,7 +437,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
             let Some(e) = t.entry(zx, zy) else { continue };
             let Some(tile) = &e.tile else { continue };
             let b = TileBlob { header: MAP_HEADER, base_z: e.base_z, size: tile.size, voxels: tile.voxels.clone(), posts: e.posts.clone() };
-            db.put(&tile_key(zx, zy), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&format!("{prefix}{}", tile_key(zx, zy)), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         let land_point = |p: [i32; 2], elevation: i32| {
             let mut point = [0u8; 0x1c];
@@ -442,7 +450,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
             let Some(l) = t.region_tile(rx, ry) else { continue };
             let Some(tile) = &l.tile else { continue };
             let b = LandBlob { header: MAP_HEADER, min_zone: l.min_zone, visible: u8::from(l.visible), size: tile.size, voxels: tile.voxels.clone(), point: land_point(l.point, l.elevation) };
-            db.put(&land_key(rx, ry), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&format!("{prefix}{}", land_key(rx, ry)), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         // Landscape tiles evicted this session (0x005fbed0 wrote them through 0x006050b0 before
         // freeing) and blobs loaded but not yet taken.
@@ -451,7 +459,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
                 continue;
             }
             let b = LandBlob { header: MAP_HEADER, min_zone: l.min_zone, visible: u8::from(l.visible), size: l.size, voxels: l.voxels.clone(), point: land_point(l.point, l.elevation) };
-            db.put(&land_key(rx, ry), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&format!("{prefix}{}", land_key(rx, ry)), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         Ok(())
     })();
@@ -488,8 +496,20 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
         let (a, b) = rest.split_once('_')?;
         Some((a.parse().ok()?, b.parse().ok()?))
     };
-    for k in &keys {
-        let Some((rx, ry)) = k.strip_prefix("reg").and_then(parse) else { continue };
+    let prefix = blobs.terrain_prefix();
+    // Import explored flags from older maps. Their terrain images and sites refer
+    // to the previous geography. Read the current version second when both exist.
+    let mut region_keys = keys.iter().filter_map(|key| {
+        if let Some(coords) = key.strip_prefix(prefix).and_then(|s| s.strip_prefix("reg")).and_then(parse) {
+            Some((true, coords, key))
+        } else if blobs.campaign {
+            key.strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
+        } else {
+            None
+        }
+    }).collect::<Vec<_>>();
+    region_keys.sort_unstable();
+    for (current, (rx, ry), k) in region_keys {
         let Ok(Some(blob)) = db.get(k) else { continue };
         let rec = RegBlob::from_bytes(&blob);
         t.ensure_record(rx, ry);
@@ -497,15 +517,19 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
             for j in 0..64 {
                 let z = rec.zones[(i * 64 + j) as usize];
                 if let Some(e) = t.entry_mut(rx * 64 + i, ry * 64 + j) {
-                    e.flags = z.flags;
-                    e.site = z.site();
+                    if current {
+                        e.flags = z.flags;
+                        e.site = z.site();
+                    } else {
+                        e.flags = z.flags & 1;
+                    }
                 }
             }
         }
-        blobs.regions.insert((rx, ry), rec);
+        if current { blobs.regions.insert((rx, ry), rec); }
     }
     for k in &keys {
-        let Some((zx, zy)) = k.strip_prefix("tile").and_then(parse) else { continue };
+        let Some((zx, zy)) = k.strip_prefix(prefix).and_then(|s| s.strip_prefix("tile")).and_then(parse) else { continue };
         let Ok(Some(blob)) = db.get(k) else { continue };
         let b = TileBlob::from_bytes(&blob);
         if b.voxels.is_empty() || t.entry(zx, zy).is_none_or(|e| e.tile.is_some()) {
@@ -523,7 +547,7 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
     // The `"land"` blobs, which `buildLandscapeTile 0x006024d0` reads when it finds a region
     // without a tile object (the visible byte `+0x28` included).
     for k in &keys {
-        let Some((rx, ry)) = k.strip_prefix("land").and_then(parse) else { continue };
+        let Some((rx, ry)) = k.strip_prefix(prefix).and_then(|s| s.strip_prefix("land")).and_then(parse) else { continue };
         let Ok(Some(blob)) = db.get(k) else { continue };
         let b = LandBlob::from_bytes(&blob);
         let int = |o: usize| i32::from_le_bytes(b.point[o..o + 4].try_into().unwrap());
@@ -596,6 +620,13 @@ mod tests {
         assert_eq!(t.entry(3 * 64 + 5, 4 * 64 + 7).unwrap().flags, 0);
         assert_eq!(blobs2.regions[&(3, 4)], blobs.regions[&(3, 4)]);
         drop(t);
+        let mut campaign = MapBlobs { campaign: true, ..Default::default() };
+        load_map(&dir, "Home", &back, &mut campaign);
+        assert!(campaign.regions.is_empty());
+        assert_eq!(back.lock().unwrap().entry(3 * 64 + 5, 4 * 64 + 6).unwrap().flags, 1);
+        save_map(&dir, "Home", &back, None, &mut campaign).unwrap();
+        load_map(&dir, "Home", &back, &mut campaign);
+        assert!(campaign.regions.contains_key(&(3, 4)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

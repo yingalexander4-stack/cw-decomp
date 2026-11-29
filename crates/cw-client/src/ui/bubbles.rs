@@ -222,51 +222,119 @@ pub struct SpeechCreature<'a> {
     pub render_pos: [i64; 3],
 }
 
-/// Pages for a campaign inn. A completed chapter immediately hands the traveller over to the
-/// next innkeeper. Returning to an older inn never restarts that chapter.
-fn campaign_inn_dialogue(hub: usize, progress: cw_world::campaign_progress::Progress) -> Lines {
-    use cw_world::campaign::CHAPTERS;
-    use cw_world::campaign_encounter::BOSS_NAMES;
+/// Each keeper hears different news from the people who stop at their inn.
+struct InnTales {
+    greeting: [&'static str; 2],
+    commission: &'static str,
+    reports: [&'static str; 2],
+    boss: &'static str,
+    farewell: &'static str,
+}
 
+const INN_TALES: [InnTales; 6] = [
+    InnTales {
+        greeting: ["Mind the bow on that stool. One of the elves left it here and never came back.",
+                   "The shutters stay barred these days. Even the foresters come in before dusk."],
+        commission: "Three places along the forest road have fallen into unfriendly hands. I've marked them for you. Come back when our folk can pass in peace.",
+        reports: ["I heard an axe in the woods at dawn. That's one path the foresters can use again. Two to go.",
+                  "The elves have sent word from two places. Come back when you have news from the third."],
+        boss: "The foresters can walk home again, thanks to you. Now I can ask what I dared ask nobody else. A Troll has been taking sheep, and last night it took the shepherd. Here is where its tracks lead.",
+        farewell: "The shepherd's boy is home. His mother asked me to put your supper on her tab.",
+    },
+    InnTales {
+        greeting: ["Have some water. A caravan master paid for the next traveller's cup.",
+                   "Shake out your boots before you sit. The scorpions have fine taste in leather."],
+        commission: "Three caravans turned back this week, each from a different place. I've put their marks on your map. Bring me word when the road is open.",
+        reports: ["One of the caravans made it through. We're still waiting on the other two.",
+                  "Two caravans have come in. My last driver is waiting for word from you."],
+        boss: "I trusted you with three caravans, and every one got through. A Rock Golem broke our last wellhead this morning. The water carriers showed me where it went.",
+        farewell: "Cold water from our own well. Take as much as you can carry.",
+    },
+    InnTales {
+        greeting: ["Pull your chair closer. I keep the coals banked for late arrivals.",
+                   "Leave your mittens by the stove. Nobody takes a damp pair back up the pass."],
+        commission: "The pass wardens missed three rounds. They left me their stops. Take a look at each, then come thaw out here and tell me what you found.",
+        reports: ["A warden came in and dried his boots by the fire. Two watchfires are still dark.",
+                  "Two fires on the pass last night. I'd like to see the third before winter closes in."],
+        boss: "All three wardens' fires are burning again. You'll want the truth about the upper pass. A Yeti waits there for anyone carrying a lantern. Here, I'll mark the bend.",
+        farewell: "Saw a lantern crest the upper pass last night. First one in weeks.",
+    },
+    InnTales {
+        greeting: ["Sorry about the damp pillows. The river's been climbing my steps all week.",
+                   "Leave that shutter open. I listen for the ferryman's whistle."],
+        commission: "Our ferries serve three landings upriver. Trouble at every one. The pilots drew me this map. Come find me when the boats can run again.",
+        reports: ["One pilot is taking passengers again. The other two boats are tied up here.",
+                  "Two whistles on the river this morning. Tell me when you hear the third."],
+        boss: "All three pilots speak for you. Good. A Saurian dragged a loaded punt clear out of the river. I've marked the bank where it feeds.",
+        farewell: "Listen. That's the evening ferry. I'd almost forgotten the sound.",
+    },
+    InnTales {
+        greeting: ["Hang your coat on the line. Everything dries here eventually.",
+                   "The pilot likes that chair. He can see the tide turn from there."],
+        commission: "I've three captains under my roof and three passages they won't sail. I've copied the trouble spots from their charts. Bring us better news on the next tide.",
+        reports: ["The first captain slept aboard his boat last night. Two more charts on my table.",
+                  "Two crews have set out. The last captain's still nursing his pint."],
+        boss: "The captains raised a glass to you. Then the pilot told me about a Spitter that stove in his hull. He scratched its shoal on this chart for you.",
+        farewell: "Three sails on the horizon this morning. The harbour's waking up again.",
+    },
+    InnTales {
+        greeting: ["Dust your cloak outside. I swept the ash out of the stew just once too often.",
+                   "Feel that draught under the door? That's the only cool air for miles."],
+        commission: "Three crews have abandoned their posts along the cinder road. I'll lend you the foreman's map. Meet me here when the crews can go back.",
+        reports: ["A repair crew took the road again today. The other two are waiting on your word.",
+                  "Two crews back at their posts. There's just one foreman still borrowing my floor."],
+        boss: "Three crews back on the job. I owe you the rest of the story. An Ember Golem walks the slag fields, and the ground burns wherever it stops. The foreman marked its last trail.",
+        farewell: "The smiths hung their first new bell here. They asked me to ring it when you came through.",
+    },
+];
+
+fn campaign_inn_dialogue(seed: i32, hub: usize, progress: cw_world::campaign_progress::Progress) -> Lines {
+    use cw_world::campaign::chapters;
+    let route = chapters(seed);
+    let tales = &INN_TALES[hub];
     let mut pages = Lines::new();
     let mut say = |text: &str| {
-        let mut line = Vec::new();
-        super::textdb::push_words(&mut line, text, WHITE);
-        pages.push(line);
+        // Give each thought a page of its own. Long commissions would otherwise
+        // draw below the native speech widget's frame on a small display.
+        for sentence in text.split_inclusive(". ") {
+            let mut line = Vec::new();
+            super::textdb::push_words(&mut line, sentence.trim(), WHITE);
+            pages.push(line);
+        }
     };
-    let Some(chapter) = CHAPTERS.get(progress.chapter) else {
-        say("Six guardians down, from the Grasslands to the Lavalands. Your journey is complete. There's always a bed here for you.");
+    let Some(chapter) = route.get(progress.chapter) else {
+        say(tales.farewell);
+        say("From the first green hills to the cinder road, there's a bed for you at every inn. After that, you'll have to send us your own maps.");
         return pages;
     };
     if hub != progress.chapter {
-        if hub < progress.chapter {
-            say(&format!("Travel to the {}. Speak to the innkeeper there to continue your journey.", chapter.name));
-        } else {
-            say(&format!("Your trail still leads through the {}. Their innkeeper can guide you.", chapter.name));
-        }
-        if !progress.revealed {
-            say("Open your map with M and follow the inn sign.");
-        }
         if hub + 1 == progress.chapter {
-            say("You can make your own way there, or hold Shift and press R to travel with me to the next inn.");
+            say(tales.farewell);
+            say(&format!("A friend of mine keeps an inn in the {}. I've marked the road. If you fancy company, there's a place on the wagon.", chapter.name));
+            let mut prompt = Vec::new();
+            super::textdb::push_words(&mut prompt, "Shift + R   Ride to the next inn", [0.78, 0.81, 0.83, 1.0]);
+            pages.push(prompt);
+        } else {
+            say(&format!("If it's work you want, try the inn in the {}. I can point it out on your map.", chapter.name));
         }
         return pages;
     }
-    let boss = BOSS_NAMES[hub];
     if progress.summoned {
-        say(&format!("All three dungeons are clear. I've called out the {}. Look for the red skull on your map!", boss));
-        say(&format!("Its level is {}. Come back when you've beaten it.", chapter.boss_level));
-        return pages;
-    }
-    say("I've marked three dungeons with gold swords on your map. Press M to see their names and recommended levels.");
-    say(&format!("Defeat the boss in the last room of each dungeon. Return to me when all three are clear, and I'll call out the level {} {}.", chapter.boss_level, boss));
-    if let Some((_, next)) = chapter.dungeons.iter().enumerate().find(|(i, _)| progress.cleared & (1u8 << i) == 0) {
-        let lead = match (progress.cleared & 7).count_ones() {
-            0 => "I'd start with",
-            1 => "One dungeon down. Next I'd try",
-            _ => "Two down. The last one is",
-        };
-        say(&format!("{lead} {}, around level {}.", next.name, next.level));
+        let boss = cw_world::campaign_encounter::BOSS_NAMES[hub];
+        say(&format!("Still no word of the {boss}. I've marked the last sighting. Come back in one piece."));
+    } else if progress.cleared == 7 {
+        say(tales.boss);
+    } else {
+        let dialect = (seed as u32).wrapping_mul(0x9e37_79b9);
+        let variant = (dialect >> (hub * 5)) as usize & 1;
+        match progress.cleared.count_ones() {
+            0 => say(tales.greeting[variant]),
+            1 => say(tales.reports[0]),
+            _ => say(tales.reports[1]),
+        }
+        if progress.cleared == 0 {
+            say(tales.commission);
+        }
     }
     pages
 }
@@ -305,10 +373,9 @@ pub fn creature_speech(
     };
     let Some(i) = select_bubble(bubbles, c.id, force) else { return out };
     if let (Some(hub), Some(progress)) = (hub, campaign) {
-        // The local R event precedes dispatch of the talk packet by one tick. Predict
-        // just the words; the authoritative tick validates the NPC and saves progress.
-        let progress = progress.after_inn_visit(hub);
-        write_bubble(&mut bubbles[i], c.id, c.render_pos, &campaign_inn_dialogue(hub, progress));
+        // The pre-visit snapshot distinguishes receiving a commission from asking
+        // about it again. The authoritative interaction grants the commission.
+        write_bubble(&mut bubbles[i], c.id, c.render_pos, &campaign_inn_dialogue(world.seeds.seed(), hub, progress));
         out.shown = Some(i);
         return out;
     }
@@ -739,13 +806,14 @@ mod tests {
 
     #[test]
     fn campaign_inn_explains_each_stage_and_routes_to_the_next_biome() {
-        use cw_world::campaign::{CHAPTERS, SEED};
+        use cw_world::campaign::{chapters, SEED};
+        let route = chapters(SEED);
         let mut world = World::new(SEED);
         let mut rng = MsvcRand::new(1);
         let mut e = EntityData::constructed();
         e.0[0x130] = 0x84;
         e.0[0x50] = 3;
-        let [x, y] = CHAPTERS[0].hub;
+        let [x, y] = route[0].hub;
         let pos = [i64::from(x) << 16, i64::from(y) << 16, 0];
         for (i, coord) in pos.iter().enumerate() {
             e.0[8 * i..8 * i + 8].copy_from_slice(&coord.to_le_bytes());
@@ -765,14 +833,16 @@ mod tests {
         assert!(speak(&world, true).is_none());
         assert!(!world.progress.revealed);
         let first = speak(&world, false).unwrap();
-        assert!(first.contains("gold swords") && first.contains("last room") && first.contains("level 3"));
+        assert!(first.contains("Three places") && first.contains("marked"));
+        assert!(!first.contains("Troll"));
+        assert!(route[0].dungeons.iter().all(|d| !first.contains(d.name)));
         assert!(!world.progress.revealed && !world.progress.summoned);
         world.visit_campaign_inn(0);
         assert!(world.progress.revealed);
         world.progress.cleared = 1;
-        assert!(speak(&world, false).unwrap().contains("level 5"));
+        assert!(speak(&world, false).unwrap().contains("Two to go"));
         world.progress.cleared = 7;
-        assert!(speak(&world, false).unwrap().contains("red skull"));
+        assert!(speak(&world, false).unwrap().contains("A Troll"));
         assert!(!world.progress.summoned);
         world.visit_campaign_inn(0);
         assert!(world.progress.summoned);
@@ -781,10 +851,30 @@ mod tests {
         world.progress.summoned = false;
         world.progress.cleared = 0;
         let directions = speak(&world, false).unwrap();
-        assert!(directions.contains(CHAPTERS[1].name) && directions.contains("inn sign"));
+        assert!(directions.contains(route[1].name) && directions.contains("wagon"));
         assert!(!world.progress.revealed);
-        world.progress.chapter = CHAPTERS.len();
-        assert!(speak(&world, false).unwrap().contains("journey is complete"));
+        world.progress.chapter = route.len();
+        assert!(speak(&world, false).unwrap().contains("every inn"));
+    }
+
+    #[test]
+    fn town_stories_vary_and_preserve_the_surprise_until_the_keeper_can_offer_the_hunt() {
+        use cw_world::{campaign::chapters, campaign_encounter::BOSS_NAMES, campaign_progress::Progress};
+        for (hub, boss) in BOSS_NAMES.iter().enumerate() {
+            let mut openings = std::collections::BTreeSet::new();
+            for seed in [-81, -2, 0, 1, 4, 42, 26879] {
+                let route = chapters(seed);
+                for cleared in 0..=7 {
+                    let p = Progress { chapter: hub, cleared, revealed: true, ..Progress::default() };
+                    let lines = campaign_inn_dialogue(seed, hub, p);
+                    let words = lines.iter().map(|l| line_text(l)).collect::<Vec<_>>().join(" ");
+                    assert_eq!(words.contains(boss), cleared == 7);
+                    assert!(route[hub].dungeons.iter().all(|d| !words.contains(d.name)));
+                    if cleared == 0 { openings.insert(line_text(&lines[0])); }
+                }
+            }
+            assert_eq!(openings.len(), 2);
+        }
     }
 
     #[test]

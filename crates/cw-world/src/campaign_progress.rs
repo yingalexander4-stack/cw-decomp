@@ -1,9 +1,12 @@
 //! Persistent state of the six regional expeditions in the exploration world.
 //! State belongs to the named world, just like its defeated creatures and terrain edits.
 use crate::World;
-use crate::campaign::{CHAPTERS, SEED};
+use crate::campaign::CHAPTERS;
+#[cfg(test)]
+use crate::campaign::SEED;
 
-const SAVE_KEY: &str = "expedition_26879_v1";
+const SAVE_KEY: &str = "expedition_v2";
+pub const LEGACY_KEY: &str = "expedition_26879_v1";
 const ALL_DUNGEONS: u8 = 0b111;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -27,10 +30,7 @@ pub enum Objective {
 impl Objective {
     /// Resolve only exact campaign creature IDs. A wandering boss can cross the whole
     /// dungeon and still belongs to its original mission.
-    pub fn for_creature(seed: i32, id: i64) -> Option<Self> {
-        if seed != SEED {
-            return None;
-        }
+    pub fn for_creature(_seed: i32, id: i64) -> Option<Self> {
         if let Some((chapter, site)) = crate::campaign_dungeon::boss_site(id) {
             return Some(Self::Dungeon(chapter, site));
         }
@@ -84,8 +84,9 @@ impl Progress {
 
 impl World {
     pub(crate) fn load_campaign_progress(&mut self) {
-        self.progress = if self.seeds.seed() == SEED {
+        self.progress = if self.campaign_terrain {
             self.saved_blob(SAVE_KEY)
+                .or_else(|| (self.seeds.seed() == crate::campaign::SEED).then(|| self.saved_blob(LEGACY_KEY)).flatten())
                 .as_deref()
                 .and_then(Progress::decode)
                 .unwrap_or_default()
@@ -99,14 +100,14 @@ impl World {
     /// locked biome never advance the campaign. Clearing sites before meeting the keeper
     /// also counts; the first subsequent visit summons the biome boss.
     pub fn visit_campaign_inn(&mut self, chapter: usize) -> bool {
-        if self.seeds.seed() != SEED {
+        if !self.campaign_terrain {
             return false;
         }
         self.set_campaign_progress(self.progress.after_inn_visit(chapter))
     }
 
     pub fn credit_campaign_kill(&mut self, objective: Objective) -> bool {
-        if self.seeds.seed() != SEED || self.progress.chapter >= CHAPTERS.len() {
+        if !self.campaign_terrain || self.progress.chapter >= CHAPTERS.len() {
             return false;
         }
         let mut next = self.progress;
@@ -158,6 +159,29 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn original_save_resumes_and_other_seeds_keep_independent_progress() {
+        let old = Progress { chapter: 2, revealed: true, cleared: 3, summoned: false };
+        for seed in [SEED, -87] {
+            let db = SaveDb::in_memory().unwrap();
+            db.put(LEGACY_KEY, &old.encode()).unwrap();
+            let mut world = World::new(seed);
+            world.attach_save(db);
+            if seed == SEED {
+                assert_eq!(world.progress, old);
+                assert!(world.credit_campaign_kill(Objective::Dungeon(2, 2)));
+            } else {
+                assert_eq!(world.progress, Progress::default());
+                assert!(world.visit_campaign_inn(0));
+            }
+            let saved = world.progress;
+            let db = Arc::try_unwrap(world.save.take().unwrap()).unwrap().into_inner().unwrap();
+            let mut reloaded = World::new(seed);
+            reloaded.attach_save(db);
+            assert_eq!(reloaded.progress, saved);
+        }
+    }
+
+    #[test]
     fn only_the_current_guardians_and_summoned_boss_advance_each_chapter() {
         let mut w = World::new(SEED);
         w.attach_save(SaveDb::in_memory().unwrap());
@@ -203,8 +227,8 @@ mod tests {
         assert!(!w.visit_campaign_inn(6));
         assert_eq!(w.saved_blob(SAVE_KEY).unwrap(), w.progress.encode());
         assert!(Objective::for_creature(SEED, crate::generate::spawn_id(32796, 32803, 1)).is_none());
-        assert!(Objective::for_creature(1, crate::campaign_encounter::boss_id(0)).is_none());
-        let mut other = World::new(1);
+        assert_eq!(Objective::for_creature(1, crate::campaign_encounter::boss_id(0)), Some(Objective::BiomeBoss(0)));
+        let mut other = World::with_campaign(1, false);
         other.attach_save(SaveDb::in_memory().unwrap());
         assert!(!other.visit_campaign_inn(0));
         assert!(!other.credit_campaign_kill(Objective::Dungeon(0, 0)));

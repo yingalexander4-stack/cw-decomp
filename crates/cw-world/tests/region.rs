@@ -12,7 +12,7 @@ const SEED: i32 = 26879;
 #[test]
 fn regions_match_the_original() {
     let text = include_str!("golden/regions.txt");
-    let mut world = World::new(SEED);
+    let mut world = World::with_campaign(SEED, false);
     let mut current: Option<(i32, i32)> = None;
     let mut golden_zones: Vec<(usize, ZoneRecord)> = Vec::new();
     let mut regions_checked = 0;

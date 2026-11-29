@@ -220,6 +220,8 @@ pub struct CharacterRecord {
     pub formulas: Vec<[u8; ITEM]>,
     /// `*(creature+0x1d28)+0x1c`: the position kept per world.
     pub positions: BTreeMap<WorldKey, [i64; 3]>,
+    /// Personally visited expedition sites, keyed by world like saved positions.
+    pub discoveries: BTreeMap<WorldKey, u32>,
     /// `*(creature+0x1d28)+0x24`, `+0x28`: the current world.
     pub world_seed: i32,
     pub world_name: Vec<u8>,
@@ -256,6 +258,7 @@ impl Default for CharacterRecord {
             platinum: 0,
             formulas: Vec::new(),
             positions: BTreeMap::new(),
+            discoveries: BTreeMap::new(),
             world_seed: 0,
             world_name: Vec::new(),
             mana_cubes: 0,
@@ -315,6 +318,16 @@ impl CharacterRecord {
         w.u32(SKILL_COUNT);
         for s in self.skills {
             w.i32(s);
+        }
+        // The native record ends after the skills. Omit the optional trailer for legacy characters.
+        if !self.discoveries.is_empty() {
+            w.bytes(b"DGN1");
+            for ((seed, name), mask) in &self.discoveries {
+                w.i32(*seed);
+                w.u32(name.len() as u32);
+                w.bytes(name);
+                w.u32(*mask);
+            }
         }
         w.0
     }
@@ -404,6 +417,14 @@ impl CharacterRecord {
                 for k in 0..11 {
                     c.skills[k] = i32::from_le_bytes(s[k * 4..k * 4 + 4].try_into().unwrap());
                 }
+            }
+        }
+        if r.take(4) == Some(b"DGN1") {
+            while let Some(seed) = r.take(4) {
+                let seed = i32::from_le_bytes(seed.try_into().unwrap());
+                let name = r.string();
+                let Some(mask) = r.take(4) else { break };
+                c.discoveries.insert((seed, name), u32::from_le_bytes(mask.try_into().unwrap()));
             }
         }
         c
@@ -619,6 +640,21 @@ mod tests {
         assert_eq!(CharacterRecord::from_bytes(&c.to_bytes()), c);
         assert_eq!(CharacterRecord::from_blob(&c.to_blob()), c);
         assert_eq!(CharacterRecord::from_bytes(&CharacterRecord::default().to_bytes()), CharacterRecord::default());
+    }
+
+    #[test]
+    fn personal_discoveries_round_trip_across_worlds_without_changing_the_legacy_record() {
+        let mut c = sample();
+        let legacy = c.to_bytes();
+        assert!(CharacterRecord::from_bytes(&legacy).discoveries.is_empty());
+        c.discoveries.insert((3, b"first".to_vec()), 1 << 17);
+        c.discoveries.insert((3, b"second".to_vec()), 0x23);
+        c.discoveries.insert((-8, b"first".to_vec()), 0x31);
+        assert!(c.to_bytes().starts_with(&legacy));
+        assert_eq!(CharacterRecord::from_blob(&c.to_blob()), c);
+        let mut truncated = c.to_bytes();
+        truncated.truncate(legacy.len() + 6);
+        assert!(CharacterRecord::from_bytes(&truncated).discoveries.is_empty());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! They do not occupy positions in the Alpha save file's indexed spawn table.
 
 use crate::World;
-use crate::campaign::{CHAPTERS, SEED};
+use crate::campaign::chapters;
 use crate::zone::{Spawn, SpawnAi, Zone, set_block};
 
 pub const BOSS_NAMES: [&str; 6] = ["Troll", "Rock Golem", "Yeti", "Saurian", "Spitter", "Ember Golem"];
@@ -27,51 +27,130 @@ fn native_keeper(zone: &Zone, hub: [i32; 2]) -> Option<[i32; 2]> {
 }
 
 pub fn hub_position(world: &World, chapter: usize) -> [i32; 2] {
-    let hub = CHAPTERS[chapter].hub;
+    let hub = chapters(world.seeds.seed())[chapter].hub;
     world
         .zone(hub[0] >> 8, hub[1] >> 8)
-        .and_then(|z| native_keeper(z, hub))
+        .and_then(|z| native_keeper(z, hub).or(z.campaign_inn))
         .unwrap_or(hub)
 }
 
-/// Give a flooded encounter site a timber landing slightly above sea level. Terrestrial
-/// sites and natural innkeepers already have a floor. The nearest edge is one block
-/// above the water so even a character without climbing or a boat can get onto it.
-pub(crate) fn build_landings(world: &World, zone: &mut Zone) {
-    if world.seeds.seed() != SEED {
-        return;
-    }
-    for ch in &CHAPTERS {
-        for (p, half, hub) in [(ch.hub, 4, true), (ch.arena, 14, false)] {
-            if !zone.contains(p[0], p[1]) || zone.top(p[0], p[1]) > 1 || (hub && native_keeper(zone, p).is_some()) {
+/// Choose the nearest free building plot in this zone. Use the generated house and
+/// furniture footprints so a roadside inn never cuts through the native town.
+fn vacant_plot(zone: &Zone, [hx, hy]: [i32; 2]) -> Option<[i32; 2]> {
+    let x0 = zone.x * 256;
+    let y0 = zone.y * 256;
+    let mut best = None;
+    for x in (x0 + 12..x0 + 244).step_by(8) {
+        for y in (y0 + 12..y0 + 244).step_by(8) {
+            let distance = (x - hx).pow(2) + (y - hy).pow(2);
+            if best.is_some_and(|(d, _)| d <= distance) { continue; }
+            let near = |xx: i64, yy: i64| {
+                (((xx >> 16) as i32 - x).abs() <= 10) && (((yy >> 16) as i32 - y).abs() <= 10)
+            };
+            if zone.houses.iter().any(|h| {
+                (h.pos[0] - 10..=h.pos[0] + 13 * h.dim_x() + 10).contains(&x)
+                    && (h.pos[1] - 10..=h.pos[1] + 13 * h.dim_y() + 10).contains(&y)
+            }) || zone.statics.iter().any(|s| near(s.x, s.y)) || zone.props.iter().any(|p| near(p.x, p.y)) {
                 continue;
             }
-            for x in p[0] - half..=p[0] + half {
-                for y in p[1] - half..=p[1] + half {
-                    if !zone.contains(x, y) {
-                        continue;
-                    }
-                    let wood = if (x - p[0]) % 3 == 0 {
-                        [115, 79, 49, 1]
-                    } else {
-                        [150, 111, 67, 1]
-                    };
-                    set_block(world, zone, x, y, 1, wood);
+            best = Some((distance, [x, y]));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The terrain pass can leave air above a street in the column, or water above the
+/// seabed. Both are empty space for a platform.
+fn surface(zone: &Zone, x: i32, y: i32) -> i32 {
+    let c = zone.column(x, y);
+    c.height + c.blocks.iter().rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8)).map_or(0, |i| i as i32 + 1)
+}
+
+fn pave(zone: &mut Zone, x: i32, y: i32, floor: i32, cap: [u8; 4]) {
+    let c = zone.column_mut(x, y);
+    c.height = c.height.min(floor);
+    let count = (floor - c.height + 1) as usize;
+    c.blocks.resize(count, [115, 99, 79, 1]);
+    c.blocks[count - 1] = cap;
+}
+
+fn roadside_inn(world: &World, zone: &mut Zone, [x, y]: [i32; 2], chapter: usize) {
+    const TILES: [[u8; 4]; 6] = [
+        [125, 61, 45, 1], [179, 115, 54, 1], [77, 104, 125, 1],
+        [64, 100, 64, 1], [49, 100, 131, 1], [94, 73, 68, 1],
+    ];
+    let floor = (surface(zone, x, y) - 1).max(1);
+    let timber = [104, 74, 48, 1];
+    for dx in -10i32..=10 {
+        for dy in -10i32..=10 {
+            let edge = (dx.abs() - 6).max(dy.abs() - 6).max(0);
+            let ground = surface(zone, x + dx, y + dy) - 1;
+            let target = ground.clamp(floor - edge, floor + edge);
+            if edge == 0 || target != ground {
+                let material = if edge == 0 { [164, 132, 90, 1] } else { [125, 112, 88, 1] };
+                pave(zone, x + dx, y + dy, target, material);
+            }
+            if dx.abs() > 6 || !(-3..=6).contains(&dy) { continue; }
+            // An open porch faces the road. Tall posts support pitched roof tiles,
+            // with a counter and contrasting plaster along the two back corners.
+            let roof = floor + 8 + (6 - dx.abs()) / 2;
+            set_block(world, zone, x + dx, y + dy, roof, TILES[chapter]);
+            if dx.abs() == 5 && matches!(dy, -2 | 5) {
+                for z in floor + 1..roof {
+                    set_block(world, zone, x + dx, y + dy, z, timber);
+                }
+            }
+            if dy == 5 && dx.abs() < 5 {
+                for z in floor + 1..roof {
+                    let beam = dx == 0 || z == floor + 5;
+                    set_block(world, zone, x + dx, y + dy, z, if beam { timber } else { [206, 180, 138, 1] });
+                }
+            }
+            if dy == 1 && dx.abs() < 3 {
+                set_block(world, zone, x + dx, y + dy, floor + 1, timber);
+                set_block(world, zone, x + dx, y + dy, floor + 2, timber);
+            }
+        }
+    }
+    zone.campaign_inn = Some([x, y - 4]);
+}
+
+pub(crate) fn build_landings(world: &World, zone: &mut Zone) {
+    if !world.campaign_terrain { return; }
+    for (chapter, ch) in chapters(world.seeds.seed()).iter().enumerate() {
+        if zone.contains(ch.hub[0], ch.hub[1]) && native_keeper(zone, ch.hub).is_none()
+            && let Some(plot) = vacant_plot(zone, ch.hub)
+        {
+            roadside_inn(world, zone, plot, chapter);
+        }
+        let [x, y] = ch.arena;
+        if !zone.contains(x, y) { continue; }
+        // On dry, gently graded open ground the boss fights on the original terrain.
+        // An offshore arena instead gets a pier; mountain and lava arenas get stone.
+        let ground = surface(zone, x, y) - 1;
+        let floor = ground.max(1);
+        for dx in -20i32..=20 {
+            for dy in -20i32..=20 {
+                if !zone.contains(x + dx, y + dy) { continue; }
+                let here = surface(zone, x + dx, y + dy) - 1;
+                let margin = (dx.abs().max(dy.abs()) - 10).max(0);
+                let elevation = here.clamp(floor - margin, floor + margin);
+                let occupied = zone.column(x + dx, y + dy).blocks.iter().rev()
+                    .find(|b| !matches!(b[3] & 31, 0 | 2))
+                    .is_some_and(|b| matches!(b[3] & 31, 7 | 8 | 12));
+                if elevation != here || (margin == 0 && occupied) {
+                    let cap = if ground < 1 { [139, 100, 63, 1] } else { [126, 120, 105, 1] };
+                    pave(zone, x + dx, y + dy, elevation, cap);
                 }
             }
         }
     }
 }
 
-/// Locate a walkable floor close to the ground, including the space under trees.
+/// Both the roadside counter and the arena are open to the sky. A cave
+/// beneath the arena is a valid air pocket but cannot serve as the boss floor.
 fn feet(zone: &Zone, [x, y]: [i32; 2]) -> [i64; 3] {
-    let col = zone.column(x, y);
-    let top = zone.top(x, y);
-    let solid = |z| !matches!(zone.block(x, y, z)[3] & 31, 0 | 2);
-    let z = (col.height.max(1)..=top)
-        .find(|&z| solid(z - 1) && (0..8).all(|i| !solid(z + i)))
-        .unwrap_or(top)
-        .max(1);
+    let z = surface(zone, x, y).max(1);
     [
         (i64::from(x) << 16) + 32768,
         (i64::from(y) << 16) + 32768,
@@ -82,15 +161,17 @@ fn feet(zone: &Zone, [x, y]: [i32; 2]) -> [i64; 3] {
 /// Called for a candidate whose zone and radius are already active. Prefer the native
 /// innkeeper when present. Hold the generator's random stream fixed across all respawns.
 pub fn make_spawn(world: &mut World, chapter: usize, boss: bool) -> Option<Spawn> {
-    if world.seeds.seed() != SEED {
+    if !world.campaign_terrain {
         return None;
     }
-    let ch = CHAPTERS.get(chapter)?;
+    let route = chapters(world.seeds.seed());
+    let ch = route.get(chapter)?;
     let p = if boss { ch.arena } else { ch.hub };
     let zone = world.zone(p[0] >> 8, p[1] >> 8)?;
     if !boss && native_keeper(zone, p).is_some() {
         return None;
     }
+    let p = if boss { p } else { zone.campaign_inn.unwrap_or(p) };
     let [x, y, z] = feet(zone, p);
     let id = if boss { boss_id(chapter) } else { keeper_id(chapter) };
     let radius_sq = Spawn::NEW.radius.powi(2);

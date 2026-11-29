@@ -8,9 +8,40 @@ use cw_net::EntityData;
 use cw_net::entity::ITEM_SIZE;
 use cw_world::appearance::Appearance;
 use cw_world::zone::Spawn;
+use cw_world::World;
 
 use crate::stats::max_hp;
 use crate::util::{f32_at};
+
+/// Raise ordinary hostile residents at the point of activation, after any
+/// daily mission equipment reroll. Keep the native species, AI, rarity and
+/// exceptional native levels. XP, HP, attack strength and random combat drops
+/// subsequently use the resulting level through the normal entity routines.
+pub fn scale_endgame_resident(world: &World, spawn: &mut Spawn) {
+    if spawn.f28 != 1 || crate::combat::peaceful_species(spawn.entity_type, spawn.appearance.flags)
+        || cw_world::campaign_dungeon::room_of(spawn.id()).is_some()
+    {
+        return;
+    }
+    let Some(floor) = world.endgame_level_floor((spawn.x >> 16) as i32, (spawn.y >> 16) as i32) else {
+        return;
+    };
+    let boss = spawn.b10e8 != 0 || spawn.appearance.flags & 0x2200 != 0
+        || matches!(spawn.ai, Some(cw_world::zone::SpawnAi::CellNpc));
+    let offset = (spawn.id() as u64 % 6) as i32 + if boss { 6 } else { 0 };
+    let level = spawn.level.max(floor + offset);
+    // Equipped items and carried boss drops both affect play. Currency amounts
+    // and consumables also use the item's level field and must stay intact.
+    let min_item_level = (level - 2).clamp(1, i32::from(u16::MAX)) as u16;
+    let equipment = spawn.inventory.pages.iter_mut().flat_map(|page| page.iter_mut())
+        .filter(|slot| slot.count != 0).map(|slot| &mut slot.item);
+    for item in spawn.equipment.iter_mut().chain(equipment) {
+        if cw_world::missions::is_equipment(item.item_type, item.sub_type) {
+            item.level = item.level.max(min_item_level);
+        }
+    }
+    spawn.level = level;
+}
 
 /// The entity block the creature spawn `s`, index `index` of zone `zone`'s spawn list, becomes.
 pub fn entity_from_spawn(s: &Spawn, zone: (i32, i32), index: i32) -> EntityData {
