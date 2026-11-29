@@ -127,6 +127,7 @@ pub fn recovery_time(e: &EntityData, guard: f32, haste: bool, mode: i32) -> i32 
     let m = if mode < 0 { i32::from(e.0[0x58]) } else { mode };
     let s = |b: f32| scaled(e, guard, haste, b);
     match m {
+        0x26 if crate::dragon::is_dragon(e) => 0,
         0 | 0x32 | 0x60 => 100,
         3 | 4 | 5 | 0x3e => s(300.0),
         7 | 0xe | 0x12 => s(200.0),
@@ -150,6 +151,7 @@ pub fn recovery_time(e: &EntityData, guard: f32, haste: bool, mode: i32) -> i32 
 /// is 0x65), mana for it, and no cooldown running (`creature+0x139c`); mode 0x1c also needs some
 /// mana.
 pub fn can_use(e: &EntityData, st: &CreatureState, mode: i32) -> bool {
+    if mode == i32::from(crate::dragon::DASH) { return crate::dragon::can_dash(e, st); }
     if i32_at(&e.0, 0x11c) < 1 || mode == 0x65 {
         let cost = mana_cost(e, st, mode, -1);
         let mp = f32_at(&e.0, 0x160);
@@ -169,6 +171,7 @@ pub fn can_use(e: &EntityData, st: &CreatureState, mode: i32) -> bool {
 /// `Server.exe 0x00410010`: the basic attack of the creature's weapon, alternating the two
 /// swings of a combo while the previous one ended less than 200 ms ago.
 pub fn basic_mode(e: &EntityData, guard: f32, haste: bool) -> u8 {
+    if crate::dragon::is_dragon(e) { return crate::dragon::FIREBOLT; }
     let class = e.0[0x130];
     let ty = i32_at(&e.0, 0x54);
     let wt = e.0[WEAPON];

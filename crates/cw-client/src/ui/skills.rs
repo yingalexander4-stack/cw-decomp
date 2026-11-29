@@ -68,6 +68,7 @@ impl SkillWidget {
     /// The points available: `manaCubes / 4 + level * 2 - 2` (`entity+0x1154`, `+0x180`;
     /// signed division toward zero).
     pub fn cap(player: &EntityData) -> i32 {
+        if cw_sim::dragon::is_dragon(player) { return 0; }
         let cubes = i32_at(player, 0x1154);
         cubes / 4 + i32_at(player, 0x180) * 2 - 2
     }
@@ -163,6 +164,7 @@ impl SkillWidget {
     /// The Learn click (0x0047cb.. in `onMouseDown`): pay the cost and write the allocation
     /// back to the player.
     pub fn learn(&self, player: &mut EntityData, coins: &mut i32) {
+        if cw_sim::dragon::is_dragon(player) { return; }
         let c = self.cost(player);
         if c <= *coins {
             *coins -= c;

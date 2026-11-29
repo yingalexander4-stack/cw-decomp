@@ -2331,25 +2331,22 @@ pub const MAP_MIN_PITCH: f32 = 110.0;
 /// (truncated), centre pixel `(w/2, h/2)`, rotation `(min(-pitch, -110), 0, -yaw)`,
 /// zoom `GC+0x1c4`, radius 16, full map.
 pub fn map_screen_view(inputs: &RenderInputs) -> MapView {
-    let cam = &inputs.camera;
-    let mut center = inputs.player_position;
-    for (c, p) in center.iter_mut().zip(inputs.map_pan) {
+    full_map_view(inputs.player_position, inputs.map_pan, inputs.screen, [inputs.camera.pitch, inputs.camera.yaw],
+        inputs.map_zoom, inputs.frame_ms)
+}
+
+/// Current full-map camera shared by the terrain and its screen-space markers.
+pub fn full_map_view(mut center: [i64; 3], pan: [f32; 3], screen: [i32; 2], angles: [f32; 2], zoom: f32, frame_ms: i32) -> MapView {
+    for (c, p) in center.iter_mut().zip(pan) {
         *c += ftol(p * 65536.0);
-    }
-    let mut tilt = -MAP_MIN_PITCH;
-    if -cam.pitch <= -MAP_MIN_PITCH {
-        tilt = -cam.pitch;
     }
     MapView {
         center,
-        center_pixel: [
-            ((inputs.screen[0] as f32) * 0.5) as i32,
-            ((inputs.screen[1] as f32) * 0.5) as i32,
-        ],
-        viewport: inputs.screen,
-        rotation: [tilt, 0.0, -cam.yaw],
-        zoom: inputs.map_zoom,
-        frame_ms: inputs.frame_ms,
+        center_pixel: [screen[0] / 2, screen[1] / 2],
+        viewport: screen,
+        rotation: [-angles[0].max(MAP_MIN_PITCH), 0.0, -angles[1]],
+        zoom,
+        frame_ms,
         radius: 16,
         full: true,
     }

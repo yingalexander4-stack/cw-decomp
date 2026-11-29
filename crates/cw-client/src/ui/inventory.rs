@@ -149,6 +149,7 @@ pub fn class_allows(item: &[u8], class: i32) -> bool {
 /// [`level_cap`] of the creature's level (entity `+0x180`) and its class (entity `+0x130`)
 /// may use it ([`class_allows`]).
 pub fn can_equip(player: &cw_net::EntityData, item: &[u8]) -> bool {
+    if item[0] == 3 && cw_sim::dragon::is_dragon(player) { return false; }
     let level = i32::from_le_bytes(player.0[0x180..0x184].try_into().unwrap());
     let cap = level_cap(level);
     if item_level(item) > cap {

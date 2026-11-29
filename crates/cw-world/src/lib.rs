@@ -6,6 +6,7 @@
 //! `tools/oracle/server_oracle.py` live in `tests/golden/`.
 
 pub mod appearance;
+pub mod dragon;
 pub mod climate;
 pub mod color;
 pub mod creatures;

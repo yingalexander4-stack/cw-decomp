@@ -16,6 +16,8 @@ const fn h(bits: u32) -> f32 {
     f32::from_bits(bits)
 }
 
+pub(crate) const HUMANOID_SIZE: [f32; 3] = [h(0x3f75c290), h(0x3f75c290), h(0x400a3d71)];
+
 /// The creature appearance block (0xac bytes at `cube::Spawn+0x74`), the cuwo `AppearanceData`
 /// layout. Constructor `FUN_00406970` (`Server.exe 0x00406970`) is [`Appearance::NEW`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -299,8 +301,11 @@ pub struct AppearanceInfo {
 pub const SPIKE_RACE: i32 = 8;
 pub const SPIKE_ENTITY: i32 = 0x4c;
 
-/// The Spike Creature has one model for both genders.
+/// Spike Creature and Dragon each share one model across both gender choices.
 pub fn player_entity_type(race: i32, gender: i32) -> Option<i32> {
+    if race == crate::dragon::RACE {
+        return Some(crate::dragon::ENTITY);
+    }
     if race == SPIKE_RACE {
         return Some(SPIKE_ENTITY);
     }
@@ -326,13 +331,17 @@ pub fn init_appearance_with_info(rng: &mut cw_math::rand::MsvcRand, entity_type:
 pub fn init_appearance_body(rng: &mut cw_math::rand::MsvcRand, entity_type: &mut i32, appearance: &mut Appearance, hair: [u8; 3], v1: i32, v2: i32) {
     {
         let a = appearance;
-        a.scale = [h(0x3f75c290), h(0x3f75c290), h(0x400a3d71)];
+        a.scale = HUMANOID_SIZE;
 
         // Case bodies end in one of these tails of the original:
         //   `return`        : nothing more;
         //   `break`         : flags |= 0x20 (0x0040af34);
         //   explicit `flags |= X` before returning.
         match *entity_type {
+            crate::dragon::ENTITY => {
+                *a = crate::dragon::appearance();
+                return;
+            }
             0x00 => {
                 a.hair_color = hair;
                 a.head_model = (v1 % 4 + 0x4d4) as u16;

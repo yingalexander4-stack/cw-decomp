@@ -60,6 +60,7 @@ pub fn item_hp_bonus(item: &[u8]) -> f32 {
 /// specialisation multipliers, then the bonuses of the armour in slots 6, 7, 2, 3, 4, 5 when
 /// each holds the item type it expects.
 pub fn max_hp(e: &EntityData) -> f32 {
+    if crate::dragon::is_dragon(e) { return crate::dragon::MAX_HP; }
     let b = &e.0;
     let level = i32::from_le_bytes(b[0x180..0x184].try_into().unwrap()) as f32;
     let t = (1.0f32 - 1.0f32 / ((level - 1.0f32) * 0.05f32 + 1.0f32)) * 3.0f32;

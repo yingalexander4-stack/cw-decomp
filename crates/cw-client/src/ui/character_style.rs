@@ -102,7 +102,7 @@ impl Default for CharacterStyle {
 /// hair1)`; types 2 and 6 (and anything else) take the default.
 pub fn style_ranges(entity_type: i32) -> (i32, i32, i32, i32) {
     match entity_type {
-        SPIKE_ENTITY => (0, 0, 0, 0),
+        SPIKE_ENTITY | cw_world::dragon::ENTITY => (0, 0, 0, 0),
         0 => (0x4d4, 0x4d7, 0x500, 0x509),
         1 => (0x4d8, 0x4dd, 0x50a, 0x513),
         3 => (0x4f3, 0x4f8, 0x4f9, 0x4ff),
@@ -123,7 +123,7 @@ pub fn style_ranges(entity_type: i32) -> (i32, i32, i32, i32) {
 }
 
 /// Race names of the update body (0x00428e40).
-pub const RACE_NAMES: [&str; 9] = ["Human", "Elf", "Dwarf", "Orc", "Goblin", "Lizard", "Undead", "Frogman", "Spike Creature"];
+pub const RACE_NAMES: [&str; 10] = ["Human", "Elf", "Dwarf", "Orc", "Goblin", "Lizard", "Undead", "Frogman", "Spike Creature", "Dragon"];
 /// Class names (0x00428e40).
 pub const CLASS_NAMES: [&str; 4] = ["Warrior", "Ranger", "Mage", "Rogue"];
 
@@ -250,7 +250,7 @@ impl CharacterStyle {
         if let Some(t) = player_entity_type(self.race, self.gender) {
             game.player.0[0x54..0x58].copy_from_slice(&t.to_le_bytes());
         }
-        game.player.0[0x130] = (self.class as u8).wrapping_add(1);
+        game.player.0[0x130] = if self.race == cw_world::dragon::RACE { 3 } else { (self.class as u8).wrapping_add(1) };
         let et = i32::from_le_bytes(game.player.0[0x54..0x58].try_into().unwrap());
         let (f0, f1, h0, h1) = style_ranges(et);
         if self.face < 0 {
@@ -278,6 +278,14 @@ impl CharacterStyle {
     /// The rows the update body 0x00428e40 draws.
     pub fn rows(&self) -> Vec<StyleRow> {
         let race = RACE_NAMES.get(self.race as usize).copied().unwrap_or_default().to_string();
+        if self.race == cw_world::dragon::RACE {
+            return vec![
+                StyleRow { label: "Race", value: race, y: 27.0 },
+                StyleRow { label: "Health", value: "10,000".into(), y: 57.0 },
+                StyleRow { label: "Hold M1", value: "Fire breath".into(), y: 87.0 },
+                StyleRow { label: "Press 1", value: "Wing dash".into(), y: 117.0 },
+            ];
+        }
         let gender = if self.gender == 0 { "Male" } else { "Female" }.to_string();
         let class = if (0..4).contains(&self.class) { CLASS_NAMES[self.class as usize].to_string() } else { String::new() };
         vec![
@@ -381,7 +389,7 @@ pub fn starter_kit(game: &mut GameView, rng: &mut cw_math::rand::MsvcRand) {
         4 => ((3, 1), &[(2, 4, 1), (1, 5, 1)]),
         _ => ((0, 0), &[]),
     };
-    if (1..=4).contains(&class) {
+    if (1..=4).contains(&class) && !cw_sim::dragon::is_dragon(&game.player) {
         slot_mut(game, 7).copy_from_slice(&kit_item(3, weapon.0, weapon.1, 1));
         if class == 4 {
             slot_mut(game, 6).copy_from_slice(&kit_item(3, 3, 1, 1));
@@ -569,10 +577,14 @@ mod tests {
         s.press(Arrow::FaceNext, &mut game);
         assert_eq!(s.face, 0);
         s.press(Arrow::RacePrev, &mut game);
+        assert_eq!(s.rows()[0].value, "Dragon");
+        s.press(Arrow::RacePrev, &mut game);
         assert_eq!(s.rows()[0].value, "Spike Creature");
         assert_eq!(i32::from_le_bytes(game.player.0[0x54..0x58].try_into().unwrap()), SPIKE_ENTITY);
         s.press(Arrow::RaceNext, &mut game);
+        s.press(Arrow::RaceNext, &mut game);
         assert_eq!(s.race, 0);
+        s.press(Arrow::RacePrev, &mut game);
         s.press(Arrow::RacePrev, &mut game);
         s.press(Arrow::RacePrev, &mut game);
         assert_eq!(s.race, 7);

@@ -282,6 +282,11 @@ pub fn apply_action(entities: &mut std::collections::BTreeMap<i64, EntityData>, 
         _ => {}
     }
     let Some(e) = entities.get_mut(&id) else { return false };
+    if cw_sim::dragon::is_dragon(e)
+        && matches!(a, Action::SetLevel(_) | Action::SetXp(_) | Action::AddXp(_) | Action::SetSkill(_, _) | Action::AddSkillPoints(_))
+    {
+        return false;
+    }
     match *a {
         Action::Give(_) | Action::AddMoney(_) => {}
         Action::SetLevel(l) => w32(e, ent::LEVEL, l.max(1)),

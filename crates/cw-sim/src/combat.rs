@@ -53,6 +53,7 @@ pub struct CreatureState {
     pub boss: u8,
     /// `+0x13c4`: milliseconds since the behaviour last ran.
     pub idle_ms: i32,
+    pub dragon_flight: crate::dragon::FlightPose,
     /// `+0x139c`: skill cooldowns by mode.
     pub cooldowns: BTreeMap<u8, i32>,
     /// `+0x13bc`: the z the creature last stood on, in blocks.
@@ -214,6 +215,10 @@ pub fn tick_buffs(states: &mut BTreeMap<i64, CreatureState>, dt: i32) {
 
 /// `Server.exe 0x00412550`: XP over the level's cost raises the level, refilling HP.
 pub fn level_up(e: &mut EntityData) {
+    if crate::dragon::is_dragon(e) {
+        w32(&mut e.0, 0x184, 0);
+        return;
+    }
     let cost = |level: i32| ((1.0f32 - 1.0f32 / ((level as f32 - 1.0f32) * 0.05f32 + 1.0f32)) * 1000.0f32 + 50.0f32) as i32;
     let mut level = i32_at(&e.0, 0x180);
     let mut xp = i32_at(&e.0, 0x184);

@@ -52,6 +52,7 @@
 
 pub mod adaption;
 pub mod bubbles;
+pub mod castle;
 pub mod character_sheet;
 pub mod character_style;
 pub mod chat;
@@ -779,7 +780,12 @@ impl GameUi {
         }
         if self.visible(self.m.char_create_root) {
             let c = self.local_cursor(self.m.char_style);
-            self.char_style.palette_hover(c, game);
+            let dragon = self.char_style.race == cw_world::dragon::RACE;
+            for &(widget, arrow) in &self.m.style_arrows {
+                self.gui.nodes[self.gui.widgets[widget].node].visible =
+                    !dragon || matches!(arrow, character_style::Arrow::RacePrev | character_style::Arrow::RaceNext);
+            }
+            if !dragon { self.char_style.palette_hover(c, game); }
             out.style_rows = self.char_style.rows();
         }
         if self.visible(self.m.options_panel) {

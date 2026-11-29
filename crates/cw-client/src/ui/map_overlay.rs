@@ -118,6 +118,8 @@ pub struct MapOverlayInputs<'a> {
     pub cursor: [f32; 2],
     /// `GC+0x800de4`: the map was opened from a teleporter (teleport targets are pickable).
     pub teleport_mode: bool,
+    /// The exploration destination, available on unvisited terrain.
+    pub castle: Option<super::castle::Castle>,
     /// `GC+0x800ddc`: the picked teleporter zone (`0x00468840`, pair equality), drawn
     /// magenta (`crate::map_screen::TeleportPick::selected`).
     pub teleport_marked: &'a dyn Fn(i32, i32) -> bool,
@@ -157,6 +159,8 @@ pub struct MapLabel {
 pub struct MapOverlayFrame {
     /// Labels in draw order.
     pub labels: Vec<MapLabel>,
+    /// Centre of the gold crossed-swords sprite in logical pixels.
+    pub castle_icon: Option<[f32; 2]>,
     /// `GC+0x800dd4/+0x800dd8`: the teleport zone under the cursor (`None` = −1, −1).
     pub hovered_zone: Option<(i32, i32)>,
 }
@@ -238,6 +242,22 @@ fn project(inp: &MapOverlayInputs, rel: [i64; 3]) -> Option<[f32; 2]> {
     Some([w * 0.5f32 * n[0] + w * 0.5f32, n[1] * (-h * 0.5f32) + h * 0.5f32])
 }
 
+/// Project a world-space destination, pinning its icon to the edge if it is outside
+/// the current view. Clip in homogeneous space so a point behind the camera still
+/// indicates the correct side when the map is tilted.
+fn castle_pin(inp: &MapOverlayInputs, relative: [i64; 3]) -> ([f32; 2], bool) {
+    let camera = transform(&inp.view, relative.map(|v| v as f32 / 65536.0));
+    let half = glam::Vec2::new(inp.width as f32, inp.height as f32) * 0.5;
+    let origin = half + half * glam::Vec2::new(inp.projection[2][0], -inp.projection[2][1]);
+    let direction = half * glam::Vec2::new(camera[0] * inp.projection[0][0], -camera[1] * inp.projection[1][1]);
+    let margin = (half - glam::Vec2::splat(CASTLE_ICON_SIZE * 0.5 + 5.0)).max(glam::Vec2::ONE);
+    let edge_w = (direction.abs() / margin).max_element();
+    let offscreen = camera[2] <= edge_w;
+    ((origin + direction / camera[2].max(edge_w).max(0.001)).to_array(), offscreen)
+}
+
+pub const CASTLE_ICON_SIZE: f32 = 30.0;
+
 /// `MapOverlayWidget::update` 0x004c9680; `names` feeds the default label texts.
 pub fn map_overlay(inp: &MapOverlayInputs, names: &NameSource) -> MapOverlayFrame {
     let mut out = MapOverlayFrame::default();
@@ -247,12 +267,14 @@ pub fn map_overlay(inp: &MapOverlayInputs, names: &NameSource) -> MapOverlayFram
     let czx = (((p[0] + cf[0]) / 0x10000) as i32) / 256;
     let czy = (((p[1] + cf[1]) / 0x10000) as i32) / 256;
 
+    // The destination has its own label, even after the native site and cell are discovered.
+    let castle_zone = inp.castle.map(|c| [(c.position[0] >> 24) as i32, (c.position[1] >> 24) as i32]);
     // Part 1: site labels.
     if inp.zoom > 2.0f32 {
         for zx in czx - 32..czx + 32 {
             for zy in czy - 32..czy + 32 {
                 let Some(z) = (inp.zone)(zx, zy) else { continue };
-                if z.kind == 0 || !z.visited {
+                if z.kind == 0 || !z.visited || castle_zone == Some([zx, zy]) {
                     continue;
                 }
                 let bx = zx * 256 + 128;
@@ -291,7 +313,7 @@ pub fn map_overlay(inp: &MapOverlayInputs, names: &NameSource) -> MapOverlayFram
             }
             let (cx, cy) = (zx / 8, zy / 8);
             let Some(c) = (inp.cell)(cx, cy) else { continue };
-            if c.kind == 0 || c.kind == 10 || seen.contains(&(cx, cy)) {
+            if c.kind == 0 || c.kind == 10 || seen.contains(&(cx, cy)) || inp.castle.is_some_and(|castle| castle.in_cell(cx, cy)) {
                 continue;
             }
             let bx = zx * 256 + 128;
@@ -310,6 +332,17 @@ pub fn map_overlay(inp: &MapOverlayInputs, names: &NameSource) -> MapOverlayFram
             };
             out.labels.push(MapLabel { text, position: pos, size: 12.0, color, outline: 3.0 });
         }
+    }
+    if let Some(castle) = inp.castle {
+        let relative = std::array::from_fn(|i| castle.position[i] - p[i] - cf[i]);
+        let (pin, offscreen) = castle_pin(inp, relative);
+        out.castle_icon = Some(pin);
+        let mut text = castle.name();
+        if offscreen { text.push_str(" (zoom out)"); }
+        let half_text = (text.len() as f32 * 3.8 + 4.0).min(inp.width as f32 * 0.5);
+        let x = pin[0].clamp(half_text, inp.width as f32 - half_text);
+        let y = if pin[1] + 33.0 < inp.height as f32 { pin[1] + 29.0 } else { pin[1] - 20.0 };
+        out.labels.push(MapLabel { text, position: [x, y], size: 12.0, color: [1.0, 0.82, 0.35, 1.0], outline: 3.0 });
     }
     out
 }
@@ -337,6 +370,75 @@ mod tests {
     }
 
     #[test]
+    fn castle_swords_follow_the_full_map_before_the_zone_is_visited() {
+        let world = cw_world::World::new(26879);
+        let castle = super::super::castle::landmark(&world).unwrap();
+        assert!(world.cell(4099, 4100).is_none());
+        assert!(super::super::castle::landmark(&cw_world::World::new(1)).is_none());
+        let mut generated = cw_world::World::new(26879);
+        generated.create_region(512, 512);
+        let cell = generated.cell(4099, 4100).unwrap();
+        assert_eq!(castle.position[..2], [cell.x, cell.y]);
+        let zone_xy = [cell.x >> 24, cell.y >> 24];
+        let record = &generated.region(512, 512).unwrap().zones[((zone_xy[0] & 63) * 64 + (zone_xy[1] & 63)) as usize];
+        assert_eq!((record.kind, record.sub), (3, 0));
+        let names = NameSource::default();
+        let mut inp = MapOverlayInputs {
+            player_pos: castle.position, player_level: 1, centre: [0.0; 3], zoom: 4.0,
+            view: ID, projection: ID, width: 800, height: 600, cursor: [0.0; 2],
+            teleport_mode: false, castle: Some(castle), teleport_marked: &|_, _| false,
+            zone: &|_, _| None, site_name: None, cell: &|_, _| None,
+            cell_falloff: &|_, _, _, _| 0.0, cell_name: None, base_height: &|_, _| 0.0,
+        };
+        let set_camera = |i: &mut MapOverlayInputs, yaw| {
+            let view = cw_render::passes::full_map_view(i.player_pos, i.centre, [i.width, i.height], [135.0, yaw], i.zoom, 16);
+            let m = cw_render::map::map_matrices(&view);
+            i.view = cw_render::map::stored_view(&m.view);
+            i.projection = m.projection;
+        };
+        set_camera(&mut inp, 0.0);
+        let centered = map_overlay(&inp, &names);
+        assert_eq!(centered.castle_icon, Some([400.0, 300.0]));
+        assert_eq!(centered.labels.len(), 1);
+        assert_eq!(centered.labels[0].text, "Kroion Castle");
+
+        inp.player_pos[0] -= 4096 << 16;
+        for (yaw, edge) in [(0.0, 20.0), (180.0, 780.0)] {
+            set_camera(&mut inp, yaw);
+            let offscreen = map_overlay(&inp, &names);
+            let [x, y] = offscreen.castle_icon.unwrap();
+            assert!((x - edge).abs() < 0.01 && (y - 300.0).abs() < 0.01);
+            assert!(offscreen.labels[0].text.ends_with("(zoom out)"));
+        }
+        inp.zoom = 0.15;
+        set_camera(&mut inp, 30.0);
+        let relative = [4096 << 16, 0, 0];
+        let projected = project(&inp, relative).unwrap();
+        let marker = map_overlay(&inp, &names);
+        let [x, y] = marker.castle_icon.unwrap();
+        assert!((x - projected[0]).abs() < 0.01 && (y - projected[1]).abs() < 0.01);
+        assert_eq!(marker.labels[0].text, "Kroion Castle");
+
+        inp.centre[0] = 4096.0;
+        set_camera(&mut inp, 85.0);
+        assert_eq!(map_overlay(&inp, &names).castle_icon, Some([400.0, 300.0]));
+        let visited_zone = |x: i32, y: i32| ([i64::from(x), i64::from(y)] == zone_xy).then_some(
+            ZoneSite { visited: true, kind: 3, ..Default::default() });
+        let visited_cell = |x: i32, y: i32| castle.in_cell(x, y).then(|| CellSite::from_cell(cell));
+        inp.zoom = 4.0;
+        inp.zone = &visited_zone;
+        inp.cell = &visited_cell;
+        inp.cell_falloff = &|_, _, _, _| 1.0;
+        set_camera(&mut inp, 0.0);
+        let visited = map_overlay(&inp, &names);
+        assert_eq!(visited.labels.len(), 1);
+        assert_eq!(visited.labels[0].text, "Kroion Castle");
+        assert_eq!(visited.castle_icon, Some([400.0, 300.0]));
+        inp.castle = None;
+        assert!(map_overlay(&inp, &names).castle_icon.is_none());
+    }
+
+    #[test]
     fn labels_project() {
         // View: move the map point 1 unit forward so z > 0; identity projection.
         let mut view = ID;
@@ -359,6 +461,7 @@ mod tests {
             height: 600,
             cursor: [400.0, 300.0],
             teleport_mode: false,
+            castle: None,
             teleport_marked: &no,
             zone: &zone,
             site_name: Some(&site),

@@ -427,6 +427,7 @@ impl Controller {
         if let Err(e) = cw_world::model::load_models_from_game_dir(&game_dir, &mut models) {
             eprintln!("cw-client: model table: {e}");
         }
+        cw_world::dragon::install_models(&mut models);
         let models = Arc::new(models);
         // The GUI (0x0045a746..0x004655..).
         let mut game = GameView { options, display_modes: display_modes.clone(), ..GameView::default() };
@@ -1743,14 +1744,18 @@ impl Controller {
             let base_height = |x: i32, y: i32| world.base_height(x, y);
             // 0x004ca085..0x004ca0b9: `0x00468840((zx, zy), GC+0x800ddc)`, the picked zone.
             let teleport_marked = |zx: i32, zy: i32| [zx, zy] == teleport_selected;
-            let map = match (self.game.map_open, self.map_state.stored_view, self.map_state.stored_projection) {
-                (true, Some(view), Some(projection)) => Some(ui::map_overlay::MapOverlayInputs {
+            let map = self.game.map_open.then(|| {
+                let cam = &self.player.camera;
+                let view = passes::full_map_view(player_pos, self.map_pan, screen, [cam.rot[0], cam.rot[2]], cam.map_zoom, dt);
+                let matrices = cw_render::map::map_matrices(&view);
+                ui::map_overlay::MapOverlayInputs {
                     player_pos,
                     player_level: i32::from_le_bytes(player_e.0[0x180..0x184].try_into().unwrap()),
                     centre: self.map_pan,
                     zoom: self.player.camera.map_zoom,
-                    view,
-                    projection,
+                    view: cw_render::map::stored_view(&matrices.view),
+                    projection: matrices.projection,
+                    castle: ui::castle::landmark(world),
                     width: screen[0],
                     height: screen[1],
                     cursor: self.ui.gui.cursor.to_array(),
@@ -1762,9 +1767,8 @@ impl Controller {
                     cell_falloff: &cell_falloff,
                     cell_name: None,
                     base_height: &base_height,
-                }),
-                _ => None,
-            };
+                }
+            });
             // 0x0048d771..0x0048d7a9: the aimed ground item (`GC+0x800a78`, 0x0059fb90).
             let ground_item = interact::ground_item_at(world, self.player.aimed_item).map(|g| g.item.to_bytes());
             // 0x00588d32: the customization panel's weapon model, `modelForItem 0x004ec400`.
@@ -2225,7 +2229,7 @@ impl Controller {
             let Some(e) = nw.entities.get(&id) else { return };
             let render_pos = nw.states.get(&id).map_or_else(|| scene::entity_pos(e), |s| s.riding.render_pos);
             let level = nw.entities.get(&self.player.id).map_or(1, |p| i32::from_le_bytes(p.0[0x180..0x184].try_into().unwrap()));
-            let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos, camera_yaw: self.player.camera.rot[2] };
+            let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos };
             let mut rng = std::mem::take(&mut world.rng);
             let o = ui::bubbles::creature_speech(&mut self.ui.bubbles, &c, force, level, text.as_deref(), world, &mut rng);
             world.rng = rng;
@@ -2615,6 +2619,7 @@ impl Controller {
                 origin: self.player.camera.origin,
                 step_z: st.map_or(0.0, |s| s.step_offset),
                 walk,
+                dragon_flight: st.map_or(Default::default(), |s| s.dragon_flight),
                 mounted: st.is_some_and(|s| s.modes.mount != 0),
                 pet,
                 combo: st.map_or(0, |s| s.modes.hit_count_copy),
@@ -2920,6 +2925,55 @@ type _Doc = Mutex<()>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragon_creation_loadout_and_saved_character() {
+        use crate::ui::{character_style, inventory, skills::SkillWidget};
+        use cw_sim::dragon;
+
+        let mut game = GameView { player: fresh_player_entity(), ..Default::default() };
+        let mut style = character_style::CharacterStyle { class: 1, ..Default::default() };
+        style.press(character_style::Arrow::RacePrev, &mut game);
+        character_style::starter_kit(&mut game, &mut MsvcRand::new(1));
+        assert_eq!(style.rows()[0].value, "Dragon");
+        assert!(dragon::is_dragon(&game.player));
+        assert_eq!(ui::hud::life_text(&game.player), "10000/10000");
+        assert_eq!(game.player.0[0x130], 3);
+        assert!(game.equipment.iter().all(|slot| slot[0] != 3));
+        let wand = Item { item_type: 3, sub_type: 0xb, ..Item::NEW }.to_bytes();
+        inventory::add_item(&mut game, &wand, 0);
+        inventory::use_or_equip(&mut game, 0, 0, 1);
+        assert_eq!(game.inventory[0][0].count, 1);
+        game.held = ui::ItemStack { item: wand.to_vec(), count: 1 };
+        inventory::equipment_left_click(&mut game, Some(inventory::slot::RIGHT));
+        assert_eq!(game.held.item[0], 3);
+        assert_eq!(game.equipment[inventory::slot::RIGHT][0], 0);
+
+        game.player.0[0x184..0x188].copy_from_slice(&20_000i32.to_le_bytes());
+        cw_sim::combat::level_up(&mut game.player);
+        game.player.0[0x1154..0x1158].copy_from_slice(&100i32.to_le_bytes());
+        let mut widget = SkillWidget::default();
+        assert!(widget.raise(0, &game.player).is_none());
+        widget.skills[0] = 5;
+        widget.spec = 1;
+        widget.learn(&mut game.player, &mut game.coins);
+        assert_eq!(&game.player.0[0x1128..0x1154], &[0; 44]);
+        assert_eq!(game.player.0[0x131], 0);
+        assert_eq!(i32::from_le_bytes(game.player.0[0x180..0x184].try_into().unwrap()), 1);
+        assert_eq!(&game.player.0[0x184..0x188], &[0; 4]);
+
+        let record = CharacterRecord { style: style_bytes(&game.style), hp: 7490.0, level: 1, class: 3, ..Default::default() };
+        let saved = CharacterRecord::from_blob(&record.to_blob());
+        let loaded = preview_entity(&saved);
+        assert!(dragon::is_dragon(&loaded));
+        assert_eq!(ui::hud::life_text(&loaded), "7490/10000");
+        assert_eq!(persist_entity_type(&saved), cw_world::dragon::ENTITY);
+        assert_eq!(&loaded.0[0x68..0x114], &cw_world::dragon::appearance().to_bytes());
+        style.press(character_style::Arrow::RaceNext, &mut game);
+        character_style::starter_kit(&mut game, &mut MsvcRand::new(1));
+        assert_eq!(game.player.0[0x130], 2);
+        assert_eq!(game.equipment[inventory::slot::RIGHT][0], 3);
+    }
 
     #[test]
     fn spike_character_survives_record_round_trip() {

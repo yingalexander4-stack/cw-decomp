@@ -38,6 +38,7 @@ use super::{GameUi, GameView, UiAction};
 /// `GC+0x800820` (ctor 0x0045e12d..0x0045f9..): attack mode → icon file of `data3.db`.
 pub const MODE_ICONS: &[(i32, &str)] = &[
     (0x0, "none.png"),
+    (cw_sim::dragon::DASH as i32, "hang-gliding.png"),
     (0x39, "slam.png"),
     (0x3a, "slam-back.png"),
     (0x41, "slam-left.png"),

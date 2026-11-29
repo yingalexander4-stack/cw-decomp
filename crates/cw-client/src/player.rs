@@ -833,6 +833,9 @@ fn make_buff(ty: u8, value: f32, duration: i32) -> Buff {
 /// 2..4 (keys 1..3) the class skills; a class skill with no points (`entity+0x1140 + 4k`, `k`
 /// the slot less 2, slots up to 6) is emptied (0).
 pub fn build_skill_bar(e: &EntityData, guard: f32, haste: bool) -> Vec<i32> {
+    if cw_sim::dragon::is_dragon(e) {
+        return vec![i32::from(cw_sim::dragon::FIREBOLT), 0, i32::from(cw_sim::dragon::DASH)];
+    }
     let mut bar: Vec<i32> = Vec::new();
     let w = e.0[ent::slot(7) + 1];
     let off = e.0[ent::slot(6) + 1];
@@ -921,6 +924,9 @@ pub fn toggle_lamp(e: &mut EntityData) {
 /// Sub type 1 (the boat): mode 0x6b in water, or off again.
 pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
     let s = ent::slot(11);
+    if cw_sim::dragon::is_dragon(e) && e.0[s + 1] == 0 {
+        return;
+    }
     if e.0[s] != 0 {
         if e.0[s + 1] == 0 {
             let d = ((ground_z * 65536.0f32) as i64).wrapping_sub(pos_of(e)[2]);
@@ -953,6 +959,7 @@ pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
 /// does not have.
 pub fn reset_for_respawn(e: &mut EntityData, st: &mut CreatureState) {
     st.ground_z = 0.0;
+    st.dragon_flight = Default::default();
     st.modes.hit_count_copy = 0;
     st.prev_roll = 0;
     respawn_entity(e);
@@ -1366,7 +1373,9 @@ impl LocalPlayer {
                     if !matches!(e.0[ent::MODE], 0x58 | 0x57 | 0x59 | 0x5c) {
                         set_flag(e, 4, true);
                     }
-                    set_flag(e, 0x40, false);
+                    if !(cw_sim::dragon::casting(e) && cw_sim::dragon::wings_open(e)) {
+                        set_flag(e, 0x40, false);
+                    }
                 }
             }
         }
@@ -1740,11 +1749,26 @@ impl LocalPlayer {
         self.latches.r = input.key_r();
         self.latches.e = input.key_e();
         self.latches.t = input.key_t();
+        let dash_down = input.at(0x6); // skill bar key 1
+        let dash_pressed = dash_down && !self.latches.wing_dash;
+        self.latches.wing_dash = dash_down;
         if ui.cursor_free || self.build_mode {
             return;
         }
         let id = self.id;
         let (guard, haste) = cw_sim::util::guard_haste(states, id);
+        if let Some(e) = entities.get_mut(&id) && cw_sim::dragon::is_dragon(e) {
+            if ui.text_focus || ui.chat_active || f32_at(&e.0, ent::HP) <= 0.0 || i32_at(&e.0, ent::STUN) > 0 {
+                return;
+            }
+            if dash_pressed {
+                cw_sim::dragon::dash(e, states.entry(id).or_default());
+            }
+            if input.left_mouse() {
+                cw_sim::combat_ai::choose_basic(e, guard, haste);
+            }
+            return;
+        }
         let Some(mut e) = entities.get(&id).cloned() else { return };
         let mut st = states.get(&id).cloned().unwrap_or_default();
         // 0x0049b5be: the `+0x18` byte.
@@ -2118,6 +2142,77 @@ mod tests {
         if cw_sim::update::update_creature(world, entities, states, &mut projectiles, &mut dirty, id, 20, &mut out) {
             cw_sim::physics::move_creature(world, entities, states, id, 20, &mut out);
         }
+    }
+
+    #[test]
+    fn dragon_launches_and_boosts_again_while_firing() {
+        use cw_sim::dragon;
+        use cw_sim::projectile::projectile_from_shoot;
+
+        let (mut world, ground) = flat_world();
+        world.local_player = Some(1);
+        world.is_client = true;
+        let mut e = crate::controller::fresh_player_entity();
+        wi32(&mut e.0, 0x54, cw_world::dragon::ENTITY);
+        e.0[0x68..0x114].copy_from_slice(&cw_world::dragon::appearance().to_bytes());
+        e.0[ent::CLASS] = 3;
+        wf32(&mut e.0, ent::HP, dragon::MAX_HP);
+        set_pos(&mut e, [ground[0], ground[1], ground[2] + 65536]);
+        set_vec3(&mut e.0, ent::RAY_HIT, [50.0, 0.0, 0.0]);
+        wi32(&mut e.0, ent::PHYS, 1);
+        wi32(&mut e.0, ent::MODE_TIME, 1000);
+        let mut entities = BTreeMap::from([(1, e)]);
+        let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+        let mut player = LocalPlayer::new(1);
+        let mut buttons = ControllerBytes::default();
+        buttons.bytes[4] = true; // M1
+        let mut shoots = Vec::new();
+        let mut dirty = Default::default();
+        let mut projectiles = vec![];
+        for step in 0..100 {
+            // A released and re-pressed key at 1.98 seconds must still be on cooldown.
+            buttons.bytes[6] = step == 0 || step == 99;
+            let mut out = ServerUpdate::default();
+            player.before_tick(&entities, &mut states, 20);
+            player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+            assert_eq!(states[&1].cooldowns[&dragon::DASH], dragon::DASH_COOLDOWN - step * 20);
+            cw_sim::update::update_creature(&mut world, &mut entities, &mut states, &mut projectiles, &mut dirty, 1, 20, &mut out);
+            cw_sim::physics::move_creature(&mut world, &mut entities, &mut states, 1, 20, &mut out);
+            assert!(dragon::wings_open(&entities[&1]), "lost flight on tick {step}");
+            let progress = states[&1].dragon_flight.progress();
+            if step == 0 {
+                assert!(progress > 0.0 && progress < 0.1);
+            } else if step >= 22 {
+                assert_eq!(progress, 1.0);
+            }
+            shoots.extend(out.shoots.iter().map(projectile_from_shoot));
+        }
+        assert_eq!(player.skill_bar, [i32::from(dragon::FIREBOLT), 0, i32::from(dragon::DASH)]);
+        assert_eq!(shoots.len(), 8);
+        assert!(shoots.iter().all(|s| (s.kind, s.sub, s.flag5c) == (1, 1, 0) && s.vel[0] > 49.0));
+        assert_eq!(f32_at(&entities[&1].0, ent::HP), 10_000.0);
+        assert_eq!(states[&1].cooldowns[&dragon::DASH], 0);
+        assert!(pos_of(&entities[&1])[0] > ground[0] + (10 << 16));
+        assert_eq!(u32_at(&entities[&1].0, ent::PHYS) & 1, 0);
+
+        let mut out = ServerUpdate::default();
+        // Holding through the boundary doesn't spend the ready dash.
+        player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+        assert_eq!(states[&1].cooldowns[&dragon::DASH], 0);
+        buttons.bytes[4] = false;
+        buttons.bytes[6] = false;
+        player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+        set_vec3(&mut entities.get_mut(&1).unwrap().0, ent::RAY_HIT, [-4.0, 0.0, -20.0]);
+        buttons.bytes[6] = true;
+        player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+        assert_eq!(states[&1].cooldowns[&dragon::DASH], 2000);
+        assert_eq!(states[&1].dragon_flight.progress(), 1.0);
+        let vel = vec3_at(&entities[&1].0, ent::VEL);
+        assert!(vel[0] < 0.0 && vel[2] > 0.0, "downward aim must still lift the dragon");
+        for _ in 0..300 { tick(&mut world, &mut entities, &mut states, 1); }
+        assert_ne!(u32_at(&entities[&1].0, ent::PHYS) & 1, 0);
+        assert!(!dragon::wings_open(&entities[&1]));
+        assert_eq!(states[&1].dragon_flight.progress(), 0.0);
     }
 
     #[test]

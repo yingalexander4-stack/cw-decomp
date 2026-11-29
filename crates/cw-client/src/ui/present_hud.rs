@@ -433,6 +433,7 @@ pub fn apply(ui: &mut GameUi, game: &GameView, out: &FrameOutput) {
 
     // 0x00490a93..0x00490cf5: the experience bar at (100, 75).
     if let Some(xp) = m.experience_bar {
+        ui.gui.nodes[xp].visible = !cw_sim::dragon::is_dragon(&game.player);
         let t = ui.hud.xp_text.clone();
         set_named_text(&mut ui.gui, xp, "text", &t);
         place(&mut ui.gui, xp, [100.0, 75.0]);
