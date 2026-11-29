@@ -377,7 +377,7 @@ pub struct MapBlobs {
 
 impl MapBlobs {
     fn terrain_prefix(&self) -> &'static str {
-        if self.campaign { "exp2_" } else { "" }
+        if self.campaign { "exp3_" } else { "" }
     }
 }
 
@@ -503,7 +503,7 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
         if let Some(coords) = key.strip_prefix(prefix).and_then(|s| s.strip_prefix("reg")).and_then(parse) {
             Some((true, coords, key))
         } else if blobs.campaign {
-            key.strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
+            key.strip_prefix("exp2_").unwrap_or(key).strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
         } else {
             None
         }
@@ -521,7 +521,7 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
                         e.flags = z.flags;
                         e.site = z.site();
                     } else {
-                        e.flags = z.flags & 1;
+                        e.flags |= z.flags & 1;
                     }
                 }
             }
@@ -627,6 +627,34 @@ mod tests {
         save_map(&dir, "Home", &back, None, &mut campaign).unwrap();
         load_map(&dir, "Home", &back, &mut campaign);
         assert!(campaign.regions.contains_key(&(3, 4)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compact_world_keeps_v2_zone_visits_and_rebuilds_its_geography() {
+        let dir = std::env::temp_dir().join(format!("cw-compact-map-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Save")).unwrap();
+        let db = SaveDb::open(&map_db_path(&dir, "Home")).unwrap();
+        let mut old = RegBlob::default();
+        old.zones[0].flags = 3;
+        old.zones[0].b10[0] = 6;
+        db.put("exp2_reg512_512", &old.to_bytes()).unwrap();
+        let land = LandBlob { header: 0, min_zone: [32800; 2], visible: 1, size: [1; 3],
+            voxels: vec![[255; 3]], point: [0; 0x1c] };
+        db.put("exp2_land512_512", &land.to_bytes()).unwrap();
+        drop(db);
+        let back = Mutex::new(MapTiles::new());
+        let mut campaign = MapBlobs { campaign: true, ..Default::default() };
+        load_map(&dir, "Home", &back, &mut campaign);
+        let mut tiles = back.lock().unwrap();
+        let entry = tiles.entry(32768, 32768).unwrap();
+        assert_eq!(entry.flags, 1);
+        assert_eq!(entry.site.kind, 0);
+        assert!(entry.tile.is_none());
+        assert!(tiles.take_saved_land(512,512).is_none());
+        assert!(campaign.regions.is_empty());
+        drop(tiles);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

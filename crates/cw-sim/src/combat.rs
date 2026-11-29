@@ -495,7 +495,6 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
     let damage = f32_at(h, 0x10);
-    let stun = i32_at(h, 0x18);
     let slow = i32_at(h, 0x1c);
     let hit_type = h[0x45];
     let Some(t0) = entities.get(&tid) else { return };
@@ -504,10 +503,17 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     if !(f32_at(&t0.0, 0x15c) > 0.0) {
         return;
     }
+    let dragon = crate::dragon::is_dragon(t0);
+    let stun = if dragon { 0 } else { i32_at(h, 0x18) };
     // 0x004ceb1d: a hit on a player is relayed for its client only in a world without a local
     // player (`world+0xb8 == NULL`, a server); the client's singleplayer world applies it here.
     if world.local_player.is_none() && t0.0[0x50] == 0 {
-        out.hits.push(hit.clone());
+        let mut relayed = hit.clone();
+        if dragon {
+            relayed.0[0x18..0x1c].fill(0);
+            relayed.0[0x38..0x44].fill(0);
+        }
+        out.hits.push(relayed);
         return;
     }
     let attacker = entities.get(&aid).cloned();
@@ -519,7 +525,7 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
         if st.block < 0.0 {
             st.block = 0.0;
         }
-        if t.0[0x58] == 0x54 {
+        if !dragon && t.0[0x58] == 0x54 {
             t.0[0x58] = 0;
             w32(&mut t.0, 0x11c, 3000);
         }
@@ -554,7 +560,7 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     }
     {
         let t = entities.get_mut(&tid).expect("target");
-        if damage >= 0.0 {
+        if damage >= 0.0 && !dragon {
             let mut dir = [f32_at(h, 0x38), f32_at(h, 0x3c), f32_at(h, 0x40)];
             if i32_at(&t.0, 0x11c) > 0 && stun < 1 {
                 dir = dir.map(|v| v * 0.1f32);

@@ -383,8 +383,8 @@ impl MapTiles {
     /// then, when `world_ms - [0x0076b0fc] > 2000` (signed), `[0x0076b0fc] = world_ms` and the
     /// tile's `+0x30` asks the landscape thread for a rebuild (fresh 200/220/255 shades).
     /// `world_ms` is `World+0x8000bc` (0x00488b80). Returns the region marked.
-    pub fn discover_region(&mut self, climate_point: Option<[i32; 2]>, bx: i32, by: i32, world_ms: i32) -> Option<(i32, i32)> {
-        let key = nearest_region_key(self, bx, by)?;
+    pub fn discover_region(&mut self, world: &dyn MapWorld, climate_point: Option<[i32; 2]>, bx: i32, by: i32, world_ms: i32) -> Option<(i32, i32)> {
+        let key = nearest_region_key(self, world, bx, by)?;
         let point = climate_point?;
         let t = self.region_tiles.get_mut(&key)?;
         if t.point != point {
@@ -516,12 +516,15 @@ pub struct MapCell {
 
 /// World queries of the map (the client's `cube::World` at `WorldMap+0xac`).
 pub trait MapWorld {
+    /// Coordinate of the rectangular climate cell containing a physical block.
+    fn climate_region_at(&self, bx: i32, by: i32) -> (i32, i32);
+    /// Width of one climate cell in blocks.
+    fn climate_spacing(&self) -> i32;
     /// `nearestClimateRegion 0x005cade0`: `(-1, -1)` when none.
     fn nearest_climate_region(&self, bx: i32, by: i32) -> (i32, i32);
     /// `World::getCell 0x00487da0` by cell coordinates (8×8 zones per cell).
     fn cell(&self, cx: i32, cy: i32) -> Option<MapCell>;
-    /// `World::regionOfNearestClimatePoint(bx, by)`: the 64 cells of that region in memory
-    /// order (`cx * 8 + cy`).
+    /// Settlement and mission cells to display for the nearest climate region.
     fn region_cells(&self, bx: i32, by: i32) -> Option<Vec<MapCell>>;
 }
 
@@ -538,6 +541,12 @@ fn map_cell(c: &cw_world::region::Cell) -> MapCell {
 }
 
 impl MapWorld for cw_world::World {
+    fn climate_region_at(&self, bx: i32, by: i32) -> (i32, i32) {
+        cw_world::World::climate_region_at(self, bx, by)
+    }
+    fn climate_spacing(&self) -> i32 {
+        cw_world::World::climate_spacing(self)
+    }
     fn nearest_climate_region(&self, bx: i32, by: i32) -> (i32, i32) {
         cw_world::World::nearest_climate_region(self, bx, by)
     }
@@ -546,8 +555,24 @@ impl MapWorld for cw_world::World {
     }
     fn region_cells(&self, bx: i32, by: i32) -> Option<Vec<MapCell>> {
         let (rx, ry) = cw_world::World::nearest_climate_region(self, bx, by);
-        let r = self.region(rx, ry)?;
-        Some(r.cells.iter().map(map_cell).collect())
+        if !self.campaign_terrain {
+            return Some(self.region(rx, ry)?.cells.iter().map(map_cell).collect());
+        }
+        self.climate_point(rx, ry)?;
+        let [x, y] = self.climate_block_center(rx, ry);
+        let radius = self.climate_spacing() * 2;
+        let mut cells = Vec::new();
+        for cx in ((x - radius) >> 11)..=((x + radius) >> 11) {
+            for cy in ((y - radius) >> 11)..=((y + radius) >> 11) {
+                let Some(c) = cw_world::World::cell(self, cx, cy) else { continue };
+                if (c.kind == 1 || c.mission.f34 != 0)
+                    && self.nearest_climate_region((c.x >> 16) as i32, (c.y >> 16) as i32) == (rx, ry)
+                {
+                    cells.push(map_cell(c));
+                }
+            }
+        }
+        Some(cells)
     }
 }
 
@@ -761,14 +786,6 @@ pub fn zone_mode_cells(v: &MapView) -> (i32, i32, Vec<(i32, i32)>) {
     (zx, zy, out)
 }
 
-/// The noise-warped climate query position (`0x005eefa0` plus the callers'
-/// `(int)((float)b + warp)`), as `cw_world::World::warped_query`.
-pub fn warped_query(bx: i32, by: i32) -> (i32, i32) {
-    let wx = cw_math::value_noise_2d(f64::from(by) * 0.0005, 3423.0) * 3.0 * 256.0;
-    let wy = cw_math::value_noise_2d(f64::from(bx) * 0.0005, 23421.0) * 3.0 * 256.0;
-    ((bx as f32 + wx) as i32, (by as f32 + wy) as i32)
-}
-
 /// `0x005eeee0`: squared block distance between a climate point and a query position.
 pub fn point_dist_sq(p: [i32; 2], qx: i32, qy: i32) -> f32 {
     let dx = ((i64::from(p[0]) << 16) - (i64::from(qx) << 16)) as f32 * 1.525_878_9e-5;
@@ -778,24 +795,20 @@ pub fn point_dist_sq(p: [i32; 2], qx: i32, qy: i32) -> f32 {
 
 /// `0x00601cc0`: the landscape tile of the climate region nearest to block `(bx, by)`,
 /// `None` when any of the 3×3 around lacks a tile model.
-pub fn nearest_region_tile(tiles: &MapTiles, bx: i32, by: i32) -> Option<&RegionTile> {
-    nearest_region_key(tiles, bx, by).and_then(|k| tiles.region_tile(k.0, k.1))
+pub fn nearest_region_tile<'a>(tiles: &'a MapTiles, world: &dyn MapWorld, bx: i32, by: i32) -> Option<&'a RegionTile> {
+    nearest_region_key(tiles, world, bx, by).and_then(|k| tiles.region_tile(k.0, k.1))
 }
 
 /// [`nearest_region_tile`] by region coordinates.
-pub fn nearest_region_key(tiles: &MapTiles, bx: i32, by: i32) -> Option<(i32, i32)> {
-    let rx0 = (bx - 0x4000) / 0x4000;
-    let ry0 = (by - 0x4000) / 0x4000;
-    let rx1 = (bx + 0x4000) / 0x4000;
-    let ry1 = (by + 0x4000) / 0x4000;
-    let (qx, qy) = warped_query(bx, by);
+pub fn nearest_region_key(tiles: &MapTiles, world: &dyn MapWorld, bx: i32, by: i32) -> Option<(i32, i32)> {
+    let spacing = world.climate_spacing();
+    let (rx0, ry0) = world.climate_region_at(bx - spacing, by - spacing);
+    let (rx1, ry1) = world.climate_region_at(bx + spacing, by + spacing);
+    let (qx, qy) = cw_world::climate::warped_query(bx, by, spacing);
     let mut best: Option<(i32, i32)> = None;
     let mut best_d = 0i32;
     for rx in rx0..=rx1 {
         for ry in ry0..=ry1 {
-            if rx < 0 || ry < 0 || rx > 0x3ff || ry > 0x3ff {
-                return None;
-            }
             let t = tiles.region_tile(rx, ry)?;
             t.tile.as_ref()?;
             let d = point_dist_sq(t.point, qx, qy) as i32;
@@ -982,8 +995,7 @@ pub fn map_draws(v: &MapView, scene: &MapScene, ctx: &MapContext, uniforms: &mut
 
     if v.zoom < 0.35 {
         // 0x005fce48..0x005fd694: landscape tiles.
-        let mut rx0 = floor_div_fixed(v.center[0], 16384);
-        let mut ry0 = floor_div_fixed(v.center[1], 16384);
+        let (mut rx0, mut ry0) = scene.world.climate_region_at(block_of(v.center[0]), block_of(v.center[1]));
         let (nx, ny) = scene.world.nearest_climate_region(block_of(v.center[0]), block_of(v.center[1]));
         if nx >= 0 {
             rx0 = nx;
@@ -993,9 +1005,6 @@ pub fn map_draws(v: &MapView, scene: &MapScene, ctx: &MapContext, uniforms: &mut
         for dx in -r..=r {
             for dy in -r..=r {
                 let (rx, ry) = (rx0 + dx, ry0 + dy);
-                if !(0..0x400).contains(&rx) || !(0..0x400).contains(&ry) {
-                    continue;
-                }
                 let Some(t) = tiles.region_tile(rx, ry) else { continue };
                 let Some(model) = &t.tile else { continue };
                 if !t.visible {
@@ -1044,7 +1053,7 @@ pub fn map_draws(v: &MapView, scene: &MapScene, ctx: &MapContext, uniforms: &mut
                 && let Some(ph) = scene.models.get(MODEL_MAPTILE)
             {
                 let mut z = 0.0f32;
-                if let Some(rt) = nearest_region_tile(tiles, zx << 8, zy << 8) {
+                if let Some(rt) = nearest_region_tile(tiles, scene.world, zx << 8, zy << 8) {
                     z = (rt.elevation - 100) as f32 * 0.125;
                 }
                 if let Some(e) = e
@@ -1261,6 +1270,10 @@ mod tests {
 
     struct NoWorld;
     impl MapWorld for NoWorld {
+        fn climate_region_at(&self, bx: i32, by: i32) -> (i32, i32) {
+            (bx / 16384, by / 16384)
+        }
+        fn climate_spacing(&self) -> i32 { 16384 }
         fn nearest_climate_region(&self, _: i32, _: i32) -> (i32, i32) {
             (-1, -1)
         }
@@ -1414,7 +1427,7 @@ mod tests {
         let point = Some([b, b]);
         assert!(!t.region_tile(10, 10).unwrap().visible);
         // 0x0048d5bc: visible; 0x0048d5c9: 3000 - 0 > 2000, so the rebuild flag too.
-        assert_eq!(t.discover_region(point, b, b, 3000), Some((10, 10)));
+        assert_eq!(t.discover_region(&NoWorld, point, b, b, 3000), Some((10, 10)));
         let r = t.region_tile(10, 10).unwrap();
         assert!(r.visible);
         assert!(r.dirty);
@@ -1424,10 +1437,10 @@ mod tests {
         // Within two seconds: visible stays, no new rebuild request, clock kept.
         t.set_region_model(10, 10, [640, 640], [1, 1, 1], vec![[200; 3]], mesh_tile_voxels([1, 1, 1], &[[200; 3]]));
         assert!(!t.region_tile(10, 10).unwrap().dirty);
-        assert_eq!(t.discover_region(point, b, b, 5000), Some((10, 10)));
+        assert_eq!(t.discover_region(&NoWorld, point, b, b, 5000), Some((10, 10)));
         assert!(!t.region_tile(10, 10).unwrap().dirty);
         assert_eq!(t.region_discover_ms, 3000);
-        assert_eq!(t.discover_region(point, b, b, 5001), Some((10, 10)));
+        assert_eq!(t.discover_region(&NoWorld, point, b, b, 5001), Some((10, 10)));
         assert!(t.region_tile(10, 10).unwrap().dirty);
         assert_eq!(t.region_discover_ms, 5001);
     }
@@ -1437,14 +1450,14 @@ mod tests {
         let b = 10 * 0x4000 + 0x2000;
         // No climate point (0x0048d5a3) or a different one (0x00468840 fails).
         let mut t = discover_tiles();
-        assert_eq!(t.discover_region(None, b, b, 3000), None);
-        assert_eq!(t.discover_region(Some([b, b + 1]), b, b, 3000), None);
+        assert_eq!(t.discover_region(&NoWorld, None, b, b, 3000), None);
+        assert_eq!(t.discover_region(&NoWorld, Some([b, b + 1]), b, b, 3000), None);
         assert!(!t.region_tile(10, 10).unwrap().visible);
         assert_eq!(t.region_discover_ms, 0);
         // A neighbour without a model: 0x00601cc0 returns null.
         let mut t = discover_tiles();
         t.drop_region_tile(11, 9);
-        assert_eq!(t.discover_region(Some([b, b]), b, b, 3000), None);
+        assert_eq!(t.discover_region(&NoWorld, Some([b, b]), b, b, 3000), None);
         assert!(!t.region_tile(10, 10).unwrap().visible);
     }
 

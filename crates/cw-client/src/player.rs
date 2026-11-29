@@ -1479,7 +1479,9 @@ impl LocalPlayer {
         let do_roll = |e: &mut EntityData, st: &mut CreatureState, v: [f32; 3]| {
             set_vec3(&mut e.0, ent::VEL, [v[0] + 0.0f32, v[1] + 0.0f32, v[2] + 5.0f32]);
             wi32(&mut e.0, ent::ROLL, 600);
-            st.stamina = st.stamina - 0.25f32;
+            if !cw_sim::dragon::is_dragon(e) {
+                st.stamina -= 0.25f32;
+            }
             e.0[ent::MODE] = 0;
         };
         let wall = mst.wall_normal;
@@ -2168,6 +2170,99 @@ mod tests {
         let mut dirty = std::collections::BTreeSet::new();
         if cw_sim::update::update_creature(world, entities, states, &mut projectiles, &mut dirty, id, 20, &mut out) {
             cw_sim::physics::move_creature(world, entities, states, id, 20, &mut out);
+        }
+    }
+
+    #[test]
+    fn dragon_glides_twice_as_fast_as_a_level_40_glider() {
+        let cruise = |dragon: bool| {
+            let (mut world, mut start) = flat_world();
+            world.local_player = Some(1);
+            start[2] += 100 << 16;
+            let mut e = player_at(start);
+            wf32(&mut e.0, ent::HP, 100.0);
+            if dragon {
+                wi32(&mut e.0, 0x54, cw_world::dragon::ENTITY);
+            } else {
+                wi32(&mut e.0, 0x1128 + 3 * 4, 40);
+                e.0[ent::slot(11)] = 0x17;
+            }
+            set_flag(&mut e, 0x10, true);
+            set_vec3(&mut e.0, ent::VEL, [0.0, 0.0, -1.0]);
+            let mut entities = BTreeMap::from([(1, e)]);
+            let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+            let mut player = LocalPlayer::new(1);
+            let mut input = InputState::default();
+            input.press(dik::W);
+            let buttons = ControllerBytes::from_input(&input);
+            let mut before = [0; 3];
+            for step in 0..70 {
+                if step == 50 { before = pos_of(&entities[&1]); }
+                player.glide_steering(entities.get_mut(&1).unwrap(), 20);
+                player.movement(&world, &mut entities, &mut states, &buttons, &UiState::default(), 20, (0.0, false));
+                tick(&mut world, &mut entities, &mut states, 1);
+            }
+            let e = entities.get_mut(&1).unwrap();
+            assert!(is_gliding(e));
+            let distance = blocks3(sub3(pos_of(e), before));
+            let velocity = vec3_at(&e.0, ent::VEL);
+            let airspeed = velocity[0].hypot(velocity[1]);
+            if dragon {
+                set_vec3(&mut e.0, ent::RAY_HIT, [1.0, 0.0, 0.0]);
+                cw_sim::dragon::dash(e, states.get_mut(&1).unwrap());
+                assert!((vec3_at(&e.0, ent::VEL)[0] - airspeed).abs() < 0.001);
+                assert_eq!(vec3_at(&e.0, ent::VEL)[2], 18.0);
+            }
+            (airspeed, distance[0].hypot(distance[1]))
+        };
+        let (normal_speed, normal_distance) = cruise(false);
+        let (dragon_speed, dragon_distance) = cruise(true);
+        // Wind is sampled at the two different positions after each movement.
+        assert!((normal_speed - 23.4).abs() < 0.15, "glider {normal_speed}");
+        assert!((dragon_speed - 2.0 * normal_speed).abs() < 0.15, "dragon {dragon_speed}");
+        assert!((dragon_distance / normal_distance - 2.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn only_the_dragon_keeps_full_stamina_while_rolling_climbing_gliding_and_riding() {
+        for (species, dragon) in [(cw_world::dragon::ENTITY, true), (0, false)] {
+            let (mut world, floor) = flat_world();
+            world.local_player = Some(1);
+            let mut entity = player_at(floor);
+            wi32(&mut entity.0, 0x54, species);
+            wi32(&mut entity.0, ent::PHYS, 1);
+            wi32(&mut entity.0, 0x1128 + 3 * 4, 40);
+            let mut actors = BTreeMap::from([(1, entity)]);
+            let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+            let mut input = InputState::default();
+            input.press(dik::W);
+            input.buttons[2] = true;
+            LocalPlayer::new(1).apply_movement_input(&world, &mut actors, &mut states,
+                &ControllerBytes::from_input(&input), &UiState::default(), 20);
+            assert_eq!(i32_at(&actors[&1].0, ent::ROLL), 600);
+            assert_eq!(states[&1].stamina, if dragon { 1.0 } else { 0.75 });
+
+            for (flags, physics) in [(1, 4), (0x50, 0)] {
+                let e = actors.get_mut(&1).unwrap();
+                set_pos(e, add3(floor, [0, 0, 12 << 16]));
+                set_vec3(&mut e.0, ent::ACCEL, [1.0, 0.0, 1.0]);
+                wi32(&mut e.0, ent::PHYS, physics);
+                wu16(&mut e.0, ent::FLAGS, flags);
+                states.get_mut(&1).unwrap().stamina = 1.0;
+                cw_sim::physics::move_creature(&mut world, &mut actors, &mut states, 1, 20,
+                    &mut ServerUpdate::default());
+                assert_eq!(states[&1].stamina == 1.0, dragon, "flags {flags:#x}");
+            }
+
+            let e = actors.get_mut(&1).unwrap();
+            let st = states.get_mut(&1).unwrap();
+            e.0[ent::MODE] = 0x6a;
+            wi32(&mut e.0, 0x1128 + 4, 1);
+            set_vec3(&mut e.0, ent::ACCEL, [1.0, 0.0, 0.0]);
+            let mut speed = 6.0;
+            cw_sim::client::local_speed(&world, e, st, 1, Some((10.0, 0x13)), 1, 0, 1.0, &mut speed);
+            assert_eq!(e.0[ent::MODE], 0x6a);
+            assert_eq!(st.riding.ride_stamina == 1.0, dragon);
         }
     }
 

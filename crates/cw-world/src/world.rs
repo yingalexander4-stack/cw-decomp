@@ -55,7 +55,7 @@ pub struct World {
     /// `World::load` leaves the caller's; every later `srand`/`rand` of the original's
     /// generator maps onto this one stream.
     pub rng: MsvcRand,
-    /// `world+0x4000bc`: one climate point per region, keyed by `rx * 1024 + ry`.
+    /// `world+0x4000bc`: climate samples, keyed by logical coordinates at the active climate-grid stride.
     pub(crate) points: HashMap<u32, ClimatePoint>,
     /// `world+0xbc`: regions, keyed by `rx * 1024 + ry`.
     pub(crate) regions: HashMap<u32, Box<Region>>,

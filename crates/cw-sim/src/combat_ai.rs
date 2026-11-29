@@ -1431,6 +1431,8 @@ pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     if world.is_client && world.local_player == Some(target) {
         return false;
     }
+    let dragon = crate::dragon::is_dragon(t0);
+    let dir = if dragon { [0.0; 3] } else { dir };
     let t_pos = pos_at(&t0.0);
     let att = attacker.and_then(|a| entities.get(&a).cloned());
     let aid = attacker.unwrap_or(0);
@@ -1750,7 +1752,7 @@ pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     }
     if let Some(a) = &att {
         let a_now = entities.get(&aid).cloned().unwrap_or_else(|| a.clone());
-        if i32_at(&t.0, 0x11c) < -3000 && t.0[0x50] != 6 {
+        if !dragon && i32_at(&t.0, 0x11c) < -3000 && t.0[0x50] != 6 {
             // 0x004d1432: the stun roll.
             let am = a_now.0[0x58];
             if matches!(am, 0x3a | 0xc | 0x44 | 0x5d | 0x45) {

@@ -216,21 +216,23 @@ impl World {
         // Earlier saves have indexed residents, missions and landmarks (including
         // Kroion Castle) in the original starting region. Lay out its sites using
         // those original climate points. The terrain itself uses the new borders.
-        if self.campaign_terrain && self.seeds.seed() == crate::campaign::SEED && (rx, ry) == (512, 512) {
+        let original = if self.campaign_terrain && self.seeds.seed() == crate::campaign::SEED && (rx, ry) == (512, 512) {
             let live_points = std::mem::take(&mut self.points);
             self.campaign_terrain = false;
             self.create_region(rx, ry);
             self.campaign_terrain = true;
-            for (key, mut point) in std::mem::replace(&mut self.points, live_points) {
-                crate::campaign::shape_climate(self.seeds.seed(), (key / 1024) as i32, (key % 1024) as i32, &mut point);
-                self.points.entry(key).or_insert(point);
-            }
-            return;
-        }
-        // Phase A: climate points of the 5x5 neighbourhood, then the region's own RNG stream.
-        for dx in -2..=2 {
-            for dy in -2..=2 {
-                self.get_or_create_climate_point(rx + dx, ry + dy);
+            self.points = live_points;
+            self.regions.remove(&key)
+        } else {
+            None
+        };
+        // Storage regions still cover 64 zones; a compact region contains several
+        // different biomes. Prefetch every sample the region and its border cells need.
+        let (lo_x, lo_y) = self.climate_region_at(rx * 16384, ry * 16384);
+        let (hi_x, hi_y) = self.climate_region_at(rx * 16384 + 16383, ry * 16384 + 16383);
+        for x in lo_x - 2..=hi_x + 2 {
+            for y in lo_y - 2..=hi_y + 2 {
+                self.get_or_create_climate_point(x, y);
             }
         }
         let seed188 = self.seeds.at(0x800188);
@@ -245,13 +247,10 @@ impl World {
         }
         region.variant = self.rng.rand() % 4;
         let mut id_counter = self.rng.rand() % 10000;
-        let climate = *self.climate_point(rx, ry).expect("climate point exists after phase A");
+        let climate = *self.climate_point(lo_x, lo_y).expect("climate point exists after phase A");
         if climate.b > 0.81 {
             region.variant = self.rng.rand() % 2 + 4;
         }
-        let (lvl_a, _lvl_b) = level_range(&climate);
-        let home_cx = div_trunc(climate.x, 2048) % 8;
-        let home_cy = div_trunc(climate.y, 2048) % 8;
         let region_x = rx * 0x4000;
         let region_y = ry * 0x4000;
 
@@ -264,9 +263,18 @@ impl World {
                 let cell_max_x = cell_min_x + 0x800;
                 let cell_max_y = cell_min_y + 0x800;
                 let cell = &mut region.cells[(cx * 8 + cy) as usize];
+                let sample = (cell_max_x - 1024, cell_max_y - 1024);
+                let owner = self.nearest_climate_region(sample.0, sample.1);
+                let climate = if self.campaign_terrain {
+                    *self.climate_point(owner.0, owner.1).expect("climate cache covers cell")
+                } else { climate };
+                let home_x = climate.x / 2048;
+                let home_y = climate.y / 2048;
+                let home_cx = home_x - rx * 8;
+                let home_cy = home_y - ry * 8;
+                let (lvl_a, _) = level_range(&climate);
                 if !self.has_name || cx != home_cx || cy != home_cy {
-                    let nearest = self.nearest_climate_region(cell_max_x - 0x400, cell_max_y - 0x400);
-                    if nearest != (rx, ry) {
+                    if !self.campaign_terrain && owner != (rx, ry) {
                         continue;
                     }
                     let r = self.rng.rand() & 0xff;
@@ -286,7 +294,7 @@ impl World {
                     let cell = &mut region.cells[(cx * 8 + cy) as usize];
                     cell.height = height;
                     cell.level = lvl_a;
-                    if self.nearest_climate_region(bx, by) == (rx, ry) {
+                    if self.nearest_climate_region(bx, by) == owner {
                         let dyf = (home_cy - cy) as f32;
                         let dxf = (home_cx - cx) as f32;
                         let dist = f64::from(dyf * dyf + dxf * dxf).sqrt() as f32;
@@ -376,6 +384,10 @@ impl World {
             }
             // Other site.
             let k = self.rng.rand() % 8;
+            let climate = if self.campaign_terrain {
+                let c = region.cells[idx];
+                self.nearest_climate_point((c.x >> 16) as i32, (c.y >> 16) as i32).copied().unwrap_or(climate)
+            } else { climate };
             let elev_neg = climate.elevation < 0;
             match k {
                 0 => region.cells[idx].kind = 2,
@@ -472,6 +484,25 @@ impl World {
                     let zi = (e.1 * 64 + e.2) as usize;
                     region.zones[zi].kind = 1;
                     region.zones[zi].sub = k as u8 + 1;
+                }
+            }
+        }
+
+        // Restore the starting town, Kroion Castle and their native neighbours at
+        // their original addresses. Other biomes in this storage region use their own towns.
+        if let Some(original) = original {
+            for cx in 0..8 {
+                for cy in 0..8 {
+                    let owner = self.nearest_climate_region(region_x + cx * 2048 + 1024, region_y + cy * 2048 + 1024);
+                    if crate::campaign::chapter_for_region(self.seeds.seed(), owner.0, owner.1) != Some(0) { continue }
+                    let ci = (cx * 8 + cy) as usize;
+                    region.cells[ci] = original.cells[ci];
+                    for zx in cx * 8..cx * 8 + 8 {
+                        for zy in cy * 8..cy * 8 + 8 {
+                            let zi = (zx * 64 + zy) as usize;
+                            region.zones[zi] = original.zones[zi];
+                        }
+                    }
                 }
             }
         }

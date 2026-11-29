@@ -7,7 +7,6 @@
 
 use cw_math::value_noise_2d as noise;
 
-use crate::climate::div_trunc;
 use crate::world::World;
 
 /// `FUN_00523380(a, b, q)`: squared distance from `q` to the segment `a..b`, in doubles,
@@ -39,11 +38,8 @@ impl World {
     /// `nearestClimateRegion(bx, by)`, `Server.exe 0x004febd0`: region coordinates of the
     /// climate point nearest to the warped query, or `(-1, -1)`.
     pub fn nearest_climate_region(&self, bx: i32, by: i32) -> (i32, i32) {
-        let (qx, qy) = Self::warped_query(bx, by);
-        let rx0 = div_trunc(bx - 0x4000, 0x4000);
-        let rx1 = div_trunc(bx + 0x4000, 0x4000);
-        let ry0 = div_trunc(by - 0x4000, 0x4000);
-        let ry1 = div_trunc(by + 0x4000, 0x4000);
+        let (qx, qy) = crate::climate::warped_query(bx, by, self.climate_spacing());
+        let (rx0, rx1, ry0, ry1) = self.climate_bounds(bx, by);
         let mut best = (-1, -1);
         let mut found = false;
         let mut best_d = 0i32;
@@ -66,7 +62,7 @@ impl World {
     /// with its four axis neighbours; 1.0 when there is no such segment.
     pub fn climate_edge_distance(&self, bx: i32, by: i32) -> f32 {
         let (rx, ry) = self.nearest_climate_region(bx, by);
-        if !(0..1024).contains(&rx) || !(0..1024).contains(&ry) {
+        if self.climate_key(rx, ry).is_none() {
             return 1.0;
         }
         let Some(c) = self.climate_point(rx, ry) else { return 1.0 };
@@ -219,13 +215,10 @@ impl World {
         let mut l174 = sm * d;
         let mut sm = sm * e;
 
-        let rx1 = div_trunc(bx + 0x4000, 0x4000);
-        let ry1 = div_trunc(by + 0x4000, 0x4000);
-        let rx0 = div_trunc(bx - 0x4000, 0x4000);
-        let ry0 = div_trunc(by - 0x4000, 0x4000);
+        let (rx0, rx1, ry0, ry1) = self.climate_bounds(bx, by);
         // Here the warp stays in 16.16 fixed point instead of being truncated to a block.
-        let wx = noise(yd * 0.0005, 3423.0) * 3.0 * 256.0;
-        let wy = noise(xd * 0.0005, 23421.0) * 3.0 * 256.0;
+        let wx = noise(yd * 0.0005, 3423.0) * (self.climate_spacing() as f32 * (768.0 / 16384.0));
+        let wy = noise(xd * 0.0005, 23421.0) * (self.climate_spacing() as f32 * (768.0 / 16384.0));
         let qx64 = (wx * 65536.0) as i64 + (i64::from(bx) << 16);
         let qy64 = (wy * 65536.0) as i64 + (i64::from(by) << 16);
         let dist = |px: i32, py: i32| -> f32 {
@@ -253,7 +246,7 @@ impl World {
             for rx in rx0..=rx1 {
                 for ry in ry0..=ry1 {
                     let Some(p) = self.climate_point(rx, ry) else { continue };
-                    let mut w = (dist(p.x, p.y) - best_d) * 5e-08;
+                    let mut w = (dist(p.x, p.y) - best_d) * (5e-08 * self.climate_blend_factor());
                     if w > 1.0 {
                         w = 1.0;
                     }

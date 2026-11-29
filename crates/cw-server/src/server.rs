@@ -336,7 +336,8 @@ pub fn world_tick_with(ctx: &mut TickCtx<'_>, world: &mut World, entities: &mut 
         }
         // Region activation: the region of the climate point nearest to the player, once.
         let (bx, by) = ((p.pos[0] / 65536) as i32, (p.pos[1] / 65536) as i32);
-        let (rx, ry) = world.nearest_climate_region(bx, by);
+        let (rx, ry) = if world.campaign_terrain { (bx >> 14, by >> 14) }
+                       else { world.nearest_climate_region(bx, by) };
         if world.region(rx, ry).is_some_and(|r| !r.missions_active) {
             world.activate_region_missions(rx, ry, missions);
             if ctx.log_regions {

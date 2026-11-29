@@ -50,6 +50,10 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
         if !(f32_at(&e.0, 0x15c) > 0.0) {
             return false;
         }
+        // Old network snapshots can carry the dragon's former stun timer.
+        if crate::dragon::is_dragon(e) && i32_at(&e.0, 0x11c) > -3000 {
+            w32(&mut e.0, 0x11c, (-3000i32) as u32);
+        }
         (e.0[0x50], i32_at(&e.0, 0x11c))
     };
     // 0x005378a1: non-players accumulate idle time and run their behaviour list every 32 ms
