@@ -83,6 +83,7 @@ pub(super) struct Atlas {
     foundations: [[Foundation; 3]; 6],
     pub(super) towns: [Option<super::FrontierTown>; 5],
     moved_sites: Vec<(usize, [i32; 2])>,
+    river_relocations: Vec<(usize, Foundation)>,
     pub(super) landing_banks: [Option<[i32; 2]>; 2],
 }
 
@@ -180,7 +181,7 @@ fn survey(seed: i32) -> Atlas {
                     &used,
                     chapters[chapter].arena,
                     chapters[chapter].hub,
-                    false,
+                    Survey::Terrain,
                 );
                 used[slot] = site.zone;
                 chapters[chapter].dungeons[slot].zone = site.zone;
@@ -214,7 +215,7 @@ fn survey(seed: i32) -> Atlas {
                         &used,
                         chapters[c].arena,
                         chapters[c].hub,
-                        false,
+                        Survey::Terrain,
                     );
                     site.half_size = core;
                     dungeon.zone = site.zone;
@@ -251,7 +252,7 @@ fn survey(seed: i32) -> Atlas {
                     &used,
                     chapters[c].arena,
                     chapters[c].hub,
-                    true,
+                    Survey::Road,
                 );
                 site.half_size = core;
             }
@@ -261,13 +262,89 @@ fn survey(seed: i32) -> Atlas {
             }
         }
     }
+    // Reconstruct the published v6 coordinates before moving an inland dungeon
+    // off a river. Existing saves retain the encounters and loot at that address.
+    let mut river_relocations = Vec::new();
+    for (chapter, sites) in chapters.iter_mut().zip(&mut foundations) {
+        for (slot, site) in sites.iter_mut().enumerate() {
+            let dungeon = chapter.dungeons[slot];
+            if dungeon.chapter == 4
+                || crate::campaign_dungeon::village(dungeon.chapter, slot, dungeon.variant)
+            {
+                continue;
+            }
+            let extent = site.reserved_half_size;
+            if !approach::dry_setting(&world, dungeon, site.zone, extent) {
+                let replacement = choose(
+                    &mut world,
+                    dungeon,
+                    extent,
+                    biome_center(seed, dungeon.chapter),
+                    &chapter.dungeons.map(|d| d.zone),
+                    chapter.arena,
+                    chapter.hub,
+                    Survey::Inland(site),
+                );
+                if replacement.zone != site.zone {
+                    river_relocations.push((dungeon.chapter * 3 + slot, site.clone()));
+                    chapter.dungeons[slot].zone = replacement.zone;
+                    *site = replacement;
+                }
+            }
+            if (dungeon.chapter, slot) == (0, 2) && dungeon.variant != 1
+                && let Some((floor, _)) = approach::castle_floor(&world, site.zone, extent)
+            {
+                site.floor = floor;
+            }
+        }
+    }
     Atlas {
+        river_relocations,
         landing_banks: world.campaign_shores.landing_banks,
         moved_sites,
         chapters,
         foundations,
         towns,
     }
+}
+
+/// Previous dry-road edition, for rosters and reward containers on older saves.
+pub fn river_relocations(seed: i32) -> Vec<(usize, [i32; 2])> {
+    with_atlas(seed, |atlas| {
+        atlas
+            .river_relocations
+            .iter()
+            .map(|(id, f)| (*id, f.zone))
+            .collect()
+    })
+}
+
+/// Surface of the displaced foundation at absolute world block coordinates.
+/// Used to preserve a returning character's altitude relative to the old site.
+pub fn former_inland_floor(seed: i32, site: usize, x: i32, y: i32) -> Option<i32> {
+    with_atlas(seed, |atlas| {
+        let (_, old) = atlas.river_relocations.iter().find(|(id, _)| *id == site)?;
+        let [cx, cy] = old.zone.map(|z| z * 256 + 128);
+        Some(old.floor_at(x - cx, y - cy))
+    })
+}
+
+/// A saved traveller may be on the gate road in the neighbouring zone.
+pub fn former_inland_approach(seed: i32, site: usize, x: i32, y: i32) -> bool {
+    with_atlas(seed, |atlas| {
+        let Some((_, old)) = atlas.river_relocations.iter().find(|(id, _)| *id == site) else {
+            return false;
+        };
+        let [cx, cy] = old.zone.map(|z| z * 256 + 128);
+        // Survey stations are less than ten blocks apart. Overlapping
+        // fourteen-block circles include the path, its two banks and the
+        // last few steps onto the native ground beyond the final tread.
+        old.driveway.iter().any(|&[dx, dy, _]| {
+            let a = x.abs_diff(cx + dx);
+            let b = y.abs_diff(cy + dy);
+            a <= 14 && b <= 14 && a * a + b * b <= 14 * 14
+        })
+    })
 }
 
 /// Old central-zone roster sources needed by the one-time save migration.
@@ -456,6 +533,14 @@ impl Foundation {
     }
 }
 
+enum Survey<'a> {
+    Terrain,
+    Road,
+    // Keep the already reachable site if an unusually constrained biome has no
+    // second eligible location. Foundation construction protects its approach.
+    Inland(&'a Foundation),
+}
+
 fn choose(
     world: &mut World,
     dungeon: Dungeon,
@@ -464,8 +549,9 @@ fn choose(
     used: &[[i32; 2]; 3],
     arena: [i32; 2],
     hub: [i32; 2],
-    require_approach: bool,
+    survey: Survey<'_>,
 ) -> Foundation {
+    let require_approach = !matches!(survey, Survey::Terrain);
     let [ax, ay] = dungeon.zone;
     let biome = region(world.seeds.seed(), dungeon.chapter);
     let mut coarse = Vec::new();
@@ -579,6 +665,11 @@ fn choose(
                 if roads.contains_key(&zone) {
                     continue;
                 }
+                if matches!(survey, Survey::Inland(_))
+                    && !approach::dry_setting(world, dungeon, zone, extent)
+                {
+                    continue;
+                }
                 if let Some(road) = approach::driveway(world, dungeon, zone, extent) {
                     roads.insert(zone, road);
                     if roads.len() >= 18 {
@@ -686,7 +777,20 @@ fn choose(
         } else {
             0.0
         };
+        // A level stone complex on a dry hilltop can still force a tall front
+        // embankment. Score the uncovered road all the way to its native bank.
+        let approach_fill =
+            if matches!(survey, Survey::Inland(_)) && (dungeon.chapter, dungeon.slot) == (0, 2) {
+                let road = &roads[&zone];
+                let low = road.iter().map(|p| p[2]).min().unwrap();
+                let high = road.iter().map(|p| p[2]).max().unwrap();
+                let grade = heights[12];
+                (grade - low as f32).abs().max((grade - high as f32).abs()) * 2.0
+            } else {
+                0.0
+            };
         let score = terrain
+            + approach_fill
             + elevation
             + coarse_score * 0.2
             + ecology
@@ -711,6 +815,11 @@ fn choose(
     }
     // The last search includes the entire compact biome, retaining only hard
     // exclusions and separation from its other two landmarks.
+    if best.is_none()
+        && let Survey::Inland(previous) = survey
+    {
+        return previous.clone();
+    }
     let mut plan = best
         .unwrap_or_else(|| {
             panic!(

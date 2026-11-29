@@ -124,7 +124,8 @@ pub fn destinations(
             let cleared =
                 c < progress.chapter || (c == progress.chapter && progress.cleared & (1 << i) != 0);
             let village = cw_world::campaign_dungeon::village(c, i, dungeon.variant);
-            let open = village || access.is_open(c, i);
+            let open = cw_world::campaign_dungeon::guardian_open_on_arrival(c, i, dungeon.variant)
+                || access.is_open(c, i);
             let rooms_left = (!cleared && !open).then(|| {
                 let ordinary = cw_world::campaign_dungeon::room_count(c, i) - 1;
                 let required = cw_world::dungeon_access::required_room_visits(ordinary);
@@ -270,6 +271,17 @@ mod tests {
         record[72..].copy_from_slice(&1u32.to_le_bytes());
         world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&record).unwrap();
         assert!(label(&world).ends_with("Guardian door open"));
+    }
+
+    #[test]
+    fn guided_castle_has_an_open_guardian_marker_on_a_fresh_world() {
+        let mut world = cw_world::World::new(SEED);
+        world.progress.revealed = true;
+        let dungeon = chapters(SEED)[0].dungeons[2];
+        let guardian = cw_world::campaign_dungeon::guardian_position(&world, &dungeon);
+        let marks = destinations(&world, 0);
+        assert!(marks.iter().any(|m| m.symbol == Symbol::Guardian && m.position == guardian));
+        assert!(marks[2].label.as_deref().unwrap().ends_with("Guardian door open"));
     }
 
     #[test]

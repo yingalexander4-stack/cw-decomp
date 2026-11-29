@@ -67,3 +67,79 @@ fn cathedral_ground_is_prepared_before_native_features_in_either_zone_order() {
     }
     assert_eq!(worlds[0], worlds[1], "load order changed the approach");
 }
+
+#[test]
+fn ikodens_front_court_and_road_stand_on_a_dry_native_bank() {
+    let seed = campaign::SEED;
+    let d = campaign::chapters(seed)[0].dungeons[2];
+    let previous = [32807, 32809];
+    assert_eq!(d.variant, 0);
+    assert!(campaign::river_relocations(seed).contains(&(2, previous)));
+    assert_ne!(d.zone, previous);
+    let [ox, oy] = previous.map(|v| v * 256 + 128);
+    assert!(campaign::former_inland_approach(seed, 2, ox + 6, oy - 160));
+    assert!(!campaign::former_inland_approach(
+        seed,
+        2,
+        ox + 32,
+        oy - 160
+    ));
+    let [cx, cy] = d.center();
+    let [zx, zy] = d.zone;
+    let plan = foundation(seed, zx, zy).unwrap();
+    let threshold = plan.driveway[0][2];
+    assert!(
+        (plan.floor - threshold).abs() <= 8,
+        "castle earthworks bury the gate approach"
+    );
+    let mut world = World::new(seed);
+    let mut bank = std::collections::BTreeMap::new();
+    let mut carriageway = std::collections::BTreeMap::new();
+    for z in [zy - 1, zy] {
+        world.generate_zone_stages(zx, z, &mut |stage, zone| {
+            // Sample before and after laying the carriage track, across both
+            // sides of the zone boundary. A walkable road could still cut a
+            // five-block-deep trench into this otherwise gentle natural bank.
+            if matches!(stage, Stage::Decor2 | Stage::Full) {
+                let profile = if stage == Stage::Decor2 {
+                    &mut bank
+                } else {
+                    &mut carriageway
+                };
+                for y in -174..=-118 {
+                    if zone.contains(cx, cy + y) {
+                        profile.insert(y, ground_surface(zone, cx, cy + y));
+                    }
+                }
+            }
+            if stage != Stage::Terraces {
+                return;
+            }
+            // Include the two shoulders and the country beyond the last tread.
+            for y in -210..=-110 {
+                for x in -55..=55 {
+                    if !zone.contains(cx + x, cy + y) {
+                        continue;
+                    }
+                    let col = zone.column(cx + x, cy + y);
+                    assert!(
+                        !col.blocks.iter().any(|b| b[3] & 31 == 2),
+                        "river intersects Ikoden grounds at ({x},{y})"
+                    );
+                }
+            }
+        });
+    }
+    assert_eq!(carriageway.len(), 57);
+    let mut previous = None;
+    for (y, road) in carriageway {
+        assert!(
+            road.abs_diff(bank[&y]) <= 1,
+            "carriageway cuts or rises off its bank at y={y}"
+        );
+        if let Some(last) = previous {
+            assert!(road.abs_diff(last) <= 1, "step in the carriageway at y={y}");
+        }
+        previous = Some(road);
+    }
+}

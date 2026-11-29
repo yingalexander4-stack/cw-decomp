@@ -200,13 +200,14 @@ fn summit(b: &mut Builder<'_>, routes: &Roads) {
     }
 }
 
-pub(crate) fn dress(
+pub(in crate::campaign_dungeon) fn dress(
     b: &mut Builder<'_>,
     site: usize,
     room: usize,
     [x, y, z]: Point,
     [rx, ry]: [i32; 2],
     boss: bool,
+    branch: Option<crate::campaign_dungeon::treasury::Branch>,
 ) {
     let legacy = legacy_room_index(site / 3, site % 3, room);
     if site == 6 && (matches!(room, 2 | 4) || boss) {
@@ -236,6 +237,9 @@ pub(crate) fn dress(
         for sx in [-1, 1] {
             for sy in [-1, 1] {
                 let (xx, yy) = (x + sx * (rx - 2), y + sy * (ry - 6));
+                if branch.is_some_and(|wing| wing.reserves([xx, yy], [0, 3])) {
+                    continue;
+                }
                 for dy in -3..=3 {
                     if dy % 2 == 0 {
                         b.slab([xx, yy + dy, z + 1], [xx, yy + dy, z + 6], IRON);

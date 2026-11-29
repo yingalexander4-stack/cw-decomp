@@ -6,6 +6,8 @@ mod arrivals;
 mod camera;
 #[path = "biome_campaign/routes.rs"]
 mod routes;
+#[path = "biome_campaign/treasure_branches.rs"]
+mod treasure_branches;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
@@ -171,7 +173,7 @@ fn walk_ground(
     reached
 }
 
-/// Inspect actual generated voxels with the doors closed and open. Returns one
+/// Inspect the generated floors on arrival and after any guardian gate opens. Returns one
 /// reachable position per combat room at which a living player can discover it.
 fn check_layout(
     zone: &mut cw_world::zone::Zone,
@@ -182,15 +184,16 @@ fn check_layout(
     let mut visits = vec![None; ordinary_rooms];
     let arrival = campaign_dungeon::arrival(zone, dungeon).map(|p| (p >> 16) as i32);
     assert_eq!([arrival[0], arrival[1]], dungeon.entrance());
-    let closed = reachable_floor(zone, arrival);
+    let on_arrival = reachable_floor(zone, arrival);
     let village = campaign_dungeon::village(chapter, slot, dungeon.variant);
+    let immediate = campaign_dungeon::guardian_open_on_arrival(chapter, slot, dungeon.variant);
     let unlocked;
-    let open = if village {
+    let open = if immediate {
         assert!(
             !campaign_dungeon::set_boss_gate(zone, false),
-            "village square must stay open"
+            "the guardian must stay accessible"
         );
-        &closed
+        &on_arrival
     } else {
         assert!(campaign_dungeon::set_boss_gate(zone, true));
         unlocked = reachable_floor(zone, arrival);
@@ -243,15 +246,15 @@ fn check_layout(
         let [x, y, z] = feet;
         let label = format!("room {room}, spawn ({}, {}, {z})", x - cx, y - cy);
         if boss_room {
-            if closed.contains(&feet) != village || !open.contains(&feet) {
+            if on_arrival.contains(&feet) != immediate || !open.contains(&feet) {
                 faults.push(format!(
-                    "{label} guardian reachable closed={} opened={}",
-                    closed.contains(&feet),
+                    "{label} guardian reachable on arrival={} opened={}",
+                    on_arrival.contains(&feet),
                     open.contains(&feet)
                 ));
             }
-        } else if !closed.contains(&feet) {
-            faults.push(format!("{label} unreachable with doors closed"));
+        } else if !on_arrival.contains(&feet) {
+            faults.push(format!("{label} unreachable on arrival"));
         } else if campaign_dungeon::visit_room(zone, chapter, slot, pos) == Some(room) {
             visits[room] = Some(pos);
         }
@@ -308,7 +311,7 @@ fn check_layout(
             faults.push(format!("room {room} has no furnishings at its floor"));
         }
     }
-    check_encounters(zone, dungeon, &closed, &mut faults);
+    check_encounters(zone, dungeon, &on_arrival, &mut faults);
     assert_eq!(ordinary, campaign_dungeon::sentry_count(chapter, slot));
     assert_eq!(attendants, campaign_dungeon::attendant_count(chapter, slot, dungeon.variant));
     assert_eq!(guardians, 1);
@@ -1045,9 +1048,9 @@ fn run_campaign(seed: i32) {
                 (0..campaign_dungeon::guard_count(chapter, slot, room))
                     .map(move |member| campaign_dungeon::guard_id(chapter, slot, room, member))
             };
-            let village = campaign_dungeon::village(chapter, slot, dungeon.variant);
+            let immediate = campaign_dungeon::guardian_open_on_arrival(chapter, slot, dungeon.variant);
             assert!(party.entities.contains_key(&boss));
-            assert_eq!(world.guardian_is_sealed(boss), !village);
+            assert_eq!(world.guardian_is_sealed(boss), !immediate);
             for room in 0..visits.len() {
                 assert!(
                     ids(room).all(|id| party.entities.contains_key(&id)),
@@ -1055,7 +1058,7 @@ fn run_campaign(seed: i32) {
                     dungeon.name
                 );
             }
-            if village {
+            if immediate {
                 assert_eq!(
                     campaign_dungeon::defeated_sentries(world.zone(x, y).unwrap(), chapter, slot),
                     0
@@ -1237,7 +1240,7 @@ fn the_oasis_bridge_guardian_is_a_checkpoint_from_the_first_visit() {
         campaign_dungeon::defeated_sentries(world.zone(zx, zy).unwrap(), 1, 0),
         0
     );
-    // The adjacent expedition's pyramid still requires the normal exploration and combat checks.
+    // The adjacent guided pyramid also admits the player on arrival.
     let pyramid = campaign_dungeon::boss_id(1, 2);
-    assert!(world.guardian_is_sealed(pyramid));
+    assert!(!world.guardian_is_sealed(pyramid));
 }

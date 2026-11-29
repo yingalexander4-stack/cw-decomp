@@ -833,20 +833,24 @@ pub fn terrain_save_name(seed: i32, name: &str, stock_terrain: bool) -> String {
 pub const COMPACT_LAYOUT_VISITED: u32 = 1 << 31;
 pub const REGIONAL_LAYOUT_VISITED: u32 = 1 << 30;
 pub const LANDMARK_LAYOUT_VISITED: u32 = 1 << 29;
+pub const INLAND_LAYOUT_VISITED: u32 = 1 << 28;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SavedLayout {
     BeforeCompact,
     Compact,
     Regional,
+    Landmark,
     #[default]
     Current,
 }
 
 impl SavedLayout {
     pub fn from_discoveries(flags: u32) -> Self {
-        if flags & LANDMARK_LAYOUT_VISITED != 0 {
+        if flags & INLAND_LAYOUT_VISITED != 0 {
             Self::Current
+        } else if flags & LANDMARK_LAYOUT_VISITED != 0 {
+            Self::Landmark
         } else if flags & REGIONAL_LAYOUT_VISITED != 0 {
             Self::Regional
         } else if flags & COMPACT_LAYOUT_VISITED != 0 {
@@ -975,6 +979,35 @@ fn restore_regional_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
     world.zone(nx, ny).map_or(pos, |dest| cw_world::campaign_dungeon::arrival(dest, &dungeon))
 }
 
+/// A traveler saved in a landmark that moved inland resumes at its new gate.
+fn restore_inland_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
+    use cw_world::{campaign, campaign_dungeon};
+    let seed = world.seeds.seed();
+    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    for (site, old_zone) in campaign::river_relocations(seed) {
+        let on_road = campaign::former_inland_approach(seed, site, x, y);
+        if !on_road && [x >> 8, y >> 8] != old_zone {
+            continue;
+        }
+        let dungeon = campaign::chapters(seed)[site / 3].dungeons[site % 3];
+        let former = campaign::Dungeon { zone: old_zone, ..dungeon };
+        if !on_road && !campaign_dungeon::contains(&former, site / 3, site % 3, x, y) {
+            continue;
+        }
+        // Preserve a high-flying dragon's position above the former buildings.
+        if let Some(floor) = campaign::former_inland_floor(seed, site, x, y)
+            && z <= floor + 60
+        {
+            let [zx, zy] = dungeon.zone;
+            world.generate_zone(zx, zy);
+            if let Some(zone) = world.zone(zx, zy) {
+                return campaign_dungeon::arrival(zone, &dungeon);
+            }
+        }
+    }
+    restore_dungeon_position(world, pos)
+}
+
 /// A character saved in an earlier floor plan can resume inside new masonry.
 fn restore_dungeon_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
     let [x, y, z] = pos.map(|v| (v >> 16) as i32);
@@ -1023,6 +1056,7 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
                 if p == pos { restore_regional_position(&mut world, p) } else { p }
             }
             SavedLayout::Compact | SavedLayout::Regional => restore_regional_position(&mut world, pos),
+            SavedLayout::Landmark => restore_inland_position(&mut world, pos),
             SavedLayout::Current => restore_dungeon_position(&mut world, pos),
         })
     };
@@ -1141,12 +1175,35 @@ mod tests {
     }
 
     #[test]
+    fn an_ikoden_player_moves_with_the_castle_once() {
+        use cw_world::{campaign, campaign_dungeon};
+        let seed = campaign::SEED;
+        let mut world = World::new(seed);
+        let castle = campaign::chapters(seed)[0].dungeons[2];
+        let former = campaign::river_relocations(seed).into_iter().find(|(site, _)| *site == 2).unwrap().1;
+        assert_ne!(former, castle.zone);
+        let [x, y] = former.map(|v| v * 256 + 128);
+        let floor = campaign::former_inland_floor(seed, 2, x, y).unwrap();
+        let pos = |height| [x, y, height].map(|v| (i64::from(v) << 16) + 32768);
+        let flying = pos(floor + 95);
+        assert_eq!(restore_inland_position(&mut world, flying), flying);
+        let restored = restore_inland_position(&mut world, pos(floor + 1));
+        let [zx, zy] = castle.zone;
+        assert_eq!(restored, campaign_dungeon::arrival(world.zone(zx, zy).unwrap(), &castle));
+        // The former approach crosses the zone edge south of the castle.
+        let road = [x + 6, y - 160, floor + 1].map(|v| (i64::from(v) << 16) + 32768);
+        assert_eq!(restore_inland_position(&mut world, road), restored);
+        assert_eq!(restore_dungeon_position(&mut world, pos(floor + 1)), pos(floor + 1));
+    }
+
+    #[test]
     fn travelers_inside_a_rebuilt_dungeon_resume_at_its_gate_once() {
         use cw_world::{campaign::CHAPTERS, zone::Zone};
         assert_eq!(SavedLayout::from_discoveries(0b1011), SavedLayout::BeforeCompact);
         assert_eq!(SavedLayout::from_discoveries(COMPACT_LAYOUT_VISITED | 0b1011), SavedLayout::Compact);
         assert_eq!(SavedLayout::from_discoveries(REGIONAL_LAYOUT_VISITED | 0b1011), SavedLayout::Regional);
-        assert_eq!(SavedLayout::from_discoveries(LANDMARK_LAYOUT_VISITED | 0b1011), SavedLayout::Current);
+        assert_eq!(SavedLayout::from_discoveries(LANDMARK_LAYOUT_VISITED | 0b1011), SavedLayout::Landmark);
+        assert_eq!(SavedLayout::from_discoveries(INLAND_LAYOUT_VISITED | 0b1011), SavedLayout::Current);
         let mut world = World::new(cw_world::campaign::SEED);
         let pos = |[x, y]: [i32; 2], z: i64| [i64::from(x) << 16, i64::from(y) << 16, z << 16];
         let first = pos(CHAPTERS[0].hub, 13);

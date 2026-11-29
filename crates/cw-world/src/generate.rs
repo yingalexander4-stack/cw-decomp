@@ -341,10 +341,10 @@ impl World {
         drop(heights);
         zone.record = self.region(rx, ry).expect("region exists").zones[((zx & 63) * 64 + (zy & 63)) as usize];
         on_stage(Stage::NativeTerrain, &zone);
-        let earthworks = foundation.as_ref().map_or_else(Vec::new, |site| {
+        let earthworks = foundation.as_ref().map_or_else(Default::default, |site| {
             crate::campaign_dungeon::prepare_ground(self.seeds.seed(), &mut zone, site)
         });
-        let grade_at = |x: i32, y: i32| earthworks.get(((x & 255) + (y & 255) * 256) as usize).copied().unwrap_or(0);
+        let grade_at = |x: i32, y: i32| earthworks.shifts.get(((x & 255) + (y & 255) * 256) as usize).copied().unwrap_or(0);
         on_stage(Stage::Terrain, &zone);
 
         // Positions of placed features (the `std::list` at generateZone's local_137c), in 16.16
@@ -562,6 +562,7 @@ impl World {
                 }
             }
         }
+        earthworks.finish_riverbanks(&mut zone, &mut terraces);
         on_stage(Stage::Terraces, &zone);
         if zone.record.kind == 3 || zone.record.kind == 5 {
             let (style, special) = if zone.record.kind == 3 { (i32::from(zone.record.sub), false) } else { (3, true) };

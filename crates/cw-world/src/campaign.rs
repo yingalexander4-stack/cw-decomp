@@ -4,6 +4,7 @@
 mod siting;
 mod towns;
 pub(crate) use siting::{Foundation, foundation, moved_sites, SHOULDER};
+pub use siting::{former_inland_approach, former_inland_floor, river_relocations};
 pub(crate) use towns::FrontierTown;
 
 pub(crate) fn landing_banks(seed: i32) -> [Option<[i32; 2]>; 2] {

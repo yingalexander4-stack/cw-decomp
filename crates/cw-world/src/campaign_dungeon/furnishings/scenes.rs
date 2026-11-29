@@ -280,7 +280,7 @@ pub(super) fn dress(
             boss,
         );
         if closed {
-            dress_walls(b, site, room, center, radii, alignment, shape);
+            dress_walls(b, site, room, center, radii, alignment, space);
         }
     }
     // Several village stations can share a single street. Keep their busiest
@@ -491,8 +491,9 @@ fn dress_walls(
     [cx, cy, z]: [i32; 3],
     radii: [i32; 2],
     alignment: usize,
-    shape: RoomShape,
+    space: &FurnishingSpace,
 ) {
+    let shape = space.shape;
     let chapter = site / 3;
     // Burial chambers use glazed masonry rather than cloth. Fortresses fly
     // swallowtailed colors; watch posts hang a single small banner.
@@ -503,6 +504,14 @@ fn dress_walls(
             continue;
         };
         let yaw = (side as i32 + 1) % 4;
+        if space.branch.is_some_and(|wing| (-4..=4).any(|u| {
+            let t = along + u;
+            let normal = shape.wall_depth(radii, side, t);
+            let [dx, dy] = rot(t, -normal, yaw);
+            wing.reserves([cx + dx, cy + dy], [0, 0])
+        })) {
+            continue;
+        }
         let ground = if glazed { b.t.trim } else { b.t.accent };
         let top = if site == 13 { 5 } else { 7 };
         for (row, line) in CRESTS[chapter].iter().enumerate() {

@@ -64,17 +64,24 @@ impl Players {
 }
 
 #[test]
-fn a_future_village_requires_a_live_dragon_and_can_be_cleared_again_normally() {
+fn future_open_guardians_can_be_practised_then_cleared_again_normally() {
+    // Seed 26879 has both an oasis village and a guided pyramid in the desert.
+    for slot in [0, 2] {
+        practice_open_guardian(slot);
+    }
+}
+
+fn practice_open_guardian(slot: usize) {
     let mut world = World::new(SEED);
     world.has_name = true;
     world.attach_save(cw_formats::SaveDb::in_memory().unwrap());
-    let site = campaign::chapters(SEED)[1].dungeons[0];
-    assert!(dungeon::village(1, 0, site.variant));
+    let site = campaign::chapters(SEED)[1].dungeons[slot];
+    assert!(dungeon::guardian_open_on_arrival(1, slot, site.variant));
     let [x, y] = site.zone;
     world.generate_zone(x, y);
     let arrival = dungeon::arrival(world.zone(x, y).unwrap(), &site);
-    let boss = dungeon::boss_id(1, 0);
-    let guard = dungeon::guard_id(1, 0, 0, 0);
+    let boss = dungeon::boss_id(1, slot);
+    let guard = dungeon::guard_id(1, slot, 0, 0);
     let mut players = Players::default();
     players.arrive(&mut world, 2, 2, arrival);
     assert!(!players.alive(boss));
@@ -84,7 +91,7 @@ fn a_future_village_requires_a_live_dragon_and_can_be_cleared_again_normally() {
     assert!(players.alive(boss));
     assert!(players.strike(&mut world, boss, 2).hits.is_empty());
     let items = world.zone(x, y).unwrap().items.len();
-    for id in [guard, boss] {
+    for id in [boss, guard] {
         let out = players.strike(&mut world, 1, id);
         assert_eq!(out.kills.len(), 1);
         assert_eq!(out.kills[0].0[0x14..0x18], [0; 4]);
@@ -93,7 +100,7 @@ fn a_future_village_requires_a_live_dragon_and_can_be_cleared_again_normally() {
     assert_eq!(world.zone(x, y).unwrap().items.len(), items);
     assert_eq!(world.progress, Default::default());
     assert_eq!(
-        dungeon::defeated_sentries(world.zone(x, y).unwrap(), 1, 0),
+        dungeon::defeated_sentries(world.zone(x, y).unwrap(), 1, slot),
         0
     );
     world.save_zone(world.zone(x, y).unwrap()).unwrap();
@@ -116,7 +123,7 @@ fn a_future_village_requires_a_live_dragon_and_can_be_cleared_again_normally() {
     assert!(!world.has_dragon_dungeons());
     assert!(players.alive(boss));
     assert_eq!(players.strike(&mut world, 2, boss).kills.len(), 1);
-    assert_eq!(world.progress.cleared, 1);
+    assert_eq!(world.progress.cleared, 1 << slot);
 }
 
 #[test]
@@ -193,12 +200,12 @@ fn outlying_village_watch_shares_one_visit_and_saves_in_its_home_zone() {
 
 #[test]
 fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kills() {
-    let mut world = World::new(SEED);
+    let mut world = World::new(0);
     world.has_name = true;
     world.attach_save(cw_formats::SaveDb::in_memory().unwrap());
-    let (c, s) = (2, 0);
-    let d = campaign::chapters(SEED)[c].dungeons[s];
-    assert!(!dungeon::village(c, s, d.variant));
+    let (c, s) = (2, 1);
+    let d = campaign::chapters(0)[c].dungeons[s];
+    assert!(!dungeon::guardian_open_on_arrival(c, s, d.variant));
     let [x, y] = d.zone;
     world.generate_zone(x, y);
     let zone = world.zone(x, y).unwrap();
@@ -216,7 +223,7 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     let boss = dungeon::boss_id(c, s);
     let attendant = zone.spawns.iter().find(|a|
         a.id() != boss && dungeon::guardian_room_site(a.id()) == Some((c, s))
-    ).expect("mountain hold has a sentry guarding its captain").id();
+    ).expect("Twin Lodges has retainers guarding its chief").id();
     assert!(!dungeon::is_sentry(attendant));
     let mut party = Players::default();
     party.arrive(&mut world, 1, cw_world::dragon::ENTITY, arrival);
@@ -268,7 +275,7 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
         .into_inner()
         .unwrap();
     drop(world);
-    let mut normal = World::new(SEED);
+    let mut normal = World::new(0);
     normal.has_name = true;
     normal.attach_save(db);
     assert_eq!(normal.progress, Default::default());
@@ -390,10 +397,10 @@ fn vault_guardian_and_attendants_live_at_their_posts_before_the_door_opens() {
         std::array::from_fn(|i| i64::from_le_bytes(actor.0[i * 8..i * 8 + 8].try_into().unwrap()))
     };
 
-    let mut world = World::new(SEED);
-    let (chapter, slot) = (2, 0);
+    let mut world = World::new(0);
+    let (chapter, slot) = (2, 1);
     world.progress.chapter = chapter;
-    let dungeon = campaign::chapters(SEED)[chapter].dungeons[slot];
+    let dungeon = campaign::chapters(0)[chapter].dungeons[slot];
     let [x, y] = dungeon.zone;
     world.generate_zone(x, y);
     let zone = world.zone(x, y).unwrap();

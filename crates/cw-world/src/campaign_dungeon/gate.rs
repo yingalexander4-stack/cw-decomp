@@ -36,6 +36,7 @@ pub struct SiteGeometry {
     open: bool,
     /// This shard belongs to an open settlement with a chief in the central square.
     pub village: bool,
+    pub treasure_branch: Option<super::TreasureBranch>,
 }
 
 impl SiteGeometry {
@@ -103,6 +104,7 @@ pub(super) fn record_outskirts(
             footprint: marked,
             doors: [true; 4],
             open: true,
+            treasure_branch: None,
             village: true,
             rooms: Vec::new(),
             radii: Vec::new(),
@@ -194,6 +196,7 @@ impl Builder<'_> {
             footprint: self.marked.take().unwrap_or_default(),
             doors: [true; 4],
             open: true,
+            treasure_branch: None,
             village: false,
         }));
     }
@@ -205,6 +208,9 @@ pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
     let Some(geometry) = zone.campaign_site.as_deref_mut() else {
         return false;
     };
+    let (chapter, slot) = geometry.site;
+    // A saved or replicated progress bit only controls progression-gated vaults.
+    let open = open || super::guardian_open_on_arrival(chapter, slot, geometry.variant);
     if geometry.village || geometry.open == open {
         return false;
     }
@@ -341,9 +347,11 @@ mod tests {
             lots: Vec::new(),
         };
         let doors = [true, false, false, true];
-        builder.guardian_chamber(4, 1, 0, &stations, doors);
+        builder.guardian_chamber(4, 1, 1, &stations, doors);
         builder.finish_site(4, 1, &stations, 0);
-        builder.zone.campaign_site.as_mut().unwrap().doors = doors;
+        let geometry = builder.zone.campaign_site.as_mut().unwrap();
+        geometry.variant = 1;
+        geometry.doors = doors;
         assert!(set_boss_gate(&mut zone, false));
         assert!(!set_boss_gate(&mut zone, false));
         let [cx, cy, z] = zone.campaign_site.as_ref().unwrap().gate_center;

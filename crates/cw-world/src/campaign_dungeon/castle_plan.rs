@@ -8,6 +8,8 @@ use super::{
 };
 use crate::surface::{Block, Finish};
 
+use std::collections::HashSet;
+
 type Point = [i32; 3];
 // Floor centre, half-width, half-depth. The last room is the existing guardian.
 type Ward = (Point, [i32; 2]);
@@ -62,6 +64,40 @@ const ABBEY: [Ward; 10] = [
 fn wards(variant: usize) -> &'static [Ward; 10] {
     [&HIGH_KEEP, &WATER_KEEP, &HILL_KEEP, &ABBEY][variant]
 }
+/// Soil supports the inhabited ranges and their connecting galleries. Empty
+/// corners outside the keep belong to the hillside. The low approach reaches
+/// the front ward from the surveyed road, including the gate towers.
+pub(super) fn foundation_distance(variant: usize, x: i32, y: i32) -> f32 {
+    let wards = wards(variant);
+    let distance = |xmin: i32, ymin: i32, xmax: i32, ymax: i32| {
+        let dx = (xmin - x).max(x - xmax).max(0);
+        let dy = (ymin - y).max(y - ymax).max(0);
+        dx * dx + dy * dy
+    };
+    let approach = -super::entrance_offset(0, 2, variant);
+    let mut nearest = distance(-10, approach - 6, 10, wards[0].0[1]);
+    for &([cx, cy, _], [rx, ry]) in wards {
+        nearest = nearest.min(distance(cx - rx - 5, cy - ry - 5, cx + rx + 5, cy + ry + 5));
+    }
+    if nearest == 0 {
+        return 0.;
+    }
+    let link = |from: Ward, to: Ward| {
+        let f = face(from.0, to.0);
+        let [dx, dy] = AXES[f];
+        let ax = from.0[0] + dx * from.1[0];
+        let ay = from.0[1] + dy * from.1[1];
+        let bx = to.0[0] - dx * to.1[0];
+        let by = to.0[1] - dy * to.1[1];
+        distance(ax.min(bx) - 11, ay.min(by) - 11, ax.max(bx) + 11, ay.max(by) + 11)
+    };
+    for pair in wards.windows(2) {
+        nearest = nearest.min(link(pair[0], pair[1]));
+    }
+    nearest = nearest.min(link(wards[5], wards[8]));
+    (nearest as f32).sqrt()
+}
+
 pub(super) fn station(variant: usize, room: usize) -> Point {
     wards(variant)[room].0
 }
@@ -133,6 +169,7 @@ fn gallery(
     direction: usize,
     variant: usize,
     entrance: bool,
+    reserved: &mut HashSet<[i32; 2]>,
 ) -> Vec<[i32; 2]> {
     let axis = direction % 2;
     let other = 1 - axis;
@@ -165,6 +202,7 @@ fn gallery(
             let mut tile = p;
             tile[other] += side;
             let [x, y] = tile;
+            reserved.insert(tile);
             // Lap both shoulders across oblique treads so the cloister has
             // no sidesteps between successive piers.
             let jamb = side <= -half - 1 + jog.max(0) || side >= half + 1 + jog.min(0);
@@ -255,7 +293,11 @@ pub(super) fn covered(variant: usize, room: usize) -> bool {
         }
 }
 
-pub(super) fn build(b: &mut Builder<'_>, variant: usize) -> (Vec<Hall>, Vec<[i32; 2]>) {
+pub(super) fn build(
+    b: &mut Builder<'_>,
+    variant: usize,
+    reserved: &mut HashSet<[i32; 2]>,
+) -> (Vec<Hall>, Vec<[i32; 2]>) {
     let mut halls: Vec<Hall> = wards(variant)
         .iter()
         .map(|&(center, radii)| Hall {
@@ -289,7 +331,7 @@ pub(super) fn build(b: &mut Builder<'_>, variant: usize) -> (Vec<Hall>, Vec<[i32
     }
     // The hall pass drills level door landings. Lay the ascending gallery after
     // it so a threshold on an upper terrace cannot replace a lower stair tread.
-    let entry = gallery(b, approach, mouth(&halls[0], 3), 1, variant, true);
+    let entry = gallery(b, approach, mouth(&halls[0], 3), 1, variant, true, reserved);
     for (from, to, f) in links {
         gallery(
             b,
@@ -298,6 +340,7 @@ pub(super) fn build(b: &mut Builder<'_>, variant: usize) -> (Vec<Hall>, Vec<[i32
             f,
             variant,
             false,
+            reserved,
         );
     }
     (halls, entry)
@@ -373,6 +416,11 @@ pub(super) fn upper_works(b: &mut Builder<'_>, variant: usize, halls: &[Hall]) {
                     } else {
                         eave + pitch / 2
                     };
+                    // The round choir cuts across the hip of the roof. Its curved
+                    // wall follows that rising edge all the way to the tiles.
+                    if boundary && height > eave + 1 {
+                        b.slab([x, y, z + eave + 1], [x, y, z + height - 1], stone);
+                    }
                     b.put(x, y, z + height, if boundary { trim } else { roof });
                 } else if boundary && along.rem_euclid(9) == 0 {
                     b.put(x, y, z + eave, trim);
@@ -387,6 +435,9 @@ pub(super) fn upper_works(b: &mut Builder<'_>, variant: usize, halls: &[Hall]) {
             for side in [-1, 1] {
                 turret(b, [cx + side * 17, front, z], 5, 22, roof, variant == 3);
             }
+        }
+        if roofed && shape == RoomShape::Rectangle {
+            trusses(b, h, variant, eave);
         }
         if roofed && !boss && shape == RoomShape::Rectangle {
             // Ridge louvres over the hearths split the long pitched halls. The
@@ -478,6 +529,89 @@ pub(super) fn upper_works(b: &mut Builder<'_>, variant: usize, halls: &[Hall]) {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Tie beams carry the roof and the lighting above the fighting floor.
+fn trusses(b: &mut Builder<'_>, hall: &Hall, variant: usize, eave: i32) {
+    let [cx, cy, z] = hall.center;
+    let [rx, ry] = hall.radii;
+    let length = rx.max(ry);
+    let half_span = rx.min(ry);
+    let timber = Finish::Planks.apply([105, 77, 57, 1]);
+    let iron = Finish::Iron.apply([71, 72, 74, 1]);
+    let brass = [174, 135, 73, 1];
+    let local = |along, across, high| {
+        if rx >= ry {
+            [cx + along, cy + across, z + high]
+        } else {
+            [cx + across, cy + along, z + high]
+        }
+    };
+    let tie = eave - 1;
+    // Keep the space between the main roof trusses roughly constant in long halls.
+    let bays = (2 * length / 18).max(2);
+    for index in 1..bays {
+        let along = -length + 2 * length * index / bays;
+        for offset in 0..=1 {
+            b.slab(
+                local(along + offset, -half_span, tie),
+                local(along + offset, half_span, tie + 1),
+                timber,
+            );
+            for side in [-1, 1] {
+                for setback in 1..=5 {
+                    let [x, y, height] = local(
+                        along + offset,
+                        side * (half_span - setback),
+                        tie - 6 + setback,
+                    );
+                    b.slab([x, y, height], [x, y, height + 1], timber);
+                }
+            }
+        }
+        if index % 2 == 1 {
+            // An octagonal wheel of candles on a forged cross and a central chain.
+            b.slab(local(along, 0, tie - 4), local(along, 0, tie - 1), iron);
+            let wheel = tie - 4;
+            b.slab(local(along - 3, 0, wheel), local(along + 3, 0, wheel), iron);
+            b.slab(local(along, -3, wheel), local(along, 3, wheel), iron);
+            for x in -3i32..=3 {
+                for y in -3i32..=3 {
+                    let rim = x.abs().max(y.abs()) == 3 && x.abs() + y.abs() <= 4
+                        || x.abs() == 2 && y.abs() == 2;
+                    if rim {
+                        let [xx, yy, zz] = local(along + x, y, wheel);
+                        b.put(xx, yy, zz, brass);
+                        if x == 0 || y == 0 {
+                            b.put(xx, yy, zz + 1, b.t.light);
+                        }
+                    }
+                }
+            }
+            b.emitter(local(along, 0, wheel + 1), 0x0d, 0., 0.);
+        } else {
+            // Short split-tailed household colours hang on either side of the aisle.
+            let dye = [
+                [64, 84, 139, 1],
+                [52, 106, 111, 1],
+                [146, 77, 55, 1],
+                [102, 74, 109, 1],
+            ][variant];
+            for side in [-1, 1] {
+                let near = half_span * side / 2;
+                for fringe in -2i32..=2 {
+                    let bottom = tie - 6 + i32::from(fringe == 0);
+                    b.slab(
+                        local(along, near + fringe, bottom),
+                        local(along, near + fringe, tie - 1),
+                        dye,
+                    );
+                    let [x, y, high] = local(along, near + fringe, tie - 3);
+                    b.put(x, y, high, brass);
                 }
             }
         }

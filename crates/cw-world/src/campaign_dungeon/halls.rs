@@ -751,9 +751,10 @@ impl Builder<'_> {
         room: usize,
         hall: &Hall,
         boss: bool,
+        branch: Option<super::treasury::Branch>,
     ) {
         if variant == 3 && (6..=8).contains(&site) {
-            super::sand_ice::snow_extra::dress(self, site, room, hall.center, hall.radii, boss);
+            super::sand_ice::snow_extra::dress(self, site, room, hall.center, hall.radii, boss, branch);
         }
         if enclosed(site, variant, room) {
             walls::dress(self, site, variant, room, hall, boss);
@@ -767,6 +768,7 @@ impl Builder<'_> {
             hall.radii,
             hall.doors,
             boss,
+            branch,
         );
         let shape = RoomShape::at(site, variant, room);
         if site == 2 && !super::castle_plan::covered(variant, room) {

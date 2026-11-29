@@ -139,6 +139,10 @@ impl Passages {
         }
     }
 
+    pub(super) fn footprint(&self) -> HashSet<[i32; 2]> {
+        self.floors.iter().map(|&[x, y, _]| [x, y]).collect()
+    }
+
     pub(super) fn record(&mut self, x: i32, y: i32, z: i32) {
         self.floors.insert([x, y, z]);
     }

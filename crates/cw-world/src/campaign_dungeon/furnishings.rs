@@ -1,5 +1,7 @@
 //! Furnish the edges of an encounter according to what the room or work site is used for.
 //! The centre and door approaches belong to the patrols and the party.
+mod hall_bays;
+mod castle;
 mod landmarks;
 mod scenes;
 
@@ -47,7 +49,9 @@ enum Joinery {
     Chart,
     Relief,
     Tableau(scenes::Tableau),
+    Bay(hall_bays::Fitting),
     Landmark(landmarks::Feature),
+    Castle(castle::Fitting),
 }
 
 const BED: Object = Object::Native(0x13, [2., 3., 1.]);
@@ -170,13 +174,15 @@ impl Group {
 
 fn activity(site: usize, variant: usize, room: usize, enclosed: bool, boss: bool) -> [Group; 3] {
     use Group::*;
-    if site == 2 && !super::castle_plan::covered(variant, room) {
+    if site == 2 && boss {
         return match variant {
-            1 => [Casks, Yard, Armory],  // Stores on an island quay.
-            3 => [Garden, Yard, Votive], // Cloister green.
-            _ if room % 2 == 0 => [Armory, Stores, Yard],
-            _ => [Forge, Armory, Stocks],
+            1 => [Charts, Audience, Stocks],
+            3 => [Votive, Audience, Scrivener],
+            _ => [Audience, Armory, Scrivener],
         };
+    }
+    if site == 2 {
+        return castle::ward(variant, room).groups();
     }
     if super::village(site / 3, site % 3, variant) {
         return match (site, boss) {
@@ -287,6 +293,8 @@ impl Object {
         match self {
             Self::Native(_, size) => size,
             Self::Built(Joinery::Tableau(v)) => v.size(),
+            Self::Built(Joinery::Castle(v)) => v.size(),
+            Self::Built(Joinery::Bay(v)) => v.size(),
             Self::Built(Joinery::Landmark(landmarks::Feature::Drum)) => [9., 3., 6.],
             Self::Built(Joinery::Landmark(_)) => [11., 3., 6.],
             Self::Built(Joinery::Relief) => [1., 1., 3.],
@@ -325,8 +333,10 @@ fn joinery(b: &mut Builder<'_>, form: Joinery, [x, y, z]: [i32; 3], yaw: i32, si
         );
     };
     match form {
+        Joinery::Bay(v) => v.build(&mut box_at, stone, cloth),
         Joinery::Tableau(v) => scenes::assemble(v, &mut box_at, site, stone, cloth),
         Joinery::Landmark(v) => landmarks::build(v, &mut box_at, stone, cloth),
+        Joinery::Castle(v) => castle::build(v, &mut box_at, stone, cloth),
         Joinery::Relief => {
             box_at(0, 0, 0, 0, 0, 0, stone);
             box_at(0, 0, 1, 0, 0, 1, BRASS);
@@ -418,6 +428,7 @@ struct FurnishingSpace {
     patrols: Vec<([i32; 3], [i32; 2])>,
     door_radius: i32,
     gallery_doors: [bool; 4],
+    branch: Option<super::treasury::Branch>,
 }
 
 /// Check the entire support and body before placing an object, including native
@@ -430,6 +441,9 @@ fn fits(
     space: &FurnishingSpace,
 ) -> bool {
     let [rx, ry] = half_size(obj.size(), yaw).map(|h| (h + 0.499).floor() as i32);
+    if space.branch.is_some_and(|wing| wing.reserves([pos[0], pos[1]], [rx, ry])) {
+        return false;
+    }
     let [dx, dy] = [pos[0] - space.center[0], pos[1] - space.center[1]];
     // The approach is a full-width continuation of the gallery. A prop on an
     // adjoining wall (or a concave return) can intrude into that approach too.
@@ -557,6 +571,7 @@ pub(super) fn furnish(
     radii: [i32; 2],
     doors: [bool; 4],
     boss: bool,
+    branch: Option<super::treasury::Branch>,
 ) {
     let enclosed = super::halls::enclosed(site, variant, room);
     let groups = activity(site, variant, room, enclosed, boss);
@@ -602,11 +617,17 @@ pub(super) fn furnish(
         (super::halls::door_radius(site, variant), doors)
     };
     let space = FurnishingSpace {
-        shape, center, radii, patrols: clear, door_radius, gallery_doors,
+        shape, center, radii, patrols: clear, door_radius, gallery_doors, branch,
     };
     let featured = landmarks::featured(site, variant, room);
     if featured {
         landmarks::furnish(b, site, variant, center, radii, doors, &space);
+    }
+    if enclosed && !boss && !village {
+        hall_bays::furnish(b, site, variant, room, &space);
+    }
+    if site == 2 {
+        castle::furnish(b, variant, room, &space);
     }
     let mut occupied = [false; 8];
     for (g, group) in groups.iter().enumerate() {

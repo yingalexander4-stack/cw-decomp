@@ -2,13 +2,15 @@
 
 Each seed draws one of four layouts at each of the three quest levels in every biome. That gives 18 main dungeons to explore per world and 72 authored layouts across seeds. Each entry below is a real place in the indicated seed. Its fantasy name appears when you discover it.
 
-Every main dungeon has a guardian from the moment its area loads. The map marks the guardian separately from the crossed swords at the entrance and shows how many more rooms you need to visit. In the eight entries marked **settlement**, several open approaches let you choose which defenders to fight. In the other 64, the guardian waits behind a sealed door. Explore roughly 70% of the ordinary rooms and defeat at least half of the ordinary enemies to open it. Speak to the innkeeper after completing all three landmarks to take on the separate biome boss.
+Every main dungeon has a guardian from the moment its area loads. The map marks the guardian separately from the crossed swords at the entrance. The 43 guided layouts and eight settlements give immediate access to their guardians. In the other 21 layouts, the guardian door opens after you visit roughly 70% of the ordinary rooms and defeat at least half the ordinary enemies. The map shows your remaining room count at those sites. Speak to the innkeeper after defeating all three guardians to take on the separate biome boss.
 
 In 43 of the 72 layouts, the terrain and architecture guide the approach from the entrance through the ordinary rooms. In the Grasslands castles, the gatehouse opens into a succession of fighting courts, halls and keep chambers. Elsewhere, look for a turn in a gallery, a boarding bridge or a doorway in a stockade. A fork can lead straight towards the guardian or into an optional wing. The remaining 29 layouts include the villages, Market City, the railway yard and open quarries.
 
 The four Grasslands castles have separate floor plans. The great hall in Ikoden measures 99 by 47 blocks. Garok’s bridges connect fortified quays, Asden’s stairs climb the hill from ward to ward, and Teroka’s cloister leads to the abbey church. Across the other biomes, long halls, round chambers and L-shaped rooms give different sightlines for taking on a patrol.
 
 The eight settlements now span twice their former width and length. The principal gate leads into the original central quarter. Follow the outer roads to working neighborhoods, and look for small watch patrols circulating around the four ward squares. More than half the defenders can be on the move at once.
+
+Every guided layout has a lamp-lit side passage to a treasure chest. The passage ends at the coffer beneath the biome’s crest. Return to the same junction to continue toward the guardian.
 
 Every landmark has one or two treasure chests, with a third in about one dungeon in twenty. Use **R** beside a chest to open it. Across many chests, equipment averages between ordinary enemy and guardian loot. Each chest has a 15% chance to match typical guardian gear, a 4% chance to beat it, and a 1% chance at a much stronger item. In tombs, storerooms and similar interiors, smash clay vases for coins. Some guardians also bring up to three ordinary defenders into their chamber.
 
@@ -17,6 +19,10 @@ Press **Escape** to see your current main quest and progress in this biome.
 As a living dragon, press **J** or choose **Escape → Dragon travel**. Each biome lists its three dungeon entrances and an **Innkeeper** destination. Choosing the inn lands you on foot near its keeper and saves your new position. On the ground or in flight, aim the camera and press **1** to dash, including straight up or down. The wings recharge in two seconds. Future-biome fights are temporary playtests and award no loot or quest credit.
 
 The seed chooses the layouts and their locations before generating the surrounding voxel terrain. The generator blends castle foundations into the adjoining hills, gives village courts local grades, and reserves water for anchored ships and working quays. Adjoining zones use the same survey wherever the landscape crosses a zone boundary.
+
+[See Ikoden Castle’s riverbank, great hall and stables before and after](media/ikoden-castle-polish.webp)
+
+[Find the optional treasury off Ikoden’s herb court](media/ikoden-treasure-fork.webp)
 
 [See the four rebuilt Grasslands castles from above and inside](media/castle-wards.webp)
 

@@ -31,9 +31,11 @@ mod harbour_bed;
 pub(crate) use earthworks::prepare_ground;
 mod sand_ice;
 pub mod treasure;
+mod treasury;
 
 pub use attendants::count as attendant_count;
 use district_patrols::{member as district_member, SLOTS as DISTRICT_SLOTS};
+pub use treasury::TreasureBranch;
 pub use gate::{SiteGeometry, discovered_at, set_boss_gate, visit_room};
 
 /// Natural workings and groves keep outdoor approaches. Built chambers enclose each fight.
@@ -271,8 +273,10 @@ fn layout_guard_offset(
         (8.., halls::RoomShape::Rectangle, 1) if (chapter, slot, variant) == (3, 1, 1) => -2,
         _ => 0,
     };
-    // Keep the first furnace patrols on the open side of the gallery piers.
     match (chapter, slot, variant, room, pack) {
+        // Clear the sightline around the processional chamber's offering tables.
+        (1, 2, 1, 8, 1) => [x + flank - 1, y - 1],
+        // Keep the first furnace patrols on the open side of the gallery piers.
         (5, 2, 0, 1, 1) => [x + flank - 3, y + 3],
         (5, 2, 1, 1, 0) => [x + flank + 2, y + 6],
         _ => [x + flank, y],
@@ -486,6 +490,11 @@ const GRASSLANDS_ROOMS: [usize; 2] = [4, 9];
 /// Whether the site uses architectural barriers to guide the approach through its rooms.
 pub fn guided_route(chapter: usize, slot: usize, variant: usize) -> bool {
     routes::style(chapter * 3 + slot, variant).is_some()
+}
+
+/// A guided approach or an open settlement gives immediate access to the guardian.
+pub fn guardian_open_on_arrival(chapter: usize, slot: usize, variant: usize) -> bool {
+    guided_route(chapter, slot, variant) || village(chapter, slot, variant)
 }
 
 /// Settlements have an exposed defender at their centre from the first visit.
@@ -1158,6 +1167,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     let [w, h] = site_plan.half_size;
     let ship = site == 13;
     let fishery = (site, dungeon.variant) == (12, 3);
+    let keep = site == 2 && matches!(dungeon.variant, 0 | 3);
     let floor = if ship { 10 } else { site_plan.floor };
     if [zone.x, zone.y] != site_plan.zone {
         let native_props = landscape::driveway(zone, &dungeon, site_plan, zone.props.len());
@@ -1175,6 +1185,11 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         let dy = (y >> 16) as i32 - cy;
         if dx.abs() <= approach_radius && (-approach_y..-h).contains(&dy) {
             return true;
+        }
+        if keep {
+            // Wildflowers, grasses and native residents can still occupy the
+            // unbuilt hillside where a range steps back from the site boundary.
+            return castle_plan::foundation_distance(dungeon.variant, dx, dy) <= 3.;
         }
         dx.abs() <= w && dy.abs() <= h
     };
@@ -1215,7 +1230,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     let mut native_props = zone.props.len();
     let native_land = site_plan.follows_terrain().then(|| zone.columns.clone());
     let shore = fishery.then(|| landscape::remember_shore(zone, [w, h]));
-    let verges = if !ship && !fishery && native_land.is_none() { landscape::remember_verges(zone,[w,h]) } else { Vec::new() };
+    let verges = if !ship && !fishery && !keep && native_land.is_none() { landscape::remember_verges(zone,[w,h]) } else { Vec::new() };
     let mut build = Builder {
         zone,
         x: cx,
@@ -1227,7 +1242,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         planned_routes: guided_route(chapter, slot, dungeon.variant) && !caravanserai,
         lots: Vec::new(),
     };
-    if !ship {
+    // The keep and abbey already stand on soil fitted to each occupied range.
+    // Flattening the full survey rectangle here would cut off those slopes.
+    if !ship && !keep {
         for x in -w..=w {
             for y in -h..=h {
                 let old_surface = surface(build.zone, cx + x, cy + y);
@@ -1297,12 +1314,13 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         .collect();
     let mut entrance_path = Vec::new();
     let mut passages = None;
+    let mut castle_lanes = std::collections::HashSet::new();
     let halls = if settlement {
         // Streets, bridges, porches and the central square were laid by the village
         // builder. Reserve just the residents' actual patrols on those surfaces.
         halls::village_stations(&mut build, chapter, slot, dungeon.variant, &anchors)
     } else if site == 2 {
-        let (plan, path) = castle_plan::build(&mut build, dungeon.variant);
+        let (plan, path) = castle_plan::build(&mut build, dungeon.variant, &mut castle_lanes);
         entrance_path = path;
         plan
     } else {
@@ -1338,8 +1356,17 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
             );
         }
     }
+    let treasury = if guided_route(chapter, slot, dungeon.variant) {
+        let reserved = passages
+            .as_ref()
+            .map_or(castle_lanes, routes::Passages::footprint);
+        treasury::plan(dungeon, &halls, &reserved, [w, h])
+    } else {
+        None
+    };
     for (room, hall) in halls.iter().enumerate() {
-        build.furnish_hall(site, dungeon.variant, room, hall, room + 1 == count);
+        let branch = treasury.filter(|branch| branch.room == room);
+        build.furnish_hall(site, dungeon.variant, room, hall, room + 1 == count, branch);
     }
     if site == 2 {
         castle_plan::upper_works(&mut build, dungeon.variant, &halls);
@@ -1465,12 +1492,18 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     if let Some(marks) = build.marked.as_deref() {
         landscape::restore_verges(build.zone, marks, verges, floor);
     }
+    let treasure_branch = treasury.map(|branch| {
+        branch.build(
+            &mut build, dungeon, stations[branch.room][2], native_statics, native_props,
+        )
+    });
     build.finish_site(chapter, slot, &stations, native_statics);
     let geometry = build.zone.campaign_site.as_mut().unwrap();
     geometry.doors = guardian_doors;
     geometry.variant = dungeon.variant;
     geometry.radii = halls.iter().map(|hall| hall.radii).collect();
     geometry.village = settlement;
+    geometry.treasure_branch = treasure_branch;
     treasure::install(&mut build, seed, dungeon);
     pottery::install(world, &mut build, dungeon);
     set_boss_gate(build.zone, world.visible_dungeon_access().is_open(chapter, slot));
@@ -1484,6 +1517,13 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
 
 pub(super) fn restore_previous_rooms(world: &World, zone: &mut Zone, site: usize) {
     if world.has_name {
+        if let Some(snapshot) = world.saved_blob(&inland_site_key(site))
+            && load_rooms(zone, &snapshot)
+        {
+            treasure::load_site(zone, &snapshot, world.seeds.seed());
+            zone.dirty = true;
+            return;
+        }
         let snapshot = world.saved_blob(&surveyed_room_key(site))
             .or_else(|| world.saved_blob(&landmark_room_key(site)))
             .or_else(|| world.saved_blob(&relocated_room_key(site))).or_else(|| {
@@ -1543,6 +1583,30 @@ fn relocated_room_key(site: usize) -> String {
 
 fn surveyed_room_key(site: usize) -> String {
     format!("expedition_survey_v6_{site}")
+}
+
+pub(crate) fn inland_site_key(site: usize) -> String {
+    format!("expedition_river_survey_{site}")
+}
+
+/// Move only the tagged encounter and loot records. Ordinary changes to the
+/// terrain, ground items and native actors belong to the original location.
+pub(crate) fn relocate_inland_sites(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::Result<()> {
+    const DONE: &str = "expedition_v7_river_survey";
+    if db.get(DONE)?.is_some() { return Ok(()); }
+    db.batch(|db| {
+        for (site, [x, y]) in crate::campaign::river_relocations(seed) {
+            if let Some(blob) = db.get(&crate::save::zone_key(x, y))?
+                && let Some((roster, _)) = room_record(&blob, site)
+            {
+                let prefix = &blob[..blob.len() - roster.len()];
+                let mut snapshot = treasure::loot_trailer(prefix, site).unwrap_or_default().to_vec();
+                snapshot.extend_from_slice(roster);
+                db.put(&inland_site_key(site), &snapshot)?;
+            }
+        }
+        db.put(DONE, &[1])
+    })
 }
 
 /// If wider streets or a dry entrance move a map pin, preserve its old roster before
@@ -1613,7 +1677,7 @@ pub(crate) fn relocate_rooms(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::
 
 /// Return the complete trailer and its dense member words (guardian last).
 /// V1 always had six sentries. V2 used the same three tier sizes in every biome.
-fn room_record(blob: &[u8], site: usize) -> Option<(&[u8], &[u8])> {
+pub(crate) fn room_record(blob: &[u8], site: usize) -> Option<(&[u8], &[u8])> {
     if let Some(body) = blob
         .strip_suffix(TRAILER_MAGIC)
         .or_else(|| blob.strip_suffix(ATTENDANT_TRAILER))
@@ -2120,6 +2184,39 @@ mod tests {
             zone.campaign_visit_hint,
             (1 << (room_count(chapter, slot) - 1)) - 1
         );
+    }
+
+    #[test]
+    fn inland_relocation_preserves_guard_chest_and_pottery_from_previous_zone() {
+        let seed = crate::campaign::SEED;
+        let castle = crate::campaign::chapters(seed)[0].dungeons[2];
+        let &(site, old) = crate::campaign::river_relocations(seed).iter()
+            .find(|(site, _)| *site == 2).unwrap();
+        let [zx, zy] = castle.zone;
+        let mut source = World::new(seed);
+        source.generate_zone(zx, zy);
+        let zone = source.zone_mut(zx, zy).unwrap();
+        zone.spawns.iter_mut().find(|s| is_sentry(s.id())).unwrap().f38[1] = 4;
+        zone.spawns.iter_mut().find(|s| pottery::site(s.id()).is_some()).unwrap().f38[1] = 4;
+        let broken = pottery::broken_mask(zone);
+        zone.statics.iter_mut().find(|s| treasure::ordinal(s) == Some(0)).unwrap().b30 = 0;
+        let db = cw_formats::SaveDb::in_memory().unwrap();
+        let old_zone = crate::save::zone_key(old[0], old[1]);
+        db.put(&old_zone, &zone.save_blob()).unwrap();
+        // The player had also visited the new pin when it was just countryside.
+        db.put(&crate::save::zone_key(zx, zy), &Zone::new(zx, zy).save_blob()).unwrap();
+        relocate_inland_sites(&db, seed).unwrap();
+        assert!(db.get(&inland_site_key(site)).unwrap().is_some());
+        db.put(&old_zone, &Zone::new(old[0], old[1]).save_blob()).unwrap();
+        let mut resumed = World::new(seed);
+        resumed.attach_save(db);
+        resumed.generate_zone(zx, zy);
+        let loaded = resumed.zone(zx, zy).unwrap();
+        assert_eq!(defeated_sentries(loaded, 0, 2), 1);
+        assert_eq!(pottery::broken_mask(loaded), broken);
+        let chest = loaded.statics.iter().find(|s| treasure::ordinal(s) == Some(0)).unwrap();
+        assert_eq!(chest.b30, 0);
+        assert!(chest.inventory.pages.iter().flatten().all(|slot| slot.count == 0));
     }
 
     #[test]

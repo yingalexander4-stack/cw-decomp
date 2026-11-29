@@ -208,6 +208,22 @@ pub(super) fn install(b: &mut Builder<'_>, seed: i32, dungeon: Dungeon) {
         count(seed, dungeon.chapter, dungeon.slot)
     };
     let mut placed = 0;
+    if let Some(branch) = geom.treasure_branch {
+        let [x, y, z] = branch.chest;
+        let rotation = match (x - branch.mouth[0], y - branch.mouth[1]) {
+            (0, dy) if dy > 0 => 0,
+            (dx, 0) if dx > 0 => 1,
+            (0, _) => 2,
+            _ => 3,
+        };
+        b.zone.statics.push(chest(
+            dungeon, site_seed, 0, [x, y, z + 1], rotation,
+        ));
+        placed = 1;
+        if placed == target {
+            return;
+        }
+    }
     for room in order {
         let Some(([x, y, feet], rotation)) = find_bay(b, room, &halls, rng.rand() % 4)
         else {
@@ -309,15 +325,17 @@ pub(crate) fn save_site(zone: &Zone, out: &mut Vec<u8>) {
     out.extend_from_slice(FOOTER);
 }
 
+pub(super) fn loot_trailer(prefix: &[u8], site: usize) -> Option<&[u8]> {
+    let record = prefix.get(prefix.len().checked_sub(6 + FOOTER.len())?..)?;
+    (usize::from(record[0]) == site && record.ends_with(FOOTER)).then_some(record)
+}
+
 pub(crate) fn load_site(zone: &mut Zone, blob: &[u8], seed: i32) {
     let Some(site) = zone_site(zone) else { return };
     // A village shard may hold a chest but no guards, and thus no roster.
     let data = super::room_record(blob, site)
         .map_or(blob, |(roster, _)| &blob[..blob.len() - roster.len()]);
-    let record = data
-        .strip_suffix(FOOTER)
-        .and_then(|prefix| prefix.get(prefix.len().checked_sub(6)?..))
-        .filter(|rec| usize::from(rec[0]) == site);
+    let record = loot_trailer(data, site);
     let claimed = record.map_or(0, |rec| rec[1]);
     for s in &mut zone.statics {
         if let Some(i) = ordinal(s) {

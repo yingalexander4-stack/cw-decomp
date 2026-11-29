@@ -1668,7 +1668,8 @@ impl Controller {
             let map_name = crate::threads::terrain_save_name(seed, &name, stock);
             if !stock && !name.is_empty() {
                 *self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default() |=
-                    crate::threads::COMPACT_LAYOUT_VISITED | crate::threads::REGIONAL_LAYOUT_VISITED | crate::threads::LANDMARK_LAYOUT_VISITED;
+                    crate::threads::COMPACT_LAYOUT_VISITED | crate::threads::REGIONAL_LAYOUT_VISITED | crate::threads::LANDMARK_LAYOUT_VISITED
+                    | crate::threads::INLAND_LAYOUT_VISITED;
             }
             self.map_blobs.select_world(seed, !stock);
             singleplayer::load_map(&self.game_dir, &map_name, &self.shared.tiles, &mut self.map_blobs);

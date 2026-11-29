@@ -704,7 +704,7 @@ mod tests {
                 }
                 let stations = if site == 2 {
                     castle_plan::landscape(&mut b, variant);
-                    let (halls, _) = castle_plan::build(&mut b, variant);
+                    let (halls, _) = castle_plan::build(&mut b, variant, &mut Default::default());
                     let stations: Vec<_> = halls.iter().map(|hall| hall.center).collect();
                     b.guardian_chamber(0, site, variant, &stations, halls.last().unwrap().doors);
                     castle_plan::upper_works(&mut b, variant, &halls);
