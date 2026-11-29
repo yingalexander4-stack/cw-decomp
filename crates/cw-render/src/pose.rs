@@ -48,6 +48,8 @@
     clippy::collapsible_else_if
 )]
 
+mod dragon;
+
 use cw_net::EntityData;
 use glam::Mat4;
 
@@ -441,6 +443,10 @@ pub enum PartSlot {
     Body,
     /// Model 0x9f6 on the body while the show-patch timer (`0x12c`) is negative.
     BodyPatch,
+    /// Additional joints of the playable dragon.
+    DragonNeck,
+    DragonJaw,
+    DragonTailTip,
     /// Neck item (slot 1), matrix `+0x3ec`.
     Neck,
     /// Shoulder armour (slot 5), matrix `+0x3ac`.
@@ -521,6 +527,7 @@ pub struct Pose {
 /// matrices the function keeps between frames). Zero is the constructed state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PoseState {
+    dragon: dragon::Motion,
     /// `+0x04` animation time, `+0x08` animation mode (reset to 0 by some animations when they
     /// end, as the original does).
     pub anim_time: i32,
@@ -564,6 +571,7 @@ pub struct PoseState {
 impl Default for PoseState {
     fn default() -> Self {
         PoseState {
+            dragon: dragon::Motion::default(),
             anim_time: 0,
             anim_mode: 0,
             off_l: [0.0; 3],
@@ -809,6 +817,9 @@ pub fn build_pose_with(e: &EntityData, time_ms: i32, extra: &PoseInputs, st: &mu
     st.anim_time = time_ms;
     st.origin = extra.origin;
     st.anim_mode = extra.anim_mode.unwrap_or_else(|| anim_mode_for(e));
+    if cw_sim::dragon::is_dragon(e) {
+        return dragon::pose(e, time_ms, extra, &mut st.dragon);
+    }
     let mut f = Figure::new(e, extra, st);
     f.models();
     f.prologue();
@@ -4125,6 +4136,40 @@ mod tests {
             hide: 0,
             anim_mode: None,
             hit_flash: 0.0,
+        }
+    }
+
+    #[test]
+    fn dragon_wings_jaw_and_dash_use_distinct_poses() {
+        let mut e = cw_net::EntityData::new_creature();
+        wi(&mut e, off::TYPE, cw_world::dragon::ENTITY);
+        let mut inp = inputs(&Models, WalkCycle::default());
+        inp.dt_ms = 250;
+        let mut state = PoseState::default();
+        let ground = build_pose_with(&e, 0, &inp, &mut state);
+        w16(&mut e, off::FLAGS, 0x10);
+        let flight = build_pose_with(&e, 0, &inp, &mut state);
+        e.0[off::MODE] = cw_sim::dragon::FIREBOLT;
+        wf(&mut e, 0x3c, cw_sim::dragon::DASH_IMPULSE);
+        let dash = build_pose_with(&e, cw_sim::dragon::WINDUP_MS, &inp, &mut state);
+        let tip = glam::Vec3::new(24.0, 10.0, 3.0);
+        let wing_span = |pose: &Pose| {
+            let right = part(pose, PartSlot::WingRight).matrix.transform_point3(tip);
+            let left = part(pose, PartSlot::WingLeft).matrix.transform_point3(tip);
+            assert!((left.x + right.x).abs() < 0.001);
+            right.x - left.x
+        };
+        assert!(wing_span(&flight) > wing_span(&ground) + 1.0);
+        assert_ne!(part(&flight, PartSlot::WingRight).matrix, part(&dash, PartSlot::WingRight).matrix);
+        let jaw_relative_to_head = |p: &Pose| part(p, PartSlot::Head).matrix.inverse() * part(p, PartSlot::DragonJaw).matrix;
+        assert!(!jaw_relative_to_head(&flight).abs_diff_eq(jaw_relative_to_head(&dash), 0.01));
+        let mut models = Vec::new();
+        cw_world::dragon::install_models(&mut models);
+        assert_eq!(ground.parts.len(), 12);
+        for part in &ground.parts {
+            let model = &models[part.model as usize];
+            assert!(model.voxels.iter().any(|&c| c != [0; 3]));
+            assert!(!crate::mesh::build_world_model_mesh(model, [0; 3]).indices.is_empty());
         }
     }
 

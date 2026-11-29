@@ -282,7 +282,7 @@ pub fn pickup_effects(t: &mut Target<'_>, out: &ServerUpdate, fx: &mut Vec<Effec
             fx.push(Effect::Print { text: "You receive a mana cube.\n".into(), color: [100, 150, 255] });
             fx.push(Effect::Sound { id: 0x1e });
             // `n % 4 == 0` with the sign fix-up of `and 0x80000003`.
-            if n % 4 == 0 {
+            if n % 4 == 0 && !cw_sim::dragon::is_dragon(e) {
                 fx.push(Effect::ManaCubeAnimation);
                 fx.push(Effect::Print { text: "You gain one skill point.\n".into(), color: [150, 128, 255] });
             }

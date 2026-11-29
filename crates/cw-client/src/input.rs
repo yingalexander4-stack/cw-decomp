@@ -373,6 +373,8 @@ pub struct EdgeLatches {
     pub key_0x18: bool,
     /// `0x0076b160` the lock-on byte `+0x16` (`applyMovementInput` 0x004a8cae).
     pub lock_on: bool,
+    /// The dragon's wing dash activates on a fresh press.
+    pub wing_dash: bool,
     /// `0x0076b161` Space (`applyMovementInput` 0x004a8dd6; written, never read).
     pub space: bool,
 }

@@ -226,7 +226,7 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     wf32(&mut e.0, 0x164, bp);
     // 0x0053e64f: a mode clears flag 0x10; any acceleration clears flag 0x400 and stands a
     // sitting or lying creature up.
-    if e.0[0x58] != 0 {
+    if e.0[0x58] != 0 && !crate::dragon::casting(e) {
         set_flag(e, 0x10, false);
     }
     let a = [f32_at(&e.0, 0x30), f32_at(&e.0, 0x34), f32_at(&e.0, 0x38)];

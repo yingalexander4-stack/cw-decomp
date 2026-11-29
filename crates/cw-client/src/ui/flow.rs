@@ -509,6 +509,7 @@ pub fn toggle_system(ui: &mut GameUi) {
 /// skill levels (`creature+0x1138..`) and specialization (`+0x141`) into the skill widget and
 /// hides the crafting and craft-preview panels.
 pub fn toggle_skills(ui: &mut GameUi, game: &GameView) {
+    if cw_sim::dragon::is_dragon(&game.player) { return; }
     ui.skills_open = !ui.skills_open;
     if ui.skills_open {
         ui.skills.load_from(&game.player);

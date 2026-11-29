@@ -119,6 +119,7 @@ pub fn class_suffix(class: u8) -> &'static str {
 /// `L"LVL " << level` + [`class_suffix`] (the local player's and the party frames' `class`
 /// text; level `entity+0x180`).
 pub fn level_class_text(e: &EntityData) -> String {
+    if cw_sim::dragon::is_dragon(e) { return String::from("Dragon"); }
     format!("LVL {}{}", i32_at(e, 0x180), class_suffix(e.0[0x130]))
 }
 

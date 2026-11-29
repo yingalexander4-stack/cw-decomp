@@ -193,7 +193,9 @@ pub fn widget_texts(ui: &GameUi, game: &GameView, out: &FrameOutput, texts: &mut
             v.extend(two_pass(gui, w, &r.value, Vec2::new((lw - 110.0) * 0.5 + 100.0, r.y), 12.0, 3.0, WHITE, 1));
         }
         // "Hair color" centred at (w / 2, 182) above the palette.
-        v.extend(two_pass(gui, w, "Hair color", Vec2::new(lw * 0.5, 182.0), 12.0, 3.0, WHITE, 1));
+        if ui.char_style.race != cw_world::dragon::RACE {
+            v.extend(two_pass(gui, w, "Hair color", Vec2::new(lw * 0.5, 182.0), 12.0, 3.0, WHITE, 1));
+        }
         push(w, v);
     }
     // OptionsWidget 0x004d0230: label at (15, 27 + 30 i), the value centred at
@@ -215,7 +217,7 @@ pub fn widget_texts(ui: &GameUi, game: &GameView, out: &FrameOutput, texts: &mut
 /// after its texts), per cell a black 17x17 square at the cell, then the cell's colour
 /// 15x15 at `+1` (alpha 1 in both). Like the texts, only when the widget updated this frame.
 pub fn widget_rects(ui: &GameUi, out: &FrameOutput, rects: &mut BTreeMap<WidgetId, Vec<WidgetRect>>) {
-    if !out.style_rows.is_empty() && let Some(w) = ui.m.char_style {
+    if ui.char_style.race != cw_world::dragon::RACE && !out.style_rows.is_empty() && let Some(w) = ui.m.char_style {
         let v = rects.entry(w).or_default();
         for cell in super::character_style::palette() {
             v.push(WidgetRect { pos: cell.pos, size: Vec2::splat(17.0), color: [0.0, 0.0, 0.0, 1.0] });

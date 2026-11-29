@@ -299,8 +299,11 @@ pub struct AppearanceInfo {
 pub const SPIKE_RACE: i32 = 8;
 pub const SPIKE_ENTITY: i32 = 0x4c;
 
-/// The Spike Creature has one model for both genders.
+/// Spike Creature and Dragon each share one model across both gender choices.
 pub fn player_entity_type(race: i32, gender: i32) -> Option<i32> {
+    if race == crate::dragon::RACE {
+        return Some(crate::dragon::ENTITY);
+    }
     if race == SPIKE_RACE {
         return Some(SPIKE_ENTITY);
     }
@@ -333,6 +336,10 @@ pub fn init_appearance_body(rng: &mut cw_math::rand::MsvcRand, entity_type: &mut
         //   `break`         : flags |= 0x20 (0x0040af34);
         //   explicit `flags |= X` before returning.
         match *entity_type {
+            crate::dragon::ENTITY => {
+                *a = crate::dragon::appearance();
+                return;
+            }
             0x00 => {
                 a.hair_color = hair;
                 a.head_model = (v1 % 4 + 0x4d4) as u16;

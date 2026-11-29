@@ -344,6 +344,7 @@ pub fn base_damage(e: &EntityData) -> f32 {
 
 /// `Server.exe 0x00411ad0` (`magicPower`): [`power_sum`] without the per-mode factor.
 pub fn magic_power(e: &EntityData) -> f32 {
+    if crate::dragon::is_dragon(e) { return crate::dragon::wand_power(e); }
     power_sum(e)
 }
 
@@ -1907,12 +1908,17 @@ fn case_ranged(cx: &mut Cx) {
         return;
     }
     let mut sh = Projectile::new();
+    let (origin, ray) = if crate::dragon::casting(cx.e()) {
+        crate::dragon::breath_ray(cx.world, cx.e(), ray)
+    } else {
+        (cx.pos(), ray)
+    };
     let spd = if cx.e().0[WEAPON + 1] == 0xc { 100.0f32 } else { 50.0f32 };
     sh.vel = scale3(normalized(ray), spd);
     sh.age = 0;
     let charged = cx.f(0x134);
     sh.radius = charged * 4.0f32 + 0.5f32;
-    sh.pos = cx.pos();
+    sh.pos = origin;
     sh.knockback = charged;
     sh.f50 = charged + 0.5f32;
     if cx.i(0x54) == 0x65 {
