@@ -1,7 +1,9 @@
 //! A complete solo expedition through generated terrain, using the same spawn and
-//! hit handlers as the live game. Run explicitly because it generates 24 whole zones.
+//! hit handlers as the live game. Opt-in surveys generate the full layout catalogue.
 #[path = "biome_campaign/arrivals.rs"]
 mod arrivals;
+#[path = "biome_campaign/routes.rs"]
+mod routes;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
@@ -124,6 +126,14 @@ fn accessible_ground(
     start: [i32; 3],
     allowed: impl Fn([i32; 3]) -> bool,
 ) -> HashSet<[i32; 3]> {
+    walk_ground(zone, start, |p, _steps| allowed(p))
+}
+
+fn walk_ground(
+    zone: &cw_world::zone::Zone,
+    start: [i32; 3],
+    mut allowed: impl FnMut([i32; 3], usize) -> bool,
+) -> HashSet<[i32; 3]> {
     let furniture = blocking_statics(zone);
     let walkable = |[x, y, z]: [i32; 3]| {
         let kind = |h| zone.block(x, y, h)[3] & 31;
@@ -135,8 +145,8 @@ fn accessible_ground(
         "dungeon pin must be on a standable entrance: {start:?}"
     );
     let mut reached = HashSet::from([start]);
-    let mut queue = VecDeque::from([start]);
-    while let Some([x, y, z]) = queue.pop_front() {
+    let mut queue = VecDeque::from([(start, 0)]);
+    while let Some(([x, y, z], steps)) = queue.pop_front() {
         for [dx, dy] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
             let (xx, yy) = (x + dx, y + dy);
             if !zone.contains(xx, yy) {
@@ -145,13 +155,13 @@ fn accessible_ground(
             for h in [z, z + 1, z - 1] {
                 let p = [xx, yy, h];
                 if !reached.contains(&p)
-                    && allowed(p)
                     && walkable(p)
                     && (h <= z || zone.block(x, y, h + 2)[3] & 31 == 0)
                     && (h >= z || zone.block(xx, yy, z + 2)[3] & 31 == 0)
+                    && allowed(p, steps + 1)
                 {
                     reached.insert(p);
-                    queue.push_back(p);
+                    queue.push_back((p, steps + 1));
                 }
             }
         }
@@ -336,31 +346,31 @@ struct Patrol {
     moving: bool,
 }
 
-/// Try bringing *only* this group into its detection radius, from a standable position.
-/// Include all the other groups' circulating routes, including groups in adjoining rooms.
+/// Find a standable place to engage one group by sight or by an aimed ranged hit.
+/// Avoid all other patrol circuits' 20-block sight radii, including adjoining rooms.
 fn can_pull(
     zone: &cw_world::zone::Zone,
     reached: &HashSet<[i32; 3]>,
     target: &(usize, usize, usize),
     groups: &BTreeMap<(usize, usize, usize), Patrol>,
 ) -> bool {
+    const SIGHT: i32 = 20;
+    const SHOT: i32 = 28;
     for &member in &groups[target].members {
         let nearby: Vec<_> = groups
             .iter()
             .filter(|(key, _)| *key != target)
             .flat_map(|(_, group)| group.path.iter().copied())
-            .filter(|&q| dist2(q, member) <= 18 * 18)
+            .filter(|&q| dist2(q, member) <= (SIGHT + SHOT).pow(2))
             .collect();
-        for dz in -2..=2 {
-            for dx in -8..=8 {
-                for dy in -8..=8 {
+        for dx in -SHOT..=SHOT {
+            for dy in -SHOT..=SHOT {
+                for dz in -4..=4 {
                     let p = [member[0] + dx, member[1] + dy, member[2] + dz];
-                    if (4 * 4..=8 * 8).contains(&dist2(member, p))
+                    if (4 * 4..=SHOT * SHOT).contains(&dist2(member, p))
                         && reached.contains(&p)
                         && visible(zone, member, p)
-                        && nearby
-                            .iter()
-                            .all(|&q| dist2(q, p) >= 9 * 9 || !visible(zone, q, p))
+                        && nearby.iter().all(|&q| dist2(q, p) >= SIGHT * SIGHT || !visible(zone, q, p))
                     {
                         return true;
                     }

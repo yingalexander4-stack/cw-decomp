@@ -23,6 +23,7 @@ pub mod pottery;
 mod ramparts;
 mod region_decor;
 mod roofscape;
+mod routes;
 mod earthworks;
 mod harbour_bed;
 pub(crate) use earthworks::prepare_ground;
@@ -456,6 +457,11 @@ fn regional_rooms(site: usize, variant: usize) -> &'static [[i32; 3]] {
 
 const GRASSLANDS_SIZES: [[i32; 2]; 3] = [[71, 94], [105, 107], [116, 116]];
 const GRASSLANDS_ROOMS: [usize; 3] = [4, 9, 10];
+
+/// Whether the site uses architectural barriers to guide the approach through its rooms.
+pub fn guided_route(chapter: usize, slot: usize, variant: usize) -> bool {
+    routes::style(chapter * 3 + slot, variant).is_some()
+}
 
 /// Settlements have an exposed defender at their centre from the first visit.
 pub const fn village(chapter: usize, slot: usize, variant: usize) -> bool {
@@ -1344,6 +1350,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         .collect();
     let settlement = village(chapter, slot, dungeon.variant);
     let mut entrance_path = Vec::new();
+    let mut passages = None;
     let halls = if settlement {
         // Streets, bridges, porches and the central square were laid by the village
         // builder. Reserve just the residents' actual patrols on those surfaces.
@@ -1352,7 +1359,11 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         let mut plan = halls::plan(chapter, slot, dungeon.variant, &anchors, [w, h]);
         let entrance_y = -entrance_offset(chapter, slot, dungeon.variant);
         let entry_z = surface(build.zone, cx, cy + entrance_y) - floor;
-        entrance_path = build.link_halls(&mut plan, [0, entrance_y, entry_z]);
+        (entrance_path, passages) = build.link_halls(
+            &mut plan,
+            [0, entrance_y, entry_z],
+            routes::style(site, dungeon.variant),
+        );
         for (room, hall) in plan[..count - 1].iter().enumerate() {
             build.ordinary_hall(site, dungeon.variant, room, hall);
         }
@@ -1372,6 +1383,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     }
     for (room, hall) in halls.iter().enumerate() {
         build.furnish_hall(site, dungeon.variant, room, hall, room + 1 == count);
+    }
+    if let Some(passages) = passages {
+        passages.finish(&mut build, &halls, site, dungeon.variant);
     }
     if let Some(native) = native_land {
         for (room, hall) in halls.iter().enumerate() {

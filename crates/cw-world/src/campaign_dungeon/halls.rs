@@ -2,7 +2,7 @@
 //! room at each retained landmark and join its actual doorways at floor height.
 mod walls;
 
-use super::{Builder, gate, guard_count, shade};
+use super::{Builder, gate, guard_count, routes::{Passages, Style}, shade};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -17,7 +17,7 @@ const LIMIT: i32 = 124;
 pub(super) struct Hall {
     pub center: [i32; 3],
     pub radii: [i32; 2],
-    doors: [bool; 4],
+    pub(super) doors: [bool; 4],
 }
 
 pub(super) fn enclosed(site: usize, variant: usize, room: usize) -> bool {
@@ -172,6 +172,13 @@ fn idx([x, y]: [i32; 2]) -> usize {
     ((y + 128) * 256 + x + 128) as usize
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassageSearch {
+    Disjoint,
+    FreshExit,
+    Shared,
+}
+
 /// A path passes between closed walls, never through an adjoining room. Prefer paths
 /// close to the existing floors so that the landing meets the local bridge or street.
 fn connect(
@@ -181,8 +188,9 @@ fn connect(
     to: usize,
     entry: [i32; 3],
     reserved: &[bool],
-    avoid: bool,
+    search: PassageSearch,
 ) -> Option<(Option<usize>, usize, Vec<[i32; 2]>)> {
+    let avoid = search == PassageSearch::Disjoint;
     let end = halls[to];
     let start = from.map(|i| halls[i]);
     let z0 = start.map_or(entry[2], |h| h.center[2]);
@@ -195,6 +203,9 @@ fn connect(
     };
     let mut best: Option<(i32, Option<usize>, usize, Vec<[i32; 2]>)> = None;
     for &(a, source_face) in &starts {
+        if search == PassageSearch::FreshExit && start.zip(source_face).is_some_and(|(hall, face)| hall.doors[face]) {
+            continue;
+        }
         if a.iter().any(|&v| v.abs() > LIMIT) || (avoid && reserved[idx(a)]) {
             continue;
         }
@@ -272,6 +283,12 @@ fn connect(
 
 impl Builder<'_> {
     pub(super) fn floor_lane(&mut self, path: &[[i32; 2]], z0: i32, z1: i32) {
+        self.floor_lane_recorded(path, z0, z1, None);
+    }
+
+    fn floor_lane_recorded(
+        &mut self, path: &[[i32; 2]], z0: i32, z1: i32, mut passage: Option<&mut Passages>,
+    ) {
         // Assign each floor cell to its nearest section. Repeatedly stamping squares
         // on a bend leaves extra stair treads suspended above the inner corner.
         let mut cells = HashMap::new();
@@ -290,6 +307,9 @@ impl Builder<'_> {
             }
         }
         for ([x, y], (_, z)) in cells {
+            if let Some(plan) = passage.as_deref_mut() {
+                plan.record(x, y, z);
+            }
             if matches!(
                 self.zone.block(self.x + x, self.y + y, self.floor + z)[3] & 31,
                 0 | 2
@@ -305,6 +325,7 @@ impl Builder<'_> {
     fn lay_hall_link(
         &mut self, halls: &mut [Hall], from: Option<usize>, to: usize, entry_z: i32,
         (source, destination, route): (Option<usize>, usize, Vec<[i32; 2]>), used: &mut [bool],
+        mut passage: Option<&mut Passages>,
     ) -> Vec<[i32; 2]> {
         let reserve = |used: &mut [bool], path: &[[i32; 2]]| {
             for &[x, y] in path {
@@ -320,7 +341,7 @@ impl Builder<'_> {
         };
         let z0 = from.map_or(entry_z, |j| halls[j].center[2]);
         let z1 = halls[to].center[2];
-        self.floor_lane(&route, z0, z1);
+        self.floor_lane_recorded(&route, z0, z1, passage.as_deref_mut());
         self.light_passage(&route, z0, z1);
         reserve(used, &route);
         let mut open_door = |room: usize, face: usize| {
@@ -328,7 +349,7 @@ impl Builder<'_> {
             let [x, y] = halls[room].stub(face);
             let [dx, dy] = DIRS[face];
             let landing: Vec<_> = (0..=STUB + 1).map(|k| [x - k * dx, y - k * dy]).collect();
-            self.floor_lane(&landing, halls[room].center[2], halls[room].center[2]);
+            self.floor_lane_recorded(&landing, halls[room].center[2], halls[room].center[2], passage.as_deref_mut());
             reserve(used, &landing);
             landing
         };
@@ -344,7 +365,10 @@ impl Builder<'_> {
         Vec::new()
     }
 
-    pub(super) fn link_halls(&mut self, halls: &mut [Hall], entry: [i32; 3]) -> Vec<[i32; 2]> {
+    pub(super) fn link_halls(
+        &mut self, halls: &mut [Hall], entry: [i32; 3], style: Option<Style>,
+    ) -> (Vec<[i32; 2]>, Option<Passages>) {
+        let mut passage = style.map(|s| Passages::new(s, entry));
         let mut used = vec![false; 65536];
         let mut entrance_path = Vec::new();
         let boss = halls.len() - 1;
@@ -353,21 +377,24 @@ impl Builder<'_> {
             let previous = i.checked_sub(1);
             // At a suitable junction the remaining wing becomes an optional detour.
             if i == boss && junction + 1 < boss
-                && let Some(link) = connect(self, halls, Some(junction), i, entry, &used, true)
+                && let Some(link) = connect(self, halls, Some(junction), i, entry, &used, PassageSearch::Disjoint)
             {
-                self.lay_hall_link(halls, Some(junction), i, entry[2], link, &mut used);
-                if let Some(link) = connect(self, halls, previous, i, entry, &used, true) {
-                    self.lay_hall_link(halls, previous, i, entry[2], link, &mut used);
+                self.lay_hall_link(halls, Some(junction), i, entry[2], link, &mut used, passage.as_mut());
+                if let Some(link) = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint) {
+                    self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, passage.as_mut());
                 }
             } else {
-                let link = connect(self, halls, previous, i, entry, &used, true)
-                    .or_else(|| connect(self, halls, previous, i, entry, &used, false))
+                // When a shared junction is unavoidable, try a second face
+                // of the previous room before reusing its incoming doorway.
+                let link = connect(self, halls, previous, i, entry, &used, PassageSearch::Disjoint)
+                    .or_else(|| style.and_then(|_| connect(self, halls, previous, i, entry, &used, PassageSearch::FreshExit)))
+                    .or_else(|| connect(self, halls, previous, i, entry, &used, PassageSearch::Shared))
                     .expect("authored room must have an accessible door");
-                let path = self.lay_hall_link(halls, previous, i, entry[2], link, &mut used);
+                let path = self.lay_hall_link(halls, previous, i, entry[2], link, &mut used, passage.as_mut());
                 if i == 0 { entrance_path = path; }
             }
         }
-        entrance_path
+        (entrance_path, passage)
     }
 
     pub(super) fn ordinary_hall(&mut self, site: usize, variant: usize, room: usize, hall: &Hall) {
