@@ -41,6 +41,10 @@ pub struct PlayerInfo {
 #[derive(Debug, Clone)]
 pub struct World {
     pub seeds: Seeds,
+    /// False for unmodified Alpha servers, which generate native terrain on the expedition seed.
+    pub campaign_terrain: bool,
+    pub progress: crate::campaign_progress::Progress,
+    pub(crate) progress_dirty: bool,
     /// `world+0x8000f0/+0x8000f4`, floats in blocks.
     pub spawn: [f32; 2],
     /// `world+0xa4 != 0`: the world has a name, so regions get a home cell and the save
@@ -121,6 +125,9 @@ impl World {
         let (seeds, rng) = Seeds::from_seed_with_rng(seed);
         Self {
             seeds,
+            campaign_terrain: true,
+            progress: Default::default(),
+            progress_dirty: false,
             spawn: DEFAULT_SPAWN,
             has_name: true,
             rng,
@@ -172,6 +179,8 @@ impl World {
                 mine.missions_active = r.missions_active;
             }
         }
+        self.progress = from.progress;
+        self.campaign_terrain = from.campaign_terrain;
         self.players = from.players.clone();
         self.creature_ids = from.creature_ids.clone();
         self.day = from.day;

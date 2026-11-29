@@ -332,6 +332,30 @@ fn remove_daily_creatures(world: &mut World, entities: &mut BTreeMap<i64, Entity
     }
 }
 
+/// Resolve a talk packet against the live villager and its generated home. Alpha's
+/// crosshair can select a living villager up to 60 blocks away.
+fn campaign_inn(
+    world: &World, player: &EntityData, npc_id: i64, npc: &EntityData, home: [i32; 3],
+) -> Option<usize> {
+    use cw_world::campaign::{CHAPTERS, chapter_for_inn};
+    if player.0[0x50] != 0 || !(f32_at(&player.0, 0x15c) > 0.0)
+        || npc.0[0x50] != 3 || npc.0[0x130] != 0x84 || !(f32_at(&npc.0, 0x15c) > 0.0)
+        || dist_sq(pos_of(player), pos_of(npc)) > 60.0 * 60.0
+    {
+        return None;
+    }
+    let hub = chapter_for_inn(world.seeds.seed(), pos_of(npc))?;
+    let [zx, zy, idx] = home;
+    if idx == -2 {
+        let hub_zone = CHAPTERS[hub].hub.map(|v| v >> 8);
+        return (npc_id == cw_world::campaign_encounter::keeper_id(hub) && [zx, zy] == hub_zone).then_some(hub);
+    }
+    let spawn = world.zone(zx, zy)?.spawns.get(usize::try_from(idx).ok()?)?;
+    (spawn.f28 == 3 && spawn.f30 as u8 == 0x84
+        && chapter_for_inn(world.seeds.seed(), [spawn.x, spawn.y, spawn.z]) == Some(hub))
+        .then_some(hub)
+}
+
 /// The interaction switch for one player's queued packets, in the order they arrived. In the
 /// client's world (`world+0xb4`) every case but "use a static" is the server's
 /// ([`client_interact`]); `states` is read there only.
@@ -382,9 +406,14 @@ pub fn handle_interacts(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
             // daily creatures removed and every region's missions re-armed.
             2 => {
                 let mut sleep = false;
-                for c in entities.values() {
+                for (&npc_id, c) in entities.iter() {
                     if [i32_at(&c.0, 0x1a0), i32_at(&c.0, 0x1a4), i32_at(&c.0, 0x1a8)] != target {
                         continue;
+                    }
+                    if world.seeds.seed() == cw_world::campaign::SEED
+                        && let Some(hub) = campaign_inn(world, e, npc_id, c, target)
+                    {
+                        world.visit_campaign_inn(hub);
                     }
                     let t = world.time_of_day;
                     if c.0[0x130] == 0x84 && (t >= 0x3dc_c500 || t <= 0x149_9700) {
@@ -662,6 +691,55 @@ mod tests {
     use super::*;
     use crate::combat::CreatureState;
     use cw_world::zone::Zone;
+
+    #[test]
+    fn campaign_talk_requires_a_live_nearby_keeper_and_the_correct_spawn_slot() {
+        use cw_world::campaign::{CHAPTERS, SEED};
+        let [x, y] = CHAPTERS[0].hub;
+        let pos = [i64::from(x) << 16, i64::from(y) << 16, 10 << 16];
+        let [zx, zy] = [x >> 8, y >> 8];
+        let mut world = World::new(SEED);
+        world.time_of_day = 12 * 60 * 60 * 1000;
+        let mut zone = Zone::new(zx, zy);
+        zone.spawns.push(Spawn { x: pos[0], y: pos[1], z: pos[2], f28: 3, f30: 0x84, ..Spawn::NEW });
+        world.insert_zone(Box::new(zone));
+        let mut npc = EntityData::constructed();
+        let mut player = EntityData::constructed();
+        for e in [&mut npc, &mut player] {
+            set_pos(e, pos);
+            w32(&mut e.0, 0x15c, 100.0f32.to_bits());
+        }
+        player.0[0x50] = 0;
+        npc.0[0x50] = 3;
+        npc.0[0x130] = 0x84;
+        let mut it = [0; Interact::SIZE];
+        for (i, value) in [zx, zy, 0].iter().enumerate() {
+            w32(&mut it, 0x118 + i * 4, *value as u32);
+            w32(&mut npc.0, 0x1a0 + i * 4, *value as u32);
+        }
+        it[0x128] = 2;
+        let mut entities = BTreeMap::from([(1, player), (2, npc)]);
+        let mut talk = |world: &mut World, entities: &mut BTreeMap<i64, EntityData>, index: i32| {
+            w32(&mut it, 0x120, index as u32);
+            handle_interacts(world, entities, &mut BTreeMap::new(), 1, &[Interact(it)], &mut ServerUpdate::default(), &mut BTreeSet::new(), false);
+        };
+        talk(&mut world, &mut entities, 1);
+        assert!(!world.progress.revealed);
+        set_pos(entities.get_mut(&1).unwrap(), [pos[0] + (61 << 16), pos[1], pos[2]]);
+        talk(&mut world, &mut entities, 0);
+        assert!(!world.progress.revealed);
+        set_pos(entities.get_mut(&1).unwrap(), pos);
+        talk(&mut world, &mut entities, 0);
+        assert!(world.progress.revealed && !world.progress.summoned);
+        world.progress.cleared = 7;
+        w32(&mut entities.get_mut(&2).unwrap().0, 0x1a8, (-2i32) as u32);
+        talk(&mut world, &mut entities, -2);
+        assert!(!world.progress.summoned);
+        let keeper = entities.remove(&2).unwrap();
+        entities.insert(cw_world::campaign_encounter::keeper_id(0), keeper);
+        talk(&mut world, &mut entities, -2);
+        assert!(world.progress.summoned);
+    }
 
     /// R on a sleeping mat (Interact 3) from a player one block off it, in `mode` for
     /// `mode_ms`: the player's mode after it and the mat's user.

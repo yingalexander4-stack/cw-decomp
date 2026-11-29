@@ -217,12 +217,16 @@ pub fn widget_texts(ui: &GameUi, game: &GameView, out: &FrameOutput, texts: &mut
 /// after its texts), per cell a black 17x17 square at the cell, then the cell's colour
 /// 15x15 at `+1` (alpha 1 in both). Like the texts, only when the widget updated this frame.
 pub fn widget_rects(ui: &GameUi, out: &FrameOutput, rects: &mut BTreeMap<WidgetId, Vec<WidgetRect>>) {
-    if let Some(pin) = out.map_overlay.as_ref().and_then(|m| m.castle_icon)
+    if let Some(map) = &out.map_overlay
         && let Some(w) = ui.hud_state.nodes.as_ref().and_then(|nodes| nodes.overlay)
     {
-        let size = Vec2::splat(super::map_overlay::CASTLE_ICON_SIZE);
-        rects.entry(w).or_default().push(WidgetRect { pos: (Vec2::from_array(pin) - size * 0.5).round(), size,
-            color: [1.0; 4], texture: Some(crate::assets::CASTLE_SWORDS_TEXTURE) });
+        let size = Vec2::splat(super::map_overlay::QUEST_ICON_SIZE);
+        for &(symbol, pin) in &map.quest_icons {
+            rects.entry(w).or_default().push(WidgetRect {
+                pos: (Vec2::from_array(pin) - size * 0.5).round(), size,
+                color: symbol.tint(), texture: Some(symbol.texture()),
+            });
+        }
     }
     if ui.char_style.race != cw_world::dragon::RACE && !out.style_rows.is_empty() && let Some(w) = ui.m.char_style {
         let v = rects.entry(w).or_default();
@@ -367,21 +371,21 @@ mod tests {
     }
 
     #[test]
-    fn castle_sprite_is_centered_on_the_map_widget() {
+    fn checkpoint_sprite_is_centered_on_the_map_widget() {
         let mut gui = Gui::new();
         gui.viewport = glam::IVec2::new(800, 600);
         let game = GameView { map_open: true, ..Default::default() };
         let mut ui = GameUi::new(gui, &mut NoPlx, &game);
         let out = FrameOutput {
-            map_overlay: Some(crate::ui::map_overlay::MapOverlayFrame { castle_icon: Some([400.0, 300.0]), ..Default::default() }),
+            map_overlay: Some(crate::ui::map_overlay::MapOverlayFrame { quest_icons: vec![(crate::ui::campaign_map::Symbol::Swords, [400.0, 300.0])], ..Default::default() }),
             ..Default::default()
         };
         crate::ui::present_hud::apply(&mut ui, &game, &out);
         let overlay = ui.hud_state.nodes.as_ref().unwrap().overlay.unwrap();
         let mut rects = BTreeMap::new();
         widget_rects(&ui, &out, &mut rects);
-        let [swords] = &rects[&overlay][..] else { panic!("expected one castle icon") };
-        assert_eq!(swords.texture, Some(crate::assets::CASTLE_SWORDS_TEXTURE));
+        let [swords] = &rects[&overlay][..] else { panic!("expected one checkpoint icon") };
+        assert_eq!(swords.texture, Some(crate::assets::CHECKPOINT_TEXTURE));
         assert_eq!(swords.pos + swords.size * 0.5, Vec2::new(400.0, 300.0));
     }
 

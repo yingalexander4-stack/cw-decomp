@@ -363,6 +363,8 @@ pub struct Controller {
     /// `GC+0x800de4`: the map was opened from a bed or teleporter (targets are pickable);
     /// cleared while the map is closed (0x00497347).
     pub teleport_map: bool,
+    /// (destination chapter, departure inn position) while its zone loads in the background.
+    inn_passage: Option<(usize, [i64; 3])>,
     /// `GC+0x800dd4` (hovered) and `GC+0x800ddc` (picked): the teleporter zones of the map
     /// screen ([`crate::map_screen`]).
     pub teleport_pick: crate::map_screen::TeleportPick,
@@ -530,6 +532,7 @@ impl Controller {
             mirrored_player: game.player.clone(),
             map_pan: [0.0; 3],
             teleport_map: false,
+            inn_passage: None,
             teleport_pick: crate::map_screen::TeleportPick::default(),
             quick_wheel: ui::quick_item::QuickWheel::default(),
             stars: crate::assets::stars_for_seed(net::time_get_time()),
@@ -1349,6 +1352,11 @@ impl Controller {
     fn delete_world(&mut self, index: i32, name: &str) {
         let _ = std::fs::remove_file(persist::world_db_path(&self.game_dir, name));
         let _ = std::fs::remove_file(persist::map_db_path(&self.game_dir, name));
+        let campaign = crate::threads::terrain_save_name(cw_world::campaign::SEED, name, false);
+        if campaign != name {
+            let _ = std::fs::remove_file(persist::world_db_path(&self.game_dir, &campaign));
+            let _ = std::fs::remove_file(persist::map_db_path(&self.game_dir, &campaign));
+        }
         if index >= 0 && (index as usize) < self.world_previews.len() {
             self.world_previews.remove(index as usize);
         }
@@ -1404,6 +1412,7 @@ impl Controller {
     /// `(seed, name)` into the local player's record (`*(player+0x1d28)+0x24/+0x28`), delete
     /// every creature but the local player. The zone thread does the switch.
     pub fn start_world(&mut self, seed: i32, name: &str) {
+        self.inn_passage = None;
         {
             let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
             let me = nw.local_player;
@@ -1415,9 +1424,11 @@ impl Controller {
             }
             nw.world_seed = seed as u32;
             nw.world_name = name.to_string();
-        }
-        {
+            let stock = seed == cw_world::campaign::SEED && self.net.connected.load(Ordering::SeqCst) && !nw.campaign_server;
+            nw.stock_terrain = stock;
+            drop(nw);
             let mut cs = self.shared.lock_world_cs();
+            cs.requested_stock_terrain = stock;
             cs.requested_seed = seed;
             cs.requested_name = name.to_string();
         }
@@ -1458,6 +1469,7 @@ impl Controller {
     /// `startWorld` of the loaded world (0x00471b35: `GC+0x800448`, `GC+0x378`), which drops
     /// every other creature. `world+0xb8` keeps the player the join made.
     pub fn disconnect(&mut self) {
+        self.inn_passage = None;
         if let Some(c) = self.session.take() {
             c.disconnect(&self.net);
             self.shared.write_world().is_client = false;
@@ -1508,7 +1520,7 @@ impl Controller {
         }
         drop(ui);
         // The world tick and everything under lock A.
-        let sounds = self.simulate(dt);
+        let (sounds, campaign_kill) = self.simulate(dt);
         let _send = profile::scope(Phase::Send);
         for s in sounds {
             let l = self.listener();
@@ -1528,7 +1540,7 @@ impl Controller {
         // thread (the port's mesher does not hold the character database; the save runs
         // between two frames instead of between two mesh passes, 5 ms apart).
         let now = net::time_get_time();
-        if (now.wrapping_sub(self.last_character_save) as i32) > CHARACTER_SAVE_MS {
+        if campaign_kill || (now.wrapping_sub(self.last_character_save) as i32) > CHARACTER_SAVE_MS {
             let named = self.shared.lock_world_cs().loaded.as_ref().is_some_and(|l| !l.1.is_empty());
             if named {
                 self.save_character(self.game.selected_character);
@@ -1542,15 +1554,16 @@ impl Controller {
     /// The zone thread's world loads, finished on the main thread: the map database
     /// (`WorldMap::load 0x005fbc90`), the old one saved first.
     fn finish_world_loads(&mut self) {
-        let loaded: Vec<(i32, String)> = std::mem::take(&mut *self.shared.loaded_events.lock().unwrap_or_else(|e| e.into_inner()));
-        for (seed, name) in loaded {
+        let loaded = std::mem::take(&mut *self.shared.loaded_events.lock().unwrap_or_else(|e| e.into_inner()));
+        for (seed, name, stock) in loaded {
             if let Some(old) = self.map_world.take()
                 && let Err(e) = singleplayer::save_map(&self.game_dir, &old, &self.shared.tiles, None, &mut self.map_blobs)
             {
                 eprintln!("cw-client: map save: {e}");
             }
-            singleplayer::load_map(&self.game_dir, &name, &self.shared.tiles, &mut self.map_blobs);
-            self.map_world = Some(name.clone());
+            let map_name = crate::threads::terrain_save_name(seed, &name, stock);
+            singleplayer::load_map(&self.game_dir, &map_name, &self.shared.tiles, &mut self.map_blobs);
+            self.map_world = Some(map_name);
             self.projectiles.clear();
             self.particles = ParticleSystem::new();
             self.items8.clear();
@@ -1650,8 +1663,13 @@ impl Controller {
         let net = Arc::clone(&self.net);
         let mut world_guard = shared.write_world();
         let mut rng: MsvcRand = std::mem::take(&mut world_guard.rng);
-        let world: &World = &world_guard;
         let nw = net.world.lock().unwrap_or_else(|e| e.into_inner());
+        if self.game.connected && world_guard.is_client && world_guard.seeds.seed() == cw_world::campaign::SEED
+            && world_name == nw.world_name && let Some(snapshot) = nw.remote_campaign
+        {
+            world_guard.progress = snapshot;
+        }
+        let world: &World = &world_guard;
         let tiles = shared.lock_tiles();
         // The dictionary of the landscape names (0x004e5c10 / 0x004e5320, `hud::landscape_names`).
         let text_db = self.ui.text.clone();
@@ -1755,7 +1773,11 @@ impl Controller {
                     zoom: self.player.camera.map_zoom,
                     view: cw_render::map::stored_view(&matrices.view),
                     projection: matrices.projection,
-                    castle: ui::castle::landmark(world),
+                    destinations: if !self.game.connected || nw.remote_campaign.is_some() {
+                        ui::campaign_map::destinations(world)
+                    } else {
+                        Vec::new()
+                    },
                     width: screen[0],
                     height: screen[1],
                     cursor: self.ui.gui.cursor.to_array(),
@@ -1878,7 +1900,7 @@ impl Controller {
     /// world tick in 20 ms slices, the received lists (`received.rs`), the gameplay ranges
     /// after them, the particles and flash lights. Returns the sounds to play (after the
     /// locks): the tick's and the received ones, then the gameplay's.
-    fn simulate(&mut self, dt: i32) -> Vec<cw_net::packet::Sound> {
+    fn simulate(&mut self, dt: i32) -> (Vec<cw_net::packet::Sound>, bool) {
         let id = self.player.id;
         let socket_open = self.net.socket_open.load(Ordering::SeqCst);
         let ui = self.ui_state();
@@ -1981,6 +2003,13 @@ impl Controller {
         // 0x004963cb..0x0049645b: flash lights.
         self.scene.flash_lights.retain_mut(|l| !l.advance(dt));
         self.world_ms = self.clock.play_ms;
+        // A world checkpoint is already durable. Save the participant's ordinary XP,
+        // level and loot in the same frame, including rewards received from a server.
+        let campaign_kill = out.kills.iter().chain(&after.kills).any(|k| {
+            let killer = i64::from_le_bytes(k.0[..8].try_into().unwrap());
+            let victim = i64::from_le_bytes(k.0[8..16].try_into().unwrap());
+            killer == id && cw_world::campaign_progress::Objective::for_creature(world.seeds.seed(), victim).is_some()
+        });
         drop(nw_guard);
         drop(world_guard);
         // The tick's `time` blob (every ten seconds) is written off the frame thread.
@@ -2007,7 +2036,7 @@ impl Controller {
         }
         let mut all = out.sounds;
         all.extend(after.sounds);
-        all
+        (all, campaign_kill)
     }
 
     /// `World::tick 0x0060c510` on the client's world, `dt` split into 20 ms slices while
@@ -2222,7 +2251,8 @@ impl Controller {
     fn creature_speech(&mut self, id: i64, force: bool) {
         let text = self.ui.text.clone();
         let shared = Arc::clone(&self.shared);
-        let outcome = {
+        let loaded = shared.lock_world_cs().loaded.clone();
+        let (outcome, passage) = {
             let mut world_guard = shared.write_world();
             let world = &mut *world_guard;
             let nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
@@ -2231,10 +2261,29 @@ impl Controller {
             let level = nw.entities.get(&self.player.id).map_or(1, |p| i32::from_le_bytes(p.0[0x180..0x184].try_into().unwrap()));
             let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos };
             let mut rng = std::mem::take(&mut world.rng);
-            let o = ui::bubbles::creature_speech(&mut self.ui.bubbles, &c, force, level, text.as_deref(), world, &mut rng);
+            let campaign = if world.is_client || self.game.connected {
+                nw.remote_campaign.filter(|_| loaded.as_ref().is_some_and(|(seed, name)| {
+                    *seed == world.seeds.seed() && *seed == nw.world_seed as i32 && name == &nw.world_name
+                }))
+            } else {
+                Some(world.progress)
+            };
+            let passage = if !force {
+                campaign.and_then(|progress| {
+                    let player = nw.entities.get(&self.player.id)?;
+                    inn_destination(world.seeds.seed(), progress, self.bytes.shift() || self.vk.keys[0x10], player, e).map(|chapter| (chapter, scene::entity_pos(e)))
+                })
+            } else {
+                None
+            };
+            let o = ui::bubbles::creature_speech(&mut self.ui.bubbles, &c, force, level, text.as_deref(), world, campaign, &mut rng);
             world.rng = rng;
-            o
+            (o, passage)
         };
+        if let Some((chapter, origin)) = passage {
+            self.inn_passage = Some((chapter, origin));
+            self.print(&format!("Preparing passage to the {} inn. Stay nearby.\n", cw_world::campaign::CHAPTERS[chapter].name), [255, 215, 125]);
+        }
         if let Some(i) = outcome.shown {
             self.show_bubble(i, true);
         }
@@ -2283,11 +2332,47 @@ impl Controller {
         }
     }
 
+    fn finish_inn_passage(&mut self) {
+        let Some((chapter, origin)) = self.inn_passage.take() else { return };
+        let message = {
+            let world = self.shared.read_world();
+            let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
+            let nw = &mut *nw;
+            let connected = world.is_client || self.game.connected;
+            let progress = if connected { nw.remote_campaign } else { Some(world.progress) };
+            if world.seeds.seed() != cw_world::campaign::SEED || !progress.is_some_and(|p| p.chapter == chapter) { return; }
+            let Some(e) = nw.entities.get_mut(&self.player.id) else { return };
+            if crate::player::f32_at(&e.0, crate::player::ent::HP) <= 0.0
+                || cw_sim::interact::dist_sq(scene::entity_pos(e), origin) > 3600.0
+            {
+                "You left the inn. Speak to the innkeeper to travel."
+            } else {
+                let hub = cw_world::campaign::CHAPTERS[chapter].hub;
+                if world.zone(hub[0] >> 8, hub[1] >> 8).is_none() {
+                    self.inn_passage = Some((chapter, origin));
+                    return;
+                }
+                if let Some(p) = cw_world::campaign::inn_arrival(&world, chapter) {
+                    crate::player::arrive_at_inn(e, nw.states.entry(self.player.id).or_default(), p);
+                    self.player.camera.target = p;
+                    self.player.menu_creature = 0;
+                    self.player.aimed_creature = 0;
+                    nw.render_snapshots.remove(&self.player.id);
+                    "You've arrived. Speak to the local innkeeper."
+                } else {
+                    "The landing is blocked. You can still follow the inn sign on your map."
+                }
+            }
+        };
+        self.print(&format!("{message}\n"), [255, 215, 125]);
+    }
+
     /// `update` 0x0049cee0..0x0049d110 under lock B: the chunk window origin (the player's
     /// chunk minus half the window, 0x00469060), the player's block position, and the zone
     /// centres (the local player's zone). Also the landscape thread's centre and the map's
     /// visited mark of the player's zone.
     fn publish_thread_inputs(&mut self) {
+        self.finish_inn_passage();
         let p = {
             let nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
             nw.entities.get(&self.player.id).map(scene::entity_pos).unwrap_or([0; 3])
@@ -2302,6 +2387,13 @@ impl Controller {
             cs.player_block = [bx, by];
             cs.centres.clear();
             cs.centres.push(zone);
+            if let Some((chapter, _)) = self.inn_passage {
+                // Keep the inn and player resident while prioritizing the destination
+                // in the normal save-aware zone loader. The player's chunk mesh stays local.
+                let [x, y] = cw_world::campaign::CHAPTERS[chapter].hub;
+                cs.centres.push((x >> 8, y >> 8));
+                cs.player_block = [x, y];
+            }
         }
         if let Some(l) = &self.landscape {
             // 0x004695da..0x0046962c: `(int)(GC+0x1000e4c * (1/256) + (float)GC+0x2bc)` per
@@ -2745,6 +2837,20 @@ fn advance_walk(walk: &mut BTreeMap<i64, WalkCycle>, entities: &BTreeMap<i64, En
     }
 }
 
+/// Passage is available only from the most recently cleared biome and only at a
+/// living, reachable innkeeper. Connected callers supply the server's snapshot.
+fn inn_destination(seed: i32, progress: cw_world::campaign_progress::Progress, shift: bool, player: &EntityData, keeper: &EntityData) -> Option<usize> {
+    use crate::player::{ent, f32_at};
+    if !shift || keeper.0[ent::HOSTILE] != 3 || keeper.0[ent::CLASS] != 0x84
+        || !(f32_at(&keeper.0, ent::HP) > 0.0 && f32_at(&player.0, ent::HP) > 0.0)
+        || cw_sim::interact::dist_sq(scene::entity_pos(player), scene::entity_pos(keeper)) > 3600.0
+    {
+        return None;
+    }
+    let hub = cw_world::campaign::chapter_for_inn(seed, scene::entity_pos(keeper))?;
+    (hub + 1 == progress.chapter && progress.chapter < cw_world::campaign::CHAPTERS.len()).then_some(progress.chapter)
+}
+
 /// The character database, its lock taken even when poisoned.
 fn lock_records(db: &Mutex<RecordDb>) -> std::sync::MutexGuard<'_, RecordDb> {
     db.lock().unwrap_or_else(|e| e.into_inner())
@@ -2925,6 +3031,95 @@ type _Doc = Mutex<()>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inn_passage_requires_consent_and_a_defeated_guardian_and_lands_on_foot() {
+        use cw_world::campaign::{CHAPTERS, SEED};
+        use cw_world::campaign_progress::Progress;
+        use crate::player::{arrive_at_inn, ent, set_pos, wf32};
+        let [x, y] = CHAPTERS[0].hub.map(|v| i64::from(v) << 16);
+        let origin = [x, y, 100 << 16];
+        let mut player = fresh_player_entity();
+        wf32(&mut player.0, ent::HP, 100.0);
+        set_pos(&mut player, origin);
+        let mut keeper = player.clone();
+        keeper.0[ent::HOSTILE] = 3;
+        keeper.0[ent::CLASS] = 0x84;
+        let first = Progress::default();
+        let next = Progress { chapter: 1, ..first };
+        assert_eq!(inn_destination(SEED, first, true, &player, &keeper), None);
+        assert_eq!(inn_destination(SEED, next, false, &player, &keeper), None);
+        assert_eq!(inn_destination(SEED + 1, next, true, &player, &keeper), None);
+        assert_eq!(inn_destination(SEED, next, true, &player, &keeper), Some(1));
+        set_pos(&mut player, [x, y + (61 << 16), origin[2]]);
+        assert_eq!(inn_destination(SEED, next, true, &player, &keeper), None);
+        set_pos(&mut player, origin);
+        wf32(&mut keeper.0, ent::HP, 0.0);
+        assert_eq!(inn_destination(SEED, next, true, &player, &keeper), None);
+
+        let hub = CHAPTERS[1].hub;
+        let [zx, zy] = hub.map(|v| v >> 8);
+        let mut world = cw_world::World::new(SEED);
+        assert!(cw_world::campaign::inn_arrival(&world, 1).is_none());
+        assert_eq!(crate::threads::nearest_missing_zone(&world, &[((x >> 24) as i32, (y >> 24) as i32), (zx, zy)], hub), Some((zx, zy)));
+        let mut target = cw_world::zone::Zone::new(zx, zy);
+        for col in &mut target.columns {
+            col.height = 15;
+            col.blocks.push([120, 90, 60, 1]);
+        }
+        world.insert_zone(Box::new(target));
+        let arrival = cw_world::campaign::inn_arrival(&world, 1).unwrap();
+        let mut state = fresh_player_state();
+        state.modes.mount = 42;
+        state.ground_z = 8000.0;
+        player.0[ent::VEL..ent::EXTRA_VEL + 12].fill(1);
+        player.0[ent::MODE] = 0x6a;
+        crate::player::set_flag(&mut player, 0x10, true);
+        arrive_at_inn(&mut player, &mut state, arrival);
+        assert_eq!(scene::entity_pos(&player), arrival);
+        assert_eq!(state.riding.render_pos, arrival);
+        assert_eq!(state.ground_z, arrival[2] as f32 / 65536.0);
+        assert_eq!(state.modes.mount, 0);
+        assert_eq!(player.0[ent::MODE], 0);
+        assert!(!cw_sim::dragon::wings_open(&player));
+        assert!(player.0[ent::VEL..ent::EXTRA_VEL + 12].iter().all(|v| *v == 0));
+        assert_eq!(crate::player::f32_at(&player.0, ent::HP), 100.0);
+    }
+
+    #[test]
+    fn checkpoint_xp_uses_the_saved_character_level_and_dragon_lock() {
+        let mut world = cw_world::World::new(cw_world::campaign::SEED);
+        world.local_player = Some(1);
+        let victim = cw_world::campaign_dungeon::boss_id(0, 0);
+        let mut kill = [0; 0x18];
+        kill[..8].copy_from_slice(&1i64.to_le_bytes());
+        kill[8..16].copy_from_slice(&victim.to_le_bytes());
+        // First Grasslands clear at L3: two levels less six 1-XP sentries and 22 side kills.
+        let award = cw_sim::stats::xp_needed(3) + cw_sim::stats::xp_needed(4) - 28;
+        kill[0x14..].copy_from_slice(&award.to_le_bytes());
+        for dragon in [false, true] {
+            let level = if dragon { 1i32 } else { 3 };
+            let mut player = fresh_player_entity();
+            player.0[0x180..0x184].copy_from_slice(&level.to_le_bytes());
+            if dragon { player.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes()); }
+            let mut enemy = cw_net::EntityData::constructed();
+            enemy.0[0x50] = 1;
+            let mut entities = BTreeMap::from([(1, player), (victim, enemy)]);
+            cw_sim::client::world_grant_xp(&world, &mut entities, &mut BTreeMap::new(), &kill);
+            let p = &entities[&1].0;
+            let mut r = CharacterRecord {
+                level: i32::from_le_bytes(p[0x180..0x184].try_into().unwrap()),
+                xp: i32::from_le_bytes(p[0x184..0x188].try_into().unwrap()),
+                ..Default::default()
+            };
+            if dragon { r.style[..4].copy_from_slice(&cw_world::dragon::RACE.to_le_bytes()); }
+            let restored = preview_entity(&CharacterRecord::from_blob(&r.to_blob()));
+            let progression = &restored.0[0x180..0x188];
+            let (want_level, want_xp) = if dragon { (1, 0) } else { (4, cw_sim::stats::xp_needed(4) - 28) };
+            assert_eq!(i32::from_le_bytes(progression[..4].try_into().unwrap()), want_level);
+            assert_eq!(i32::from_le_bytes(progression[4..].try_into().unwrap()), want_xp);
+        }
+    }
 
     #[test]
     fn dragon_creation_loadout_and_saved_character() {

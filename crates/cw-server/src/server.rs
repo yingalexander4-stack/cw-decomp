@@ -31,6 +31,7 @@ pub const MAX_PLAYERS: i64 = 10;
 /// +0x88, +0x90).
 #[derive(Default)]
 pub struct Pending {
+    pub campaign_subscribed: bool,
     pub update: ServerUpdate,
     pub chat: VecDeque<(i64, Vec<u16>)>,
     pub zones: Vec<(i32, i32)>,
@@ -305,6 +306,7 @@ pub fn world_tick_with(ctx: &mut TickCtx<'_>, world: &mut World, entities: &mut 
         if cw_sim::day::advance_clock(world, ctx.clock, entities, dt)
             && let Some(put) = world.time_save()
         {
+            world.flush_campaign_progress();
             match ctx.deferred_saves.as_deref_mut() {
                 Some(sink) => sink.push(put),
                 None => {
@@ -447,9 +449,15 @@ pub fn spawn_creatures(server: &Server, world: &mut World, entities: &mut BTreeM
 
 /// [`spawn_creatures`] with `world.rng` as the tick's `rand()` stream.
 pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, zx: i32, zy: i32, verbose: bool) {
+    if world.campaign_terrain && world.seeds.seed() == cw_world::campaign::SEED {
+        spawn_campaign_encounters(world, entities, states, (zx, zy), verbose);
+    }
     let cell = world.cell(div8(zx), div8(zy)).copied();
     let n = world.zone(zx, zy).map_or(0, |z| z.spawns.len());
     let (day, time) = (world.day, world.time_of_day);
+    let wave = cw_world::campaign::dungeon_at(world.seeds.seed(), zx, zy).and_then(|(chapter, _)| {
+        world.zone(zx, zy).map(|z| (chapter <= world.progress.chapter, cw_world::campaign_dungeon::unlocked_room(z)))
+    });
     for k in 0..n {
         let mut s = {
             let Some(z) = world.zone(zx, zy) else { return };
@@ -461,6 +469,12 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
             continue;
         }
         let id = s.id();
+        if let Some((active_chapter, wave)) = wave
+            && let Some(room) = cw_world::campaign_dungeon::room_of(id)
+            && (!active_chapter || room > wave)
+        {
+            continue;
+        }
         if entities.contains_key(&id) {
             continue;
         }
@@ -522,19 +536,48 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
                 z.spawns[k] = s.clone();
             }
         }
-        let e = entity_from_spawn(&s, (zx, zy), k as i32);
-        if verbose {
-            println!("Spawned creature {id} type {} level {} in zone {zx},{zy}", s.entity_type, s.level);
-        }
-        let mut cs = CreatureState::from_spawn(&s);
-        // 0x00535f1b: the spawn radius (`spawn+0x08` into `creature+0x1d2c`).
-        cs.extra.spawn_radius = s.radius;
-        // The spawn's own AI tree (`spawn+0x109c`, 0x00535fc8) or the default list.
-        cs.ai_root = cw_sim::behaviors_more::spawn_ai_behaviors(s.ai.as_ref(), &e, world.time_of_day);
-        entities.insert(id, e);
-        states.insert(id, cs);
-        world.creature_ids.insert(id);
+        register_spawn(world, entities, states, &s, (zx, zy), k as i32, verbose);
     }
+}
+
+/// Campaign encounters are represented separately from the saved native spawn array.
+/// Negative indices keep their kill timers out of the native spawn table.
+fn spawn_campaign_encounters(world: &mut World, entities: &mut BTreeMap<i64, EntityData>,
+    states: &mut BTreeMap<i64, CreatureState>, zone: (i32, i32), verbose: bool) {
+    use cw_world::{campaign::CHAPTERS, campaign_encounter::{boss_id, keeper_id, make_spawn}};
+    for (chapter, ch) in CHAPTERS.iter().enumerate() {
+        for (boss, id, xy, index) in [
+            (false, keeper_id(chapter), ch.hub, -2),
+            (true, boss_id(chapter), ch.arena, -3),
+        ] {
+            if zone != (xy[0] >> 8, xy[1] >> 8) || entities.contains_key(&id) {
+                continue;
+            }
+            if boss && (world.progress.chapter != chapter || !world.progress.summoned) {
+                continue;
+            }
+            if let Some(s) = make_spawn(world, chapter, boss) {
+                register_spawn(world, entities, states, &s, zone, index, verbose);
+            }
+        }
+    }
+}
+
+fn register_spawn(world: &mut World, entities: &mut BTreeMap<i64, EntityData>,
+    states: &mut BTreeMap<i64, CreatureState>, s: &cw_world::zone::Spawn,
+    (zx, zy): (i32,i32), index: i32, verbose: bool) {
+    let id = s.id();
+    let e = entity_from_spawn(s, (zx, zy), index);
+    if verbose {
+        println!("Spawned creature {id} type {} level {} in zone {zx},{zy}", s.entity_type, s.level);
+    }
+    let mut cs = CreatureState::from_spawn(s);
+    // 0x00535f1b: the spawn radius. Keep the spawn's own AI or build the default list.
+    cs.extra.spawn_radius = s.radius;
+    cs.ai_root = cw_sim::behaviors_more::spawn_ai_behaviors(s.ai.as_ref(), &e, world.time_of_day);
+    entities.insert(id, e);
+    states.insert(id, cs);
+    world.creature_ids.insert(id);
 }
 
 /// Packet 11: the zone's modified blocks, ground items and statics, when it is loaded.

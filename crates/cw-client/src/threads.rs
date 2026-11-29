@@ -114,6 +114,9 @@ pub struct WorldCs {
     /// `GC+0x800a50`, `GC+0x800a54`: the world `startWorld 0x0046f620` asked for.
     pub requested_seed: i32,
     pub requested_name: String,
+    /// A stock server on the expedition seed needs Alpha’s original geometry.
+    pub requested_stock_terrain: bool,
+    pub loaded_stock_terrain: bool,
     /// `GC+0x800448` (`World+0x800164`), `GC+0x378`: the world `World::load 0x005a52e0` last
     /// loaded. `None` before the first load (the original's constructor loads nothing either;
     /// its fields start zero and empty, which is a "match" for a request of `(0, "")`).
@@ -132,7 +135,7 @@ impl WorldCs {
     /// `GC+0x800a50 == GC+0x800448 && name == GC+0x378` (0x004690f0.., 0x0046a8f0..).
     pub fn matches(&self) -> bool {
         match &self.loaded {
-            Some((s, n)) => *s == self.requested_seed && *n == self.requested_name,
+            Some((s, n)) => *s == self.requested_seed && *n == self.requested_name && self.loaded_stock_terrain == self.requested_stock_terrain,
             None => false,
         }
     }
@@ -237,7 +240,7 @@ pub struct ClientShared {
     pub game_dir: PathBuf,
     /// Worlds the zone thread loaded (`World::load` + `0x005fbc90`), for the controller to
     /// finish on the main thread (world list selection, map database).
-    pub loaded_events: Mutex<Vec<(i32, String)>>,
+    pub loaded_events: Mutex<Vec<(i32, String, bool)>>,
     /// The local player's saved positions (`*(player+0x1d28)+0x1c`, a
     /// `std::map<std::pair<int, std::string>, vec3i64>`), which the zone thread reads when it
     /// places the player in a loaded world (0x0044b880 find). The controller keeps it current.
@@ -720,7 +723,7 @@ impl Unloaded {
 pub fn zone_pass(shared: &ClientShared, st: &mut ZoneThread) -> bool {
     let (matches, centres, player_block, request) = {
         let cs = shared.lock_world_cs();
-        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone()))
+        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain))
     };
     let mut generated = false;
     if matches {
@@ -748,7 +751,7 @@ pub fn zone_pass(shared: &ClientShared, st: &mut ZoneThread) -> bool {
         unloaded.save();
     }
     if !matches {
-        load_world(shared, st, request.0, &request.1);
+        load_world(shared, st, request.0, &request.1, request.2);
     }
     generated
 }
@@ -814,12 +817,25 @@ fn generate_one(shared: &ClientShared, st: &mut ZoneThread, x: i32, y: i32) {
     }
 }
 
+/// Stock and expedition servers can share a seed and display name while their
+/// voxel terrain and saved map tiles differ. Preserve Alpha's existing online cache.
+pub fn terrain_save_name(seed: i32, name: &str, stock_terrain: bool) -> String {
+    if seed == cw_world::campaign::SEED && name == "online_26879" && !stock_terrain {
+        format!("{name}/expedition")
+    } else {
+        name.to_owned()
+    }
+}
+
 /// The world switch of the zone thread (0x0046af68..0x0046b6a0).
-fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str) {
+fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool) {
     // The old world's handed-off writes land before the database is opened again (the `time`
     // blob read below).
     shared.saves.flush();
-    let world = client_world(seed, name, &shared.models, &shared.game_dir);
+    let storage_name = terrain_save_name(seed, name, stock_terrain);
+    let mut world = client_world(seed, &storage_name, &shared.models, &shared.game_dir);
+    world.campaign_terrain = !stock_terrain;
+    let terrain_switch = shared.lock_world_cs().loaded.as_ref().is_some_and(|(s, n)| *s == seed && n == name);
     let spawn = [world.spawn[0], world.spawn[1], 0.0f32];
     let saved = shared.positions.lock().unwrap_or_else(|e| e.into_inner()).get(&(seed, name.as_bytes().to_vec())).copied();
     st.generator = Some(world.generator_copy());
@@ -841,7 +857,11 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str)
             // 65536.0f)` per axis (0x0046b5a0..).
             let mut pos = [0i64; 3];
             for i in 0..3 {
-                pos[i] = saved.map_or((spawn[i] * 65536.0f32) as i64, |p| p[i]);
+                pos[i] = if terrain_switch {
+                    i64::from_le_bytes(e.0[i * 8..i * 8 + 8].try_into().unwrap())
+                } else {
+                    saved.map_or((spawn[i] * 65536.0f32) as i64, |p| p[i])
+                };
                 e.0[i * 8..i * 8 + 8].copy_from_slice(&pos[i].to_le_bytes());
             }
             // creature+0x34..+0x3f: the velocity (entity +0x24).
@@ -851,8 +871,12 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str)
             }
         }
     }
-    shared.lock_world_cs().loaded = Some((seed, name.to_string()));
-    shared.loaded_events.lock().unwrap_or_else(|e| e.into_inner()).push((seed, name.to_string()));
+    {
+        let mut cs = shared.lock_world_cs();
+        cs.loaded = Some((seed, name.to_owned()));
+        cs.loaded_stock_terrain = stock_terrain;
+    }
+    shared.loaded_events.lock().unwrap_or_else(|e| e.into_inner()).push((seed, name.to_string(), stock_terrain));
     let mut d = shared.net.discovery.lock().unwrap_or_else(|e| e.into_inner());
     d.zones.clear();
     d.regions.clear();
@@ -938,6 +962,12 @@ mod tests {
         assert!(!cs.matches());
         cs.loaded = Some((0, String::new()));
         assert!(cs.matches());
+        cs.requested_stock_terrain = true;
+        assert!(!cs.matches());
+        cs.loaded_stock_terrain = true;
+        assert!(cs.matches());
+        assert_ne!(terrain_save_name(26879, "online_26879", false), terrain_save_name(26879, "online_26879", true));
+        assert_eq!(terrain_save_name(26879, "my-world", false), "my-world");
         cs.requested_seed = 5;
         assert!(!cs.matches());
     }
@@ -961,6 +991,36 @@ mod tests {
         assert!(w.saved_blob(&key).is_none(), "saved under the lock");
         unloaded.save();
         assert!(w.saved_blob(&key).is_some());
+    }
+
+    #[test]
+    fn switching_server_terrain_releases_the_same_seed_and_replaces_the_worker() {
+        let seed = cw_world::campaign::SEED;
+        let [zx, zy] = cw_world::campaign::CHAPTERS[0].dungeons[0].zone;
+        let dir = std::env::temp_dir().join(format!("cw-client-campaign-terrain-{}", std::process::id()));
+        let net = NetShared::new();
+        let shared = ClientShared::new(net, Arc::default(), dir.clone(), 100);
+        let mut worker = ZoneThread::default();
+        {
+            let mut cs = shared.lock_world_cs();
+            cs.requested_seed = seed;
+            cs.requested_name = "online_26879".to_owned();
+        }
+        for stock in [false, true, false] {
+            shared.lock_world_cs().requested_stock_terrain = stock;
+            assert!(!zone_pass(&shared, &mut worker));
+            let world = shared.read_world();
+            assert_eq!(world.campaign_terrain, !stock);
+            assert_eq!(worker.generator.as_ref().unwrap().campaign_terrain, !stock);
+            assert!(world.zone(zx, zy).is_none());
+            assert!(shared.lock_mesh_cs().records[0].build.is_none());
+            drop(world);
+            shared.write_world().insert_zone(Box::new(cw_world::zone::Zone::new(zx, zy)));
+            shared.lock_mesh_cs().records[0].build = Some(Arc::new(ChunkBuild::default()));
+        }
+        drop(shared);
+        drop(worker);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

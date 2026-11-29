@@ -1146,9 +1146,15 @@ impl World {
         }
         // spawnCellNpc 0x0050d260: the cell's saved boss, or with no saved NPC state a
         // wandering group per zone (except the world-spawn zone) of a named world.
+        if self.campaign_terrain {
+            crate::campaign_dungeon::install(self, &mut zone);
+        }
         zone.gen_spawn_count = zone.spawns.len(); // zone+0xa0 (0x00521b3e)
         before_cell_npc(self);
         self.spawn_cell_npc(&mut zone);
+        if self.campaign_terrain {
+            crate::campaign_encounter::build_landings(self, &mut zone);
+        }
         // The zone's save blob (0x00521bed): ground items, modified blocks, spawn and static
         // state of a previously saved zone, for a named world.
         if self.has_name && let Some(blob) = self.saved_blob(&crate::save::zone_key(zx, zy)) {

@@ -64,9 +64,7 @@ pub struct HudFrame {
 
 /// 0x00444d60: the experience a level needs, `(int)((1 - 1 / ((level - 1) * 0.05 + 1)) * 1000
 /// + 50)`.
-pub fn xp_needed(level: i32) -> i32 {
-    ((1.0f32 - 1.0f32 / ((level as f32 - 1.0f32) * 0.05f32 + 1.0f32)) * 1000.0f32 + 50.0f32) as i32
-}
+pub use cw_sim::stats::xp_needed;
 
 /// The HUD values for the local player (`entity+0x184` XP, `+0x180` level, `+0x15c` HP,
 /// `+0x160` MP) and its stamina (`creature+0x1194`, outside the entity block).

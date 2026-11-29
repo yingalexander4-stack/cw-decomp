@@ -112,3 +112,60 @@ fn the_corpse_is_removed_after_one_second() {
     // The countdown lost the ten ticks.
     assert_eq!(world.zone(ZX, ZY).unwrap().spawns[2].f38[0], 1_200_000 - 1000);
 }
+
+#[test]
+fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
+    let mut world = World::new(cw_world::campaign::SEED);
+    world.local_player = Some(1);
+    world.create_region(ZX / 64, ZY / 64);
+    let cell = world.cell_mut(ZX / 8, ZY / 8).unwrap();
+    cell.mission.f34 = 5;
+    cell.mission.b41 = 1;
+    let mut player = EntityData::constructed();
+    player.0[0x50] = 0;
+    player.0[0x130] = 1; // Warrior, eligible for mission loot.
+    player.0[0x180..0x184].copy_from_slice(&5i32.to_le_bytes());
+    let mut entities = BTreeMap::from([(1, player.clone()), (2, player)]);
+    let mut states = BTreeMap::new();
+    let mut out = ServerUpdate::default();
+    let native = spawn_id(ZX, ZY, 2);
+    let guardian = cw_world::campaign_dungeon::boss_id(0, 1);
+    for (attacker, target, cleared, mission) in [
+        (-1, guardian, 0, 1), // An environmental death has no player participation.
+        (1, guardian, 2, 1),
+        (1, guardian, 2, 1), // A subsequent respawn earns ordinary XP.
+        (1, native, 2, 2),
+    ] {
+        let mut spawn = Spawn { level: 10, entity_type: 0x6c, ..Spawn::NEW }; // Troll
+        spawn.appearance.flags |= 0x200;
+        entities.insert(target, entity_from_spawn(&spawn, (ZX, ZY), 2));
+        let mut state = CreatureState { boss: 1, ..Default::default() };
+        if attacker == 1 && target == guardian && world.progress.cleared == 0 {
+            // A second player participated in the first clear, but not the repeat.
+            state.threat.insert(2, 1.0);
+        }
+        states.insert(target, state);
+        apply_hit(&mut world, &mut entities, &mut states, &lethal_hit(attacker, target), &mut out, &mut BTreeSet::new(), false);
+        assert_eq!(world.progress.cleared, cleared);
+        assert_eq!(world.cell(ZX / 8, ZY / 8).unwrap().mission.b41, mission);
+    }
+    // Only the native Troll multiplies its boss XP by its species' elite bonus.
+    let base = cw_world::generate::level_curve(10.0) * 20.0;
+    let cost = cw_sim::stats::xp_needed;
+    let player_awards = |id: i64| out.kills.iter()
+        .filter(|k| k.0[..8] == id.to_le_bytes()).map(|k| i32_at(&k.0, 0x14)).collect::<Vec<_>>();
+    let xp = player_awards(1);
+    let gap: i32 = (5..8).map(cost).sum();
+    // Six level-5 sentries give 3 XP each. This interval leaves 24 local 1-XP kills.
+    let first_clear = gap - 6 * 3 - 24;
+    assert_eq!(xp, vec![first_clear, (base * 10.0) as i32, ((base * 20.0) * 10.0) as i32]);
+    assert_eq!(player_awards(2), vec![first_clear]);
+    let mut earned: i32 = xp.iter().sum();
+    let mut level = 5;
+    while earned >= cost(level) {
+        earned -= cost(level);
+        level += 1;
+    }
+    assert_eq!(i32_at(&entities[&1].0, 0x180), level);
+    assert_eq!(i32_at(&entities[&1].0, 0x184), earned);
+}

@@ -65,7 +65,9 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::Window;
 
 use crate::controller::{Controller, FrameSink};
-use crate::player::{ent, f32_at, i32_at, set_pos, wf32};
+use crate::player::{ent, f32_at, i32_at, wf32};
+#[cfg(test)]
+use crate::player::set_pos;
 
 /// `entity+0x1128`: the eleven skill levels.
 const SKILLS_AT: usize = 0x1128;
@@ -327,19 +329,7 @@ pub fn apply_action(entities: &mut std::collections::BTreeMap<i64, EntityData>, 
                 TeleportZ::Blocks(b) => block_to_fixed(f64::from(b)),
                 TeleportZ::Ground => block_to_fixed(f64::from(ground(bx.floor() as i32, by.floor() as i32)) + 2.0),
             };
-            let p = [fx, fy, fz];
-            set_pos(e, p);
-            // Velocity, acceleration and the extra push (`+0x24..+0x48`, as `respawn_entity`).
-            e.0[ent::VEL..ent::EXTRA_VEL + 12].fill(0);
-            // Off any mount, no path, and the smoothed render position at the target (as the
-            // world switch places the player, `threads::load_world`).
-            if let Some(st) = states.get_mut(&id) {
-                st.modes.mount = 0;
-                st.clear_path();
-                st.path.current = [-1; 3];
-                st.step_offset = 0.0;
-                st.riding.render_pos = p;
-            }
+            crate::player::teleport(e, states.get_mut(&id), [fx, fy, fz]);
         }
     }
     false
