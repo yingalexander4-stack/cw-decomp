@@ -11,16 +11,6 @@ const LOG_CAMP: [Point; 8] = [
     [-63, 6, 5],
     [-40, -31, 11],
 ];
-const RIFT: [Point; 8] = [
-    [0, -68, 2],
-    [-37, -37, 12],
-    [17, -14, 17],
-    [-45, 12, 14],
-    [-52, 52, 19],
-    [17, 49, 23],
-    [58, 12, 18],
-    [59, -39, 19],
-];
 const CENOTE: [Point; 7] = [
     [0, -67, 0],
     [44, -35, 0],
@@ -38,20 +28,6 @@ const SACBE: [Point; 7] = [
     [1, 32, 13],
     [47, 28, 16],
     [48, -20, 20],
-];
-const MARKET: [Point; 12] = [
-    [0, -77, 0],
-    [41, -73, 0],
-    [72, -52, 1],
-    [62, -13, 1],
-    [22, -21, 2],
-    [2, 5, 3],
-    [-38, -13, 2],
-    [-70, 0, 4],
-    [-71, 38, 4],
-    [-22, 45, 6],
-    [23, 56, 4],
-    [62, 54, 9],
 ];
 const SKY_STAIR: [Point; 12] = [
     [0, -76, 0],
@@ -75,35 +51,27 @@ const PIER: [Point; 6] = [
     [38, 2, 5],
     [37, 42, 14],
 ];
-const COVE: [Point; 6] = [
-    [0, -64, 1],
-    [39, -42, 7],
-    [46, 5, 12],
-    [5, 21, 7],
-    [-42, -4, 2],
-    [-45, 40, 3],
-];
 const WRECK: [Point; 9] = [
-    [0, -69, 0],
-    [20, -43, 0],
-    [-13, -27, -7],
-    [-20, 1, -7],
-    [10, 25, -7],
-    [-17, 52, -7],
-    [12, 54, 1],
-    [18, 9, 2],
-    [0, -33, 12],
+    [0, -78, 0],
+    [23, -34, 0],
+    [-19, -45, -9],
+    [-23, 0, -9],
+    [22, 12, -9],
+    [-14, 52, -9],
+    [15, 72, 1],
+    [22, 13, 2],
+    [0, -61, 12],
 ];
 const FLOTILLA: [Point; 9] = [
-    [0, -69, 0],
-    [-17, -48, 2],
-    [-20, -13, 2],
-    [-21, 28, 2],
-    [-12, 60, 5],
-    [15, 41, 7],
-    [21, 9, 7],
-    [19, -23, 7],
-    [14, -53, 11],
+    [0, -84, 0],
+    [-32, -41, 2],
+    [-32, 4, 2],
+    [-32, 48, 2],
+    [-32, 89, 5],
+    [32, 56, 7],
+    [32, 10, 7],
+    [32, -34, 7],
+    [32, -77, 11],
 ];
 const COLOSSEUM: [Point; 11] = [
     [0, -75, 1],
@@ -134,13 +102,13 @@ const AQUEDUCT: [Point; 11] = [
 pub(super) fn rooms(site: usize, variant: usize) -> &'static [Point] {
     match (site, variant) {
         (9, 1) => &LOG_CAMP,
-        (9, 2) => &RIFT,
+        (9, 2) => &villages::RIVER_LANDINGS,
         (10, 1) => &CENOTE,
         (10, 2) => &SACBE,
-        (11, 1) => &MARKET,
+        (11, 1) => &market_city::DISTRICTS,
         (11, 2) => &SKY_STAIR,
         (12, 1) => &PIER,
-        (12, 2) => &COVE,
+        (12, 2) => &villages::FISHING_WARDS,
         (13, 1) => &WRECK,
         (13, 2) => &FLOTILLA,
         (14, 1) => &COLOSSEUM,
@@ -190,41 +158,6 @@ fn log_camp(b: &mut Builder<'_>) {
     for (x, y, turn) in [(-60, -55, 1), (66, 38, -1), (-9, 55, 1)] {
         broadleaf(b, x, y, 23, turn);
         b.beam([x - 9, y - 6, 1], [x + 8, y - 1, 2], 2, BARK);
-    }
-}
-
-fn rift(b: &mut Builder<'_>) {
-    let t = b.t;
-    // Sheer red banks flank a deep split, crossed three times by distinct spans.
-    for y in -68i32..78 {
-        let x = (9.0 * (y as f32 * 0.053).sin()) as i32 - 12;
-        for dx in -15i32..=15 {
-            let d = (16 - dx.abs()).min(10);
-            b.grade(x + dx, y, b.floor - 2 * d, shade(ROCK, -10));
-            if dx.abs() < 5 {
-                b.put(x + dx, y, -19, crate::zone::WATER_BLOCK);
-            }
-        }
-    }
-    for (i, &p) in RIFT.iter().enumerate() {
-        oval(b, p, 15, 13, 5, shade(BARK, -7));
-        struts(b, p, 10, 8);
-        if matches!(i, 2 | 4 | 7) {
-            pavilion(b, p, 14, 12, THATCH, 10);
-        }
-        lantern(b, p[0] + 11, p[1] + 6, p[2]);
-    }
-    run(b, [0, -93, 0], &RIFT, 4, t.trim, false);
-    for span in RIFT.windows(2) {
-        lash_rails(b, span[0], span[1]);
-    }
-    for (x, y, h, s) in [
-        (-71, -18, 38, 1),
-        (-57, 76, 36, 1),
-        (42, -68, 34, -1),
-        (72, 46, 36, -1),
-    ] {
-        broadleaf(b, x, y, h, s);
     }
 }
 
@@ -305,37 +238,6 @@ fn sacbe(b: &mut Builder<'_>) {
     }
 }
 
-fn market(b: &mut Builder<'_>) {
-    let t = b.t;
-    for (i, &p) in MARKET.iter().enumerate() {
-        let [x, y, z] = p;
-        b.slab([x - 15, y - 12, 0], [x + 15, y + 12, z], t.trim);
-        pavilion(b, p, 14, 11, if i % 3 == 0 { t.accent } else { THATCH }, 11);
-        // Merchants' counters, baskets and split screens line each crooked alley.
-        let s = if i % 2 == 0 { -1 } else { 1 };
-        b.slab(
-            [x + s * 11 - 1, y - 6, z + 1],
-            [x + s * 11 + 1, y + 5, z + 3],
-            TIMBER,
-        );
-        b.slab(
-            [x + s * 11 - 2, y + 6, z + 1],
-            [x + s * 11 + 2, y + 9, z + 6],
-            t.wall,
-        );
-        lantern(b, x - s * 12, y + 7, z);
-    }
-    run(b, [0, -98, 0], &MARKET, 5, t.trim, false);
-    bridge(b, MARKET[1], MARKET[4], 3, t.trim, false);
-    bridge(b, MARKET[8], MARKET[6], 3, t.trim, false);
-    for (x, y) in [(22, -49), (-18, -35), (40, 20), (-32, 17), (-89, 21)] {
-        b.palm(x, y);
-        for (dx, dy) in [(-5, -4), (5, 5), (3, -7)] {
-            b.slab([x + dx, y + dy, 1], [x + dx + 3, y + dy + 3, 4], t.wall);
-        }
-    }
-}
-
 fn sky_stair(b: &mut Builder<'_>) {
     let t = b.t;
     for (i, &p) in SKY_STAIR.iter().enumerate() {
@@ -405,54 +307,6 @@ fn pier(b: &mut Builder<'_>) {
     bridge(b, PIER[2], PIER[5], 3, TIMBER, false);
 }
 
-fn cove(b: &mut Builder<'_>) {
-    let t = b.t;
-    for (i, &p) in COVE.iter().enumerate() {
-        let [x, y, z] = p;
-        oval(b, p, 17, 14, z + 3, ROCK);
-        if i == 0 || i == 5 {
-            pavilion(b, p, 15, 13, t.accent, 13);
-        }
-        if matches!(i, 2 | 3 | 4) {
-            for s in [-1, 1] {
-                b.slab(
-                    [x + s * 13 - 1, y - 9, z],
-                    [x + s * 13 + 1, y + 9, z + 11],
-                    ROCK,
-                );
-                b.beam([x + s * 13, y + 8, z + 11], [x, y + 8, z + 20], 2, ROCK);
-            }
-        }
-    }
-    run(b, [0, -85, 0], &COVE, 5, t.trim, true);
-    // The old stone light stands over the cave door. Its two great sea arches
-    // overlook the tide pools and the fight passes beneath them at low water.
-    let x = 61;
-    let y = -9;
-    for j in 0..34 {
-        oval(
-            b,
-            [x, y, j],
-            7 - j / 17,
-            7 - j / 17,
-            1,
-            if j / 5 % 2 == 0 { t.wall } else { t.trim },
-        );
-    }
-    oval(b, [x, y, 35], 8, 8, 3, t.trim);
-    oval(b, [x, y, 40], 5, 5, 4, t.light);
-    oval(b, [x, y, 43], 8, 8, 2, t.accent);
-    for (x, y) in [(1, -32), (-26, 15)] {
-        for dx in -12..13 {
-            for dy in -8..9 {
-                if ellipse(dx, dy, 12, 8) {
-                    water(b, x + dx, y + dy, -1, 4, ROCK);
-                }
-            }
-        }
-    }
-}
-
 fn mast(b: &mut Builder<'_>, x: i32, y: i32, deck: i32, height: i32, width: i32, ragged: bool) {
     let t = b.t;
     b.slab([x - 1, y - 1, deck], [x + 1, y + 1, deck + height], TIMBER);
@@ -481,11 +335,11 @@ fn wreck(b: &mut Builder<'_>) {
     let t = b.t;
     // The bow survived on a reef. Midships a broad section is torn away down to
     // the keel; exposed ribs and hanging rigging frame the fighting route below.
-    for y in -91..=91 {
+    for y in -105..=104 {
         let w = hull_width(y);
         for x in -w..=w {
-            let low = (-39..=73).contains(&y) && x.abs() < w - 5;
-            let z = if low { -7 } else { 0 };
+            let low = (-66..=88).contains(&y) && x.abs() < w - 5;
+            let z = if low { -9 } else { 0 };
             b.put(x, y, z, shade(t.trim, if x % 4 == 0 { -12 } else { 0 }));
             if x.abs() >= w - 3 {
                 b.slab(
@@ -495,7 +349,7 @@ fn wreck(b: &mut Builder<'_>) {
                 );
             }
         }
-        if y.rem_euclid(13) == 0 && (-38..=64).contains(&y) {
+        if y.rem_euclid(13) == 0 && (-64..=80).contains(&y) {
             for side in [-1, 1] {
                 b.beam([side * (w - 13), y, -7], [side * (w - 2), y, 6], 1, TIMBER);
             }
@@ -525,10 +379,10 @@ fn wreck(b: &mut Builder<'_>) {
     // A companionway turns around the aft powder hold. The level landing at
     // its head clears the broad muster area on the surviving starboard walk.
     let aft_stairs = [
-        [-16, 68, -7],
-        [-8, 74, -7],
-        [12, 74, 1],
-        [12, 66, 1],
+        [-15, 85, -9],
+        [-8, 91, -9],
+        [19, 91, 1],
+        [19, 79, 1],
         WRECK[6],
     ];
     run(b, WRECK[5], &aft_stairs, 4, t.trim, false);
@@ -544,10 +398,10 @@ fn flotilla(b: &mut Builder<'_>) {
     let t = b.t;
     // Two raiders are lashed side by side. The lower, longer cutter lies port,
     // opposite the deeper brig. They share a gangway but have separate keels.
-    for (side, deck, bow, stern) in [(-1, 2, -69, 75), (1, 7, -74, 64)] {
+    for (side, deck, bow, stern) in [(-1, 2, -96, 110), (1, 7, -104, 92)] {
         for y in bow..=stern {
-            let w = (13i32).min(5 + (y - bow) / 3).min(5 + (stern - y) / 3);
-            let cx = side * hull_width(y).min(40) / 2;
+            let w = 27i32.min(4 + y - bow).min(7 + stern - y);
+            let cx = side * 32;
             for dx in -w..=w {
                 b.put(
                     cx + dx,
@@ -562,10 +416,10 @@ fn flotilla(b: &mut Builder<'_>) {
         }
     }
     for (x, y, z, h, w) in [
-        (-19, -32, 2, 40, 12),
-        (-19, 50, 2, 33, 10),
-        (20, -3, 7, 50, 14),
-        (19, 28, 7, 37, 12),
+        (-32, -18, 2, 45, 19),
+        (-32, 67, 2, 38, 17),
+        (32, -12, 7, 55, 21),
+        (32, 34, 7, 43, 18),
     ] {
         mast(b, x, y, z, h, w, false);
     }
@@ -689,13 +543,13 @@ fn aqueduct(b: &mut Builder<'_>) {
 pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
     match (site, variant) {
         (9, 1) => log_camp(b),
-        (9, 2) => rift(b),
+        (9, 2) => villages::river_village(b),
         (10, 1) => cenote(b),
         (10, 2) => sacbe(b),
-        (11, 1) => market(b),
+        (11, 1) => market_city::build(b),
         (11, 2) => sky_stair(b),
         (12, 1) => pier(b),
-        (12, 2) => cove(b),
+        (12, 2) => villages::fishing_village(b),
         (13, 1) => wreck(b),
         (13, 2) => flotilla(b),
         (14, 1) => colosseum(b),

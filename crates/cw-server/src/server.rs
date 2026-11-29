@@ -32,6 +32,8 @@ pub const MAX_PLAYERS: i64 = 10;
 #[derive(Default)]
 pub struct Pending {
     pub campaign_subscribed: bool,
+    pub dragon_travel_subscribed: bool,
+    pub dragon_travel_reply: Option<cw_net::packet::DragonTravelReply>,
     pub update: ServerUpdate,
     pub chat: VecDeque<(i64, Vec<u16>)>,
     pub zones: Vec<(i32, i32)>,
@@ -317,6 +319,7 @@ pub fn world_tick_with(ctx: &mut TickCtx<'_>, world: &mut World, entities: &mut 
         ctx.clock.play_ms
     };
     world.players = players_of(entities);
+    retire_dragon_dungeons(world, entities, states);
     let players = world.players.clone();
     // The original keeps the zones around players in a `std::set<Zone*>`, ordered by address;
     // coordinate order stands in for it.
@@ -448,6 +451,55 @@ pub fn spawn_creatures(server: &Server, world: &mut World, entities: &mut BTreeM
     std::mem::swap(&mut world.rng, &mut rng);
 }
 
+fn living_player(e: &EntityData) -> bool {
+    e.0[0x50] == 0 && f32::from_le_bytes(e.0[0x15c..0x160].try_into().unwrap()) > 0.0
+}
+
+/// Discard all transient residents (including living or damaged ones) before any hit
+/// can be applied to the newly active campaign or after its last dragon departs.
+fn retire_dragon_dungeons(
+    world: &mut World,
+    entities: &mut BTreeMap<i64, EntityData>,
+    states: &mut BTreeMap<i64, CreatureState>,
+) {
+    if !world.has_dragon_dungeons() {
+        return;
+    }
+    let occupied: Vec<_> = world
+        .players
+        .iter()
+        .filter(|p| {
+            entities
+                .get(&p.id)
+                .is_some_and(|e| living_player(e) && cw_sim::dragon::is_dragon(e))
+        })
+        .map(|p| [zone_of(p.pos[0]), zone_of(p.pos[1])])
+        .collect();
+    let ended = world.end_dragon_dungeons(|zone| occupied.contains(&zone));
+    if ended.is_empty() {
+        return;
+    }
+    let retired: BTreeSet<_> = entities
+        .keys()
+        .copied()
+        .filter(|&id| {
+            cw_world::campaign_dungeon::actor_site(id).is_some_and(|site| ended.contains(&site))
+        })
+        .collect();
+    for id in &retired {
+        states.remove(id);
+        entities.remove(id);
+        world.creature_ids.remove(id);
+    }
+    // The same canonical ID is reused when the real expedition starts.
+    for state in states.values_mut() {
+        state.threat.retain(|id, _| !retired.contains(id));
+        if retired.contains(&state.last_target) {
+            state.last_target = 0;
+        }
+    }
+}
+
 /// [`spawn_creatures`] with `world.rng` as the tick's `rand()` stream.
 pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, zx: i32, zy: i32, verbose: bool) {
     if world.campaign_terrain {
@@ -464,30 +516,46 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
     if let Some((chapter, slot)) = site {
         chapter_active = chapter <= world.progress.chapter;
         cleared = chapter < world.progress.chapter || (chapter == world.progress.chapter && world.progress.cleared & (1 << slot) != 0);
-        if chapter_active {
-            let visitors: Vec<_> = world.players.iter()
-                .filter(|p| (zone_of(p.pos[0]), zone_of(p.pos[1])) == (zx, zy))
-                .filter(|p| entities.get(&p.id).is_some_and(|e| {
-                    f32::from_le_bytes(e.0[0x15c..0x160].try_into().unwrap()) > 0.0
-                }))
-                .map(|p| p.pos)
-                .collect();
-            party_here = !visitors.is_empty();
-            guardian_ready = world.update_dungeon_access(chapter, slot, zx, zy, &visitors);
+        let visitors: Vec<_> = world.players.iter()
+            .filter(|p| (zone_of(p.pos[0]), zone_of(p.pos[1])) == (zx, zy))
+            .filter(|p| entities.get(&p.id).is_some_and(|e| {
+                living_player(e) && (chapter_active || cw_sim::dragon::is_dragon(e))
+            })).map(|p| p.pos).collect();
+        party_here = !visitors.is_empty();
+        if world.is_dragon_dungeon_actor(cw_world::campaign_dungeon::boss_id(chapter, slot))
+            && (chapter_active || !party_here)
+        {
+            retire_dragon_dungeons(world, entities, states);
         }
+        guardian_ready = if chapter_active {
+            world.update_dungeon_access(chapter, slot, zx, zy, &visitors)
+        } else {
+            world.update_dragon_dungeon((chapter, slot), [zx,zy], &visitors)
+        };
     }
     for k in 0..n {
         let Some(spawn) = world.zone(zx, zy).and_then(|z| z.spawns.get(k)) else { return };
         let id = spawn.id();
         if entities.contains_key(&id) { continue; }
-        let authored = site.is_some() && cw_world::campaign_dungeon::room_of(id).is_some();
-        if authored {
+        let authored = site.filter(|_| cw_world::campaign_dungeon::room_of(id).is_some());
+        if let Some(home) = authored {
             let boss = cw_world::campaign_dungeon::boss_site(id).is_some();
-            if !chapter_active || (boss && !guardian_ready) || (!cleared && spawn.f38[1] != u32::MAX) {
+            let available = if chapter_active {
+                cleared || spawn.f38[1] == u32::MAX
+            } else {
+                party_here && !world.dragon_dungeon_defeated(home, id)
+            };
+            if !available || (boss && !guardian_ready) {
                 continue;
             }
         }
         let mut s = spawn.clone();
+        if authored.is_some() && !chapter_active {
+            // A legacy world may carry a normal respawn timer for a future actor.
+            // Practice has its own deaths and leaves that original timer intact.
+            s.f38[0] = 0;
+            s.f38[1] = u32::MAX;
+        }
         // A time window (+0x40..+0x44) the time of day must fall in.
         if s.f38[2] != s.f38[3] && (time < s.f38[2] as i32 || time > s.f38[3] as i32) {
             continue;
@@ -503,7 +571,7 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
             continue;
         }
         // A player within the spawn's radius.
-        if !(authored && party_here) && !world.players.iter().any(|p| s.radius * s.radius > dist_sq(p.pos, [s.x, s.y, s.z])) {
+        if !(authored.is_some() && party_here) && !world.players.iter().any(|p| s.radius * s.radius > dist_sq(p.pos, [s.x, s.y, s.z])) {
             continue;
         }
         if let Some(c) = cell

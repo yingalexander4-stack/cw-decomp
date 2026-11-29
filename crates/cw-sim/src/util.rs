@@ -433,7 +433,7 @@ pub(crate) fn alert_allies(entities: &BTreeMap<i64, EntityData>, states: &mut BT
     let tpos = entities.get(&target).map(pos_of).unwrap_or([0; 3]);
     let pack = cw_world::campaign_dungeon::guard_pack(target);
     for (id, c) in entities {
-        if let Some(other) = cw_world::campaign_dungeon::guard_pack(*id) && Some(other) != pack {
+        if cw_world::campaign_dungeon::guard_pack(*id) != pack {
             continue;
         }
         if *id == attacker || *id == target || !is_hostile(c, att) {
@@ -472,9 +472,14 @@ mod patrol_tests {
             actors.insert(id, guard);
             guards.push(id);
         }
+        let outsider = 111;
+        let mut wandering_monster = EntityData::default();
+        wandering_monster.0[0x50] = 1;
+        actors.insert(outsider, wandering_monster);
         let target = guards[0];
         let mut states = BTreeMap::new();
         alert_allies(&actors, &mut states, player, target, &mut ServerUpdate::default());
+        assert!(!states.contains_key(&outsider));
         for id in guards.into_iter().skip(1) {
             let alerted = states.get(&id).is_some_and(|cs| cs.threat.contains_key(&player));
             assert_eq!(alerted, guard_pack(id) == guard_pack(target));

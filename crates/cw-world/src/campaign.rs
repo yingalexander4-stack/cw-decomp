@@ -1,11 +1,39 @@
 //! Campaign geography in the Alpha world. The six climate points, settlements and
 //! encounter locations are pure functions of the world seed, independent of loading order.
 
+mod siting;
+mod towns;
+pub(crate) use siting::{foundation, SHOULDER};
+pub(crate) use towns::FrontierTown;
+
+pub(crate) fn frontier_towns(seed: i32) -> [Option<FrontierTown>; 5] {
+    siting::with_atlas(seed, |a| a.towns)
+}
+
+/// The previous campaign’s central inn, retained for old map caches.
+pub const fn regional_hub(seed: i32, chapter: usize) -> [i32; 2] {
+    regional_chapter(seed, chapter).hub
+}
+
 pub const SEED: i32 = 26879;
+
+/// A stable Alpha place name plus the kind of landmark the party discovers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DungeonName {
+    seed: u32,
+    landmark: &'static str,
+}
+
+impl std::fmt::Display for DungeonName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (prefix, suffix) = crate::names::PLACE_NAMES.syllables(self.seed);
+        write!(f, "{prefix}{suffix} {}", self.landmark)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Dungeon {
-    pub name: &'static str,
+    pub name: DungeonName,
     pub level: i32,
     pub chapter: usize,
     pub variant: usize,
@@ -52,7 +80,16 @@ pub fn inn_arrival(world: &crate::World, chapter: usize) -> Option<[i64; 3]> {
     }
     let [hx, hy] = chapters(world.seeds.seed()).get(chapter)?.hub;
     let zone = world.zone(hx >> 8, hy >> 8)?;
-    let [hx, hy] = zone.campaign_inn.unwrap_or([hx, hy]);
+    let [hx, hy] = crate::campaign_encounter::hub_position(world, chapter);
+    let keeper_z = zone
+        .spawns
+        .iter()
+        .find(|s| {
+            s.f28 == 3
+                && s.f30 as u8 == 0x84
+                && [(s.x >> 16) as i32, (s.y >> 16) as i32] == [hx, hy]
+        })
+        .map(|s| (s.z >> 16) as i32);
     let landing = |x: i32, y: i32| -> Option<[i64; 3]> {
         if !zone.contains(x - 2, y - 2) || !zone.contains(x + 2, y + 2) {
             return None;
@@ -88,7 +125,7 @@ pub fn inn_arrival(world: &crate::World, chapter: usize) -> Option<[i64; 3]> {
                     .map_or(0, |i| i as i32 + 1)
         };
         let z = surface(x, y);
-        if z < 2 {
+        if z < 2 || keeper_z.is_some_and(|k| (z - k).abs() > 6) {
             return None;
         }
         for xx in x - 1..=x + 1 {
@@ -119,6 +156,30 @@ pub fn inn_arrival(world: &crate::World, chapter: usize) -> Option<[i64; 3]> {
     None
 }
 
+/// The very first entry in a campaign places the player on a clear street by
+/// the actual innkeeper. Saved positions are resolved by the caller.
+pub fn starting_position(world: &mut crate::World) -> [i64; 3] {
+    let stock = [
+        (world.spawn[0] * 65536.0) as i64,
+        (world.spawn[1] * 65536.0) as i64,
+        0,
+    ];
+    if !world.campaign_terrain {
+        return stock;
+    }
+    let [x, y] = chapters(world.seeds.seed())[0].hub;
+    let rng = world.rng;
+    world.generate_zone(x >> 8, y >> 8);
+    world.rng = rng;
+    if let Some(p) = inn_arrival(world, 0) {
+        return p;
+    }
+    let [kx, ky] = crate::campaign_encounter::hub_position(world, 0);
+    let z = world.zone(x >> 8, y >> 8).unwrap();
+    let [px, py] = [kx, (ky - 2).max(z.y * 256)];
+    standing_position([px, py, z.top(px, py)])
+}
+
 const BIOMES: [&str; 6] = [
     "Grasslands",
     "Desert",
@@ -127,49 +188,37 @@ const BIOMES: [&str; 6] = [
     "Ocean",
     "Lavalands",
 ];
-const NAMES: [[&str; 3]; 6] = [
-    ["Elfwatch Tower", "Ironjaw Fort", "Highwall Castle"],
-    [
-        "Palmwell Oasis",
-        "Sandstone Catacombs",
-        "Great Pyramid of Khepra",
-    ],
-    ["Northpass Hold", "Frostwolf Hall", "Wintercrown Citadel"],
-    ["Vinewatch Post", "Jaguar Temple", "Sun King's Palace"],
-    [
-        "Gullwatch Lighthouse",
-        "Blackwake Galleon",
-        "Palace of the Tides",
-    ],
-    ["Ashguard Tower", "Cinder Mines", "Blackiron Citadel"],
+// Each variation keeps the noun players can recognise from its architecture.
+const LANDMARKS: [[&str; 4]; 18] = [
+    ["Watchtower", "Signal Tower", "River Watch", "Windmill Watch"],
+    ["Forest Fort", "Timber Village", "Quarry Fort", "Siege Works"],
+    ["Castle", "Bridge Castle", "Hill Castle", "Abbey Keep"],
+    ["Oasis", "Water Gardens", "Caravanserai", "Cliff Monastery"],
+    ["Catacombs", "Quarry Tombs", "Necropolis", "Dune Warrens"],
+    ["Great Pyramid", "Processional Pyramid", "Twin Pyramid", "Shattered Pyramid"],
+    ["Mountain Hold", "Icefall Crossing", "Border Village", "Logging Camp"],
+    ["Great Hall", "Twin Lodges", "Ruined Hall", "Icebound Prison"],
+    ["Citadel", "Bridge Citadel", "Winter Keep", "Observatory"],
+    ["Canopy Outpost", "Timber Camp", "River Village", "Floodgate Works"],
+    ["Jaguar Temple", "Cenote Tomb", "Causeway Temple", "Rookery"],
+    ["Sun Palace", "Market City", "Stepped Palace", "Elephant Citadel"],
+    ["Lighthouse", "Wharf", "Fishing Village", "Pearl Fishery"],
+    ["Galleon", "Shipwreck", "Flotilla", "Corsair Anchorage"],
+    ["Tidal Palace", "Amphitheatre", "Aqueduct", "Drowned Temple"],
+    ["Ash Tower", "Forge Harbour", "Pilgrim Steps", "Thermal Baths"],
+    ["Mines", "Railway", "Sulfur Wells", "Glassworks"],
+    ["Iron Citadel", "Chainbridge Bastion", "Obsidian Arena", "Obsidian Cathedral"],
 ];
-const fn dungeon_name(chapter: usize, slot: usize, variant: usize) -> &'static str {
-    if variant == 0 {
-        return NAMES[chapter][slot];
-    }
-    ALTERNATE_NAMES[chapter * 3 + slot][variant - 1]
-}
 
-const ALTERNATE_NAMES: [[&str; 2]; 18] = [
-    ["Greenbough Signal Tower", "Alderford Watch"],
-    ["Splitbank Stockade", "Redcut Quarry Fort"],
-    ["Five Bridges Castle", "Greybank Hill Castle"],
-    ["The Water Gardens", "Saffron Caravanserai"],
-    ["The Quarry Tombs", "The Street of Tombs"],
-    ["Pyramid of the Procession", "Pyramid of the Two Suns"],
-    ["Icefall Crossing", "The Border Palisades"],
-    ["The Twin Lodges", "The Burnt Hall"],
-    ["Crownbridge Citadel", "The Two Wards"],
-    ["Rainwood Timber Camp", "Splitroot Ravine"],
-    ["Cenote Jaguar Tomb", "Temple of the White Road"],
-    ["Royal Spice Bazaar", "Palace of the Long Stair"],
-    ["Lantern Wharf", "Sea Arch Light"],
-    ["Wreck of the Red Petrel", "The Saltknife Flotilla"],
-    ["Pearl Amphitheatre", "Aqueduct of the Moon"],
-    ["Scoria Harbour", "Ember Pilgrim Steps"],
-    ["Slagline Railway", "Sulfur Wells"],
-    ["Chainbridge Bastion", "Obsidian Arena"],
-];
+const fn dungeon_name(seed: i32, site: usize, variant: usize) -> DungeonName {
+    // Use a separate seed from the layout roll. Names survive a change of location
+    // and never draw from the gameplay RNG.
+    let salt = (site as u32 + 1).wrapping_mul(0x85eb_ca6b);
+    DungeonName {
+        seed: mix((seed as u32) ^ salt ^ u32::from_le_bytes(*b"NAME")),
+        landmark: LANDMARKS[site][variant],
+    }
+}
 const LEVELS: [[i32; 4]; 6] = [
     [3, 5, 8, 10],
     [12, 15, 18, 20],
@@ -267,6 +316,28 @@ pub fn chapter_for_region(seed: i32, rx: i32, ry: i32) -> Option<usize> {
     (0..6).find(|&i| region(seed, i) == [rx, ry])
 }
 
+pub const DESIGNS_PER_SLOT: usize = 4;
+
+/// Reproduce the three-design atlas when locating a character saved in an old room.
+pub const fn regional_layout_variant(seed: i32, i: usize, slot: usize) -> usize {
+    if seed == SEED && i == 0 {
+        0
+    } else {
+        (mix((seed as u32) ^ ((i * 3 + slot + 1) as u32).wrapping_mul(0x9e37_79b9)) % 3) as usize
+    }
+}
+
+/// Reserve one quarter of rolls for the new design. Other rolls retain their
+/// previous architecture, including the whole reference itinerary for seed 26879.
+pub const fn layout_variant(seed: i32, chapter: usize, slot: usize) -> usize {
+    let site = (chapter * 3 + slot + 1) as u32;
+    if seed != SEED && mix(seed as u32 ^ site.wrapping_mul(0x85eb_ca6b) ^ 0x5a14_b503) & 3 == 0 {
+        3
+    } else {
+        regional_layout_variant(seed, chapter, slot)
+    }
+}
+
 const fn assemble_chapter(
     seed: i32,
     i: usize,
@@ -275,7 +346,7 @@ const fn assemble_chapter(
     zones: [[i32; 2]; 3],
 ) -> Chapter {
     let mut dungeons = [Dungeon {
-        name: "",
+        name: dungeon_name(seed, i * 3, 0),
         level: 0,
         chapter: i,
         variant: 0,
@@ -284,15 +355,9 @@ const fn assemble_chapter(
     }; 3];
     let mut slot = 0;
     while slot < 3 {
-        // Keep the starter landmarks in the reference world. Roll every other site separately.
-        let variant = if seed == SEED && i == 0 {
-            0
-        } else {
-            (mix((seed as u32) ^ ((i * 3 + slot + 1) as u32).wrapping_mul(0x9e37_79b9)) % 3)
-                as usize
-        };
+        let variant = layout_variant(seed, i, slot);
         dungeons[slot] = Dungeon {
-            name: dungeon_name(i, slot, variant),
+            name: dungeon_name(seed, i * 3 + slot, variant),
             variant,
             level: LEVELS[i][slot],
             chapter: i,
@@ -310,7 +375,7 @@ const fn assemble_chapter(
     }
 }
 
-const fn chapter(seed: i32, i: usize) -> Chapter {
+const fn regional_chapter(seed: i32, i: usize) -> Chapter {
     let [cx, cy] = biome_center(seed, i);
     let bits = mix((seed as u32).wrapping_add((i as u32 + 1).wrapping_mul(0x9e3779b9)));
 
@@ -339,15 +404,13 @@ const fn chapter(seed: i32, i: usize) -> Chapter {
     assemble_chapter(seed, i, hub, [cx + dx * 128, cy + dy * 128], zones)
 }
 
-pub const fn chapters(seed: i32) -> [Chapter; 6] {
-    [
-        chapter(seed, 0),
-        chapter(seed, 1),
-        chapter(seed, 2),
-        chapter(seed, 3),
-        chapter(seed, 4),
-        chapter(seed, 5),
-    ]
+/// The zones written by the original compact and regional dungeon layouts.
+pub const fn regional_dungeon_zone(seed: i32, chapter: usize, slot: usize) -> [i32; 2] {
+    regional_chapter(seed, chapter).dungeons[slot].zone
+}
+
+pub fn chapters(seed: i32) -> [Chapter; 6] {
+    siting::with_atlas(seed, |atlas| atlas.chapters)
 }
 
 /// The second campaign layout. Old saves index room flags by zone and character
@@ -390,7 +453,7 @@ pub const fn previous_chapters(seed: i32) -> [Chapter; 6] {
 }
 
 /// The original playtest world's updated itinerary.
-pub const CHAPTERS: [Chapter; 6] = chapters(SEED);
+pub static CHAPTERS: std::sync::LazyLock<[Chapter; 6]> = std::sync::LazyLock::new(|| chapters(SEED));
 
 /// Anchor the six native Voronoi climate points in neighbouring regions. Move a
 /// flanking point inward only when needed to keep it out of the shared frontier.
@@ -432,40 +495,46 @@ pub(crate) fn shape_climate(seed: i32, rx: i32, ry: i32, p: &mut crate::climate:
 pub fn dungeon_at(seed: i32, zx: i32, zy: i32) -> Option<(usize, usize)> {
     let [rx, ry] = biome_region_at(zx * 256 + 128, zy * 256 + 128);
     let i = chapter_for_region(seed, rx, ry)?;
-    chapter(seed, i)
-        .dungeons
-        .iter()
-        .position(|d| d.zone == [zx, zy])
-        .map(|slot| (i, slot))
+    siting::with_atlas(seed, |atlas| {
+        atlas.chapters[i].dungeons.iter().position(|d| d.zone == [zx, zy]).map(|slot| (i, slot))
+    })
 }
 
 pub fn chapter_for_inn(seed: i32, pos: [i64; 3]) -> Option<usize> {
     let [rx, ry] = biome_region_at((pos[0] >> 16) as i32, (pos[1] >> 16) as i32);
     let i = chapter_for_region(seed, rx, ry)?;
     let cell = [pos[0] >> 27, pos[1] >> 27];
-    (chapter(seed, i).hub.map(|v| i64::from(v >> 11)) == cell).then_some(i)
+    let hub = chapters(seed)[i].hub;
+    if i == 0 {
+        return (hub.map(|v| i64::from(v >> 11)) == cell).then_some(i);
+    }
+    // Only the incoming frontier city offers quests. An ordinary inn in the
+    // same native cell keeps its own dialogue and service.
+    let [cx, cy] = [hub[0] + 25, hub[1] + 76];
+    (((pos[0] >> 16) as i32 - cx).abs() <= 380 && ((pos[1] >> 16) as i32 - cy).abs() <= 380)
+        .then_some(i)
 }
 
-/// Naturally sloped shorelines around the harbor, lighthouse, island palace and
-/// boss arena. Keep open water around the galleon. Cache this per world because
+/// Naturally sloped shorelines for the harbor and boss arena, and open water
+/// for the galleon. The other Ocean landmarks use surveyed coastal foundations. Cache this per world because
 /// the terrain sampler calls it for every height corner.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Shores {
     region: [i32; 2],
-    sites: [([i32; 2], i32); 4],
+    sites: [([i32; 2], i32); 2],
     anchorage: [i32; 2],
+    pub(crate) frontier_harbour: Option<[i32; 2]>,
 }
 
 impl Shores {
     pub(crate) fn new(seed: i32) -> Self {
-        let ch = chapter(seed, 4);
+        let ch = regional_chapter(seed, 4);
         Self {
             region: region(seed, 4),
             anchorage: ch.dungeons[1].center(),
+            frontier_harbour: None,
             sites: [
                 (ch.hub, 310),
-                (ch.dungeons[0].center(), 85),
-                (ch.dungeons[2].center(), 165),
                 (ch.arena, 50),
             ],
         }
@@ -480,13 +549,17 @@ impl Shores {
         // Give the galleon enough draft along the whole hull, with a graded bay
         // running from the seabed into the seed's existing shoreline.
         let [ax, ay] = self.anchorage;
-        let dx = ((x - ax).abs() - 60).max(0);
+        let dx = ((x - ax).abs() - 76).max(0);
         let dy = ((y - ay).abs() - 132).max(0);
         if dx < 128 && dy < 128 && native > -36.0 {
             let t = (((dx * dx + dy * dy) as f32).sqrt() / 128.0).min(1.0);
             height = -36.0 + (native + 36.0) * t * t * (3.0 - 2.0 * t);
         }
-        for ([cx, cy], radius) in self.sites {
+        for ([cx, cy], radius) in self
+            .sites
+            .into_iter()
+            .chain(self.frontier_harbour.map(|p| (p, 340)))
+        {
             let dx = x - cx;
             let dy = y - cy;
             if dx.abs() > radius + 340 || dy.abs() > radius + 340 {
@@ -579,8 +652,8 @@ mod tests {
                     if orientation == 0 {
                         orientation = cross.signum();
                     }
-                    // The settlement must be inside the marked triangle. No two
-                    // sites should be close enough to form a single destination.
+                    // The three sites surround the biome centre; incoming border
+                    // cities have their own road along the edge of this triangle.
                     assert_eq!(cross.signum(), orientation);
                     assert!((x - u).pow(2) + (y - v).pow(2) >= 2900 * 2900);
                     twice_area += cross;
@@ -677,62 +750,30 @@ mod tests {
     }
 
     #[test]
-    fn all_dungeon_slots_roll_three_named_designs_independently() {
-        let seeds = -128..128;
-        let itineraries: Vec<_> = seeds.clone().map(chapters).collect();
-        // Reload in the opposite order to catch accidental dependence on a shared RNG.
-        for (seed, itinerary) in seeds.rev().zip(itineraries.iter().rev()) {
-            assert_eq!(
-                &chapters(seed),
-                itinerary,
-                "changed itinerary for seed {seed}"
-            );
-        }
-
-        for site in 0..18 {
-            let (chapter, slot) = (site / 3, site % 3);
-            let designs: BTreeSet<_> = itineraries
-                .iter()
-                .map(|itinerary| {
-                    let dungeon = itinerary[chapter].dungeons[slot];
-                    (dungeon.variant, dungeon.name)
-                })
-                .collect();
-            assert_eq!(designs.len(), 3, "designs offered by slot {site}");
-            assert_eq!(
-                designs.iter().map(|&(v, _)| v).collect::<BTreeSet<_>>(),
-                BTreeSet::from([0, 1, 2])
-            );
-            assert_eq!(
-                designs
-                    .iter()
-                    .map(|&(_, name)| name)
-                    .collect::<BTreeSet<_>>()
-                    .len(),
-                3,
-                "duplicate dungeon names in slot {site}"
-            );
-
-            // Even two slots in the same biome can roll every pair of variants.
+    fn all_dungeon_slots_roll_four_named_designs_independently() {
+        let seeds = -512..512;
+        for (site, types) in LANDMARKS.iter().enumerate() {
+            let layout = |seed, site: usize| layout_variant(seed, site / 3, site % 3);
+            for (variant, suffix) in types.iter().enumerate() {
+                let names: Vec<_> = seeds.clone()
+                    .filter(|&seed| layout(seed, site) == variant)
+                    .map(|seed| dungeon_name(seed, site, variant).to_string()).collect();
+                let backwards: Vec<_> = seeds.clone().rev()
+                    .filter(|&seed| layout(seed, site) == variant)
+                    .map(|seed| dungeon_name(seed, site, variant).to_string()).collect();
+                assert!(names.iter().eq(backwards.iter().rev()));
+                let distinct: BTreeSet<_> = names.iter().collect();
+                assert!(distinct.len() > 10, "repeated names for slot {site}, design {variant}");
+                assert!(names.iter().all(|name| name.ends_with(suffix)));
+            }
             for other in 0..site {
-                let pairs: BTreeSet<_> = itineraries
-                    .iter()
-                    .map(|itinerary| {
-                        (
-                            itinerary[chapter].dungeons[slot].variant,
-                            itinerary[other / 3].dungeons[other % 3].variant,
-                        )
-                    })
-                    .collect();
-                assert_eq!(
-                    pairs.len(),
-                    9,
-                    "linked design rolls in slots {other} and {site}"
-                );
+                let pairs: BTreeSet<_> = seeds.clone()
+                    .map(|seed| (layout(seed, site), layout(seed, other))).collect();
+                assert_eq!(pairs.len(), 16, "linked rolls for slots {site} and {other}");
             }
         }
 
-        let reference = chapters(SEED);
+        let reference = std::array::from_fn::<_, 6, _>(|chapter| regional_chapter(SEED, chapter));
         assert_eq!(reference[0].dungeons.map(|d| d.variant), [0; 3]);
         let later: BTreeSet<_> = reference[1..]
             .iter()

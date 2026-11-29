@@ -30,7 +30,7 @@ impl Default for MenuState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
     /// The caption.
-    pub text: &'static str,
+    pub text: std::borrow::Cow<'static, str>,
     /// Centre x (`width * 0.5`) and baseline y.
     pub pos: Vec2,
     /// Font size.
@@ -72,7 +72,7 @@ fn update(layout: &Layout, state: &mut MenuState, cursor: Vec2, width: f32) -> V
             state.hovered = i as i32;
             color = [0.2, 1.0, 1.0, 1.0];
         }
-        out.push(MenuItem { text, pos: Vec2::new(width * 0.5, y), size: layout.size, outline: layout.outline, color });
+        out.push(MenuItem { text: text.into(), pos: Vec2::new(width * 0.5, y), size: layout.size, outline: layout.outline, color });
     }
     out
 }
@@ -80,6 +80,18 @@ fn update(layout: &Layout, state: &mut MenuState, cursor: Vec2, width: f32) -> V
 /// `StartMenuWidget::update` 0x00583320.
 pub fn start_menu_update(state: &mut MenuState, cursor: Vec2, width: f32) -> Vec<MenuItem> {
     update(&START, state, cursor, width)
+}
+
+/// The dragon's extra entry shares the Escape panel's native mouse-release behavior.
+pub fn system_items(state: &mut MenuState, cursor: Vec2, width: f32, dragon: bool) -> Vec<MenuItem> {
+    let mut items = system_menu_update(state, cursor, width);
+    if dragon {
+        let hover = cursor.x >= 0. && cursor.x < width && (100. .. 120.).contains(&cursor.y);
+        if hover { state.hovered = 3; }
+        items.push(MenuItem { text: "Dungeon travel [J]".into(), pos: Vec2::new(width * 0.5, 112.),
+            size: 11., outline: 2., color: if hover { [0.2, 1., 1., 1.] } else { [1.;4] } });
+    }
+    items
 }
 
 /// `SystemWidget::update` 0x00587710.

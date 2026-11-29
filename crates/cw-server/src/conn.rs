@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cw_net::packet::{PROTOCOL_VERSION, id};
+use cw_net::packet::{DragonTravelReply, DragonTravelRequest, PROTOCOL_VERSION, id};
 use cw_net::{ByteBuffer, ClientPacket, EntityData, Parse, ServerPacket, ServerUpdate, parse_client_packet, read_delta, write_delta};
 
 use crate::player::new_player_entity;
@@ -83,7 +83,9 @@ pub fn accept_loop(server: Arc<Server>, listener: TcpListener) {
         // The rest of Join, then Seed.
         let mut bytes = ServerPacket::Join { id: entity_id, entity: Box::new(entity) }.to_bytes();
         bytes.drain(..4);
-        ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() }.encode(&mut bytes);
+        if server.world.lock().unwrap().campaign_terrain {
+            ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() }.encode(&mut bytes);
+        }
         bytes.extend_from_slice(&ServerPacket::Seed(server.seed as u32).to_bytes());
         if !send_all(&conn.stream, &bytes) {
             drop_connection(&server, &conn, slot);
@@ -144,6 +146,23 @@ fn receive_loop(server: Arc<Server>, conn: Arc<Conn>, mut stream: TcpStream) {
     conn.alive.store(false, Ordering::Relaxed);
 }
 
+/// Only the character associated with the requesting connection can use this
+/// ability. The world seed and all six-by-three destination bounds are authoritative.
+fn can_travel(
+    campaign: bool,
+    seed: i32,
+    actor: Option<&EntityData>,
+    r: DragonTravelRequest,
+) -> bool {
+    campaign
+        && r.valid()
+        && seed == r.seed
+        && actor.is_some_and(|e| {
+            let hp = f32::from_le_bytes(e.0[0x15c..0x160].try_into().unwrap());
+            hp.is_finite() && hp > 0.0 && cw_sim::dragon::is_dragon(e)
+        })
+}
+
 fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
     if server.verbose {
         match &p {
@@ -191,9 +210,30 @@ fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
         ClientPacket::ZoneDiscovered { x, y } => conn.pending.lock().unwrap().zones.push((x, y)),
         ClientPacket::RegionDiscovered { x, y } => conn.pending.lock().unwrap().regions.push((x, y)),
         ClientPacket::Interact(i) if i.requests_campaign() => {
-            conn.pending.lock().unwrap().campaign_subscribed = true;
+            let world = server.world.lock().unwrap();
+            let mut pending = conn.pending.lock().unwrap();
+            pending.campaign_subscribed = world.campaign_terrain;
+            pending.dragon_travel_subscribed =
+                pending.campaign_subscribed && i.offers_dragon_travel();
+            pending.dragon_travel_reply = pending.dragon_travel_subscribed
+                .then(|| DragonTravelReply::Available(world.seeds.seed()));
         }
-        ClientPacket::Interact(i) => server.interacts.lock().unwrap().push((conn.id, *i)),
+        ClientPacket::Interact(i) => {
+            if let Some(request) = i.travel_destination() {
+                if !request.valid() || !conn.pending.lock().unwrap().dragon_travel_subscribed {
+                    return;
+                }
+                let world = server.world.lock().unwrap();
+                let entities = server.entities.lock().unwrap();
+                let approved = can_travel(
+                    world.campaign_terrain, world.seeds.seed(), entities.get(&conn.id), request,
+                );
+                conn.pending.lock().unwrap().dragon_travel_reply =
+                    Some(DragonTravelReply::Decision(request, approved));
+            } else {
+                server.interacts.lock().unwrap().push((conn.id, *i));
+            }
+        }
         ClientPacket::Version(_) | ClientPacket::Ignored(_) => {}
     }
 }
@@ -259,10 +299,13 @@ fn send_loop(server: &Server, conn: &Conn) {
             let world = server.world.lock().unwrap();
             let mut p = conn.pending.lock().unwrap();
             (world.day as u32, world.time_of_day as u32, std::mem::take(&mut p.update), p.chat.pop_front(),
-                p.campaign_subscribed.then_some((world.progress, world.dungeon_access)))
+                p.campaign_subscribed.then_some((world.progress, world.dungeon_access_for(conn.id))))
         };
         let mut out = Vec::new();
         ServerPacket::CurrentTime { day, time }.encode(&mut out);
+        if let Some(reply) = conn.pending.lock().unwrap().dragon_travel_reply.take() {
+            ServerPacket::DragonTravel(reply).encode(&mut out);
+        }
         if let Some((progress, access)) = campaign {
             if last_progress != Some(progress) {
                 ServerPacket::CampaignState(progress.encode()).encode(&mut out);
@@ -291,4 +334,36 @@ fn send_loop(server: &Server, conn: &Conn) {
         last = Instant::now();
     }
     let _ = ServerUpdate::default();
+}
+
+#[cfg(test)]
+mod dragon_travel_tests {
+    use super::*;
+    #[test]
+    fn dragon_travel_requires_a_living_dragon_in_the_right_campaign_world() {
+        let r = DragonTravelRequest {
+            seed: -37,
+            nonce: 1,
+            chapter: 5,
+            slot: 2,
+        };
+        let mut e = EntityData::new_creature();
+        e.0[0x15c..0x160].copy_from_slice(&15f32.to_le_bytes());
+        assert!(!can_travel(true, -37, Some(&e), r));
+        e.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        assert!(can_travel(true, -37, Some(&e), r));
+        assert!(!can_travel(true, -37, None, r));
+        assert!(!can_travel(false, -37, Some(&e), r));
+        assert!(!can_travel(true, 37, Some(&e), r));
+        assert!(!can_travel(
+            true,
+            -37,
+            Some(&e),
+            DragonTravelRequest { slot: 3, ..r }
+        ));
+        for hp in [0., -1., f32::NAN, f32::INFINITY] {
+            e.0[0x15c..0x160].copy_from_slice(&hp.to_le_bytes());
+            assert!(!can_travel(true, -37, Some(&e), r));
+        }
+    }
 }

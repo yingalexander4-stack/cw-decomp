@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use cw_world::campaign::SEED;
-use cw_world::campaign::{chapters, dungeon_at};
+use cw_world::campaign::{DungeonName, chapters, dungeon_at};
 use cw_world::campaign_encounter::BOSS_NAMES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub fn replaces_zone_site(world: &cw_world::World, zx: i32, zy: i32) -> bool {
 
 /// A site is reached at its gate or inside its footprint. Loading a neighbouring chunk,
 /// opening the map, or having another player visit does not discover it for this character.
-pub fn visit(world: &cw_world::World, pos: [i64; 3]) -> Option<(u32, &'static str)> {
+pub fn visit(world: &cw_world::World, pos: [i64; 3]) -> Option<(u32, DungeonName)> {
     if !world.campaign_terrain {
         return None;
     }
@@ -108,16 +108,17 @@ pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination
             let cleared =
                 c < progress.chapter || (c == progress.chapter && progress.cleared & (1 << i) != 0);
             let label = (known || active).then(|| {
-                let title = if known {
-                    dungeon.name
+                let mut label = if known {
+                    format!("{} (Lv. {})", dungeon.name, dungeon.level)
                 } else {
-                    "Unexplored site"
+                    format!("Unexplored site (Lv. {})", dungeon.level)
                 };
-                let mut label = format!("{title} (Lv. {})", dungeon.level);
                 if cleared {
                     label.push_str(" - Cleared");
                 } else if known && active {
-                    if world.dungeon_access.is_open(c, i) {
+                    if cw_world::campaign_dungeon::village(c, i, dungeon.variant) {
+                        label.push_str(if (c, i) == (1, 0) { " - Guardian on the bridge" } else { " - Guardian in the centre" });
+                    } else if world.dungeon_access.is_open(c, i) {
                         label.push_str(" - Guardian door open");
                     } else {
                         let visited = world.dungeon_access.visit_mask(c, i).count_ones();
@@ -192,13 +193,13 @@ mod tests {
             let markers = destinations(&world, mask);
             for (i, d) in sites.iter().enumerate() {
                 let label = markers[i].label.as_deref().unwrap();
-                assert_eq!(label.contains(d.name), i == 1);
+                assert_eq!(label.contains(&d.name.to_string()), i == 1);
                 assert!(label.contains(&format!("Lv. {}", d.level)));
             }
             world.progress.revealed = false;
             let markers = destinations(&world, mask);
             assert!(markers.iter().any(
-                |m| !m.edge_guidance && m.label.as_ref().is_some_and(|s| s.contains(site.name))
+                |m| !m.edge_guidance && m.label.as_ref().is_some_and(|s| s.contains(&site.name.to_string()))
             ));
             world.campaign_terrain = false;
             assert!(visit(&world, pos).is_none());

@@ -835,7 +835,7 @@ mod tests {
         let first = speak(&world, false).unwrap();
         assert!(first.contains("Three places") && first.contains("marked"));
         assert!(!first.contains("Troll"));
-        assert!(route[0].dungeons.iter().all(|d| !first.contains(d.name)));
+        assert!(route[0].dungeons.iter().all(|d| !first.contains(&d.name.to_string())));
         assert!(!world.progress.revealed && !world.progress.summoned);
         world.visit_campaign_inn(0);
         assert!(world.progress.revealed);
@@ -869,7 +869,7 @@ mod tests {
                     let lines = campaign_inn_dialogue(seed, hub, p);
                     let words = lines.iter().map(|l| line_text(l)).collect::<Vec<_>>().join(" ");
                     assert_eq!(words.contains(boss), cleared == 7);
-                    assert!(route[hub].dungeons.iter().all(|d| !words.contains(d.name)));
+                    assert!(route[hub].dungeons.iter().all(|d| !words.contains(&d.name.to_string())));
                     if cleared == 0 { openings.insert(line_text(&lines[0])); }
                 }
             }

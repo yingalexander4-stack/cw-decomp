@@ -243,6 +243,16 @@ pub const CHARACTER_SAVE_MS: i32 = 60_000;
 // ---------------------------------------------------------------------------------------------
 // The controller.
 
+fn dragon_travel_available(world: &World, nw: &net::NetWorld, id: i64, connected: bool) -> bool {
+    world.campaign_terrain
+        && (!(connected || world.is_client) || nw.dragon_travel_supported && nw.campaign_server
+            && nw.remote_campaign.is_some() && nw.world_seed as i32 == world.seeds.seed())
+        && nw.local_player == id
+        && nw.entities.get(&id).is_some_and(|e| {
+            cw_sim::dragon::is_dragon(e) && crate::player::f32_at(&e.0, crate::player::ent::HP) > 0.0
+        })
+}
+
 /// `cube::GameController`.
 pub struct Controller {
     // --- cube::Controller base (0x0043b4c0) ---
@@ -366,6 +376,8 @@ pub struct Controller {
     pub teleport_map: bool,
     /// (destination chapter, departure inn position) while its zone loads in the background.
     inn_passage: Option<(usize, [i64; 3])>,
+    /// Keep streaming the player's current zone while preparing the selected entrance.
+    dragon_destination: Option<(i32, cw_world::campaign::Dungeon)>,
     /// `GC+0x800dd4` (hovered) and `GC+0x800ddc` (picked): the teleporter zones of the map
     /// screen ([`crate::map_screen`]).
     pub teleport_pick: crate::map_screen::TeleportPick,
@@ -535,6 +547,7 @@ impl Controller {
             map_pan: [0.0; 3],
             teleport_map: false,
             inn_passage: None,
+            dragon_destination: None,
             teleport_pick: crate::map_screen::TeleportPick::default(),
             quick_wheel: ui::quick_item::QuickWheel::default(),
             stars: crate::assets::stars_for_seed(net::time_get_time()),
@@ -625,6 +638,13 @@ impl Controller {
     /// Slot 2 `onKeyDown` 0x0047e1b0 (after the plasma hook 0x00652730 forwarded the key to
     /// the focused widget).
     pub fn on_key_down(&mut self, vk: u8) {
+        let travel_key = matches!(vk, input::vk::J | input::vk::ESCAPE);
+        if self.game.dragon_routes.is_some() && travel_key && self.vk.keys[vk as usize] {
+            return; // Holding the shortcut or Escape should toggle the panel only once.
+        }
+        if self.ui.visible(self.ui.m.dragon_travel_panel) && !travel_key {
+            return;
+        }
         self.ui.gui.inject_key_down(u16::from(vk));
         let gates = self.key_gates();
         match input::on_key_down(&mut self.vk, gates, vk) {
@@ -691,6 +711,7 @@ impl Controller {
         self.screen = [w, h];
         self.scene.screen = [w, h];
         self.ui.gui.viewport = glam::IVec2::new(w, h);
+        self.ui.resize_travel_panel(w);
         let gc = self.ui.m.on_resize_widgets(&self.ui.gui);
         cw_ui::widget::game_controller_on_resize(&mut self.ui.gui, &gc, w, h);
     }
@@ -706,6 +727,10 @@ impl Controller {
     /// Slot 6 `onMouseMove` 0x0047ea00: with the cursor free the GUI gets the absolute
     /// position; otherwise the camera turns by the relative motion.
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
+        if self.ui.visible(self.ui.m.dragon_travel_panel) {
+            self.ui.gui.inject_mouse_move(x, y, None);
+            return;
+        }
         // 0x0047ea2b..0x0047ecc3, before the cursor-free test: the smoothed cursor y, and over
         // a select screen with the engine's left button (`Engine+0xf4` bit 0) the move is
         // injected, the carousel drags and the slot returns (`ui::previews::on_mouse_move`).
@@ -749,10 +774,12 @@ impl Controller {
     pub fn on_mouse_down(&mut self, b: MouseButton) {
         self.vk.mouse_down(b);
         self.gui_buttons[b as usize] = self.is_cursor_free();
-        match b {
-            MouseButton::Left => self.ui.gui.inject_left_down(None),
-            MouseButton::Right => self.ui.gui.inject_right_down(),
-            MouseButton::Middle => {}
+        if !self.ui.visible(self.ui.m.dragon_travel_panel) {
+            match b {
+                MouseButton::Left => self.ui.gui.inject_left_down(None),
+                MouseButton::Right => self.ui.gui.inject_right_down(),
+                MouseButton::Middle => {}
+            }
         }
         let over = self.ui.gui.hovered.is_some();
         // 0x0047b7a5: `Button::isHovered` 0x006294c0 (the button's node or a child under the
@@ -787,10 +814,12 @@ impl Controller {
     pub fn on_mouse_up(&mut self, b: MouseButton) {
         self.vk.mouse_up(b);
         self.gui_buttons[b as usize] = false;
-        match b {
-            MouseButton::Left => self.ui.gui.inject_left_up(),
-            MouseButton::Right => self.ui.gui.inject_right_up(),
-            MouseButton::Middle => {}
+        if !self.ui.visible(self.ui.m.dragon_travel_panel) {
+            match b {
+                MouseButton::Left => self.ui.gui.inject_left_up(),
+                MouseButton::Right => self.ui.gui.inject_right_up(),
+                MouseButton::Middle => {}
+            }
         }
         self.mirror_to_view();
         let teleport_map = self.teleport_map;
@@ -814,6 +843,7 @@ impl Controller {
 
     /// Slot 9 `onMouseWheel` 0x0047ef40 (`delta` is the sign of the wheel delta).
     pub fn on_mouse_wheel(&mut self, delta: i32) {
+        if self.ui.visible(self.ui.m.dragon_travel_panel) { return; }
         self.ui.gui.wheel += delta;
         let map_open = self.game.map_open;
         self.player.camera.on_mouse_wheel(map_open, delta);
@@ -856,7 +886,7 @@ impl Controller {
         UiState {
             text_focus: self.ui.gui.has_text_focus().is_some(),
             cursor_free: self.is_cursor_free(),
-            movement_panel_open: v(m.start_root) || v(m.char_create_root) || v(m.world_create_root) || v(m.char_select_root) || v(m.server_root) || v(m.world_select_root),
+            movement_panel_open: v(m.dragon_travel_panel) || v(m.start_root) || v(m.char_create_root) || v(m.world_create_root) || v(m.char_select_root) || v(m.server_root) || v(m.world_select_root),
             camera_panel_open: v(m.start_root) || v(m.char_select_root) || v(m.server_root) || v(m.world_select_root),
             camera_low_panel_open: v(m.char_create_root) || v(m.world_create_root),
             chat_active: self.ui.chat.input_active,
@@ -881,6 +911,7 @@ impl Controller {
     pub fn apply_action(&mut self, a: UiAction) {
         match a {
             UiAction::Quit => self.quit = true,
+            UiAction::DragonTravel { chapter, slot } => self.request_dragon_travel(chapter, slot),
             UiAction::StartWorld { seed, name } => self.start_world(seed, &name),
             UiAction::StartWorldTimeSeed => self.start_world(net::time_get_time() as i32, ""),
             UiAction::StartMenuCamera => {
@@ -1422,8 +1453,10 @@ impl Controller {
     /// every creature but the local player. The zone thread does the switch.
     pub fn start_world(&mut self, seed: i32, name: &str) {
         self.inn_passage = None;
+        self.dragon_destination = None;
         {
             let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
+            nw.cancel_dragon_travel();
             let me = nw.local_player;
             let others: Vec<i64> = nw.entities.keys().copied().filter(|k| *k != me).collect();
             for k in others {
@@ -1485,6 +1518,7 @@ impl Controller {
     /// every other creature. `world+0xb8` keeps the player the join made.
     pub fn disconnect(&mut self) {
         self.inn_passage = None;
+        self.dragon_destination = None;
         if let Some(c) = self.session.take() {
             c.disconnect(&self.net);
             self.shared.write_world().is_client = false;
@@ -1579,10 +1613,9 @@ impl Controller {
             let map_name = crate::threads::terrain_save_name(seed, &name, stock);
             if !stock && !name.is_empty() {
                 *self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default() |=
-                    crate::threads::COMPACT_LAYOUT_VISITED | crate::threads::REGIONAL_LAYOUT_VISITED;
+                    crate::threads::COMPACT_LAYOUT_VISITED | crate::threads::REGIONAL_LAYOUT_VISITED | crate::threads::LANDMARK_LAYOUT_VISITED;
             }
-            self.map_blobs.campaign = !stock;
-            self.map_blobs.seed = seed;
+            self.map_blobs.select_world(seed, !stock);
             singleplayer::load_map(&self.game_dir, &map_name, &self.shared.tiles, &mut self.map_blobs);
             self.map_world = Some(map_name);
             self.projectiles.clear();
@@ -1708,7 +1741,8 @@ impl Controller {
                 && (!self.game.connected || nw.remote_campaign.is_some());
             let visit = expedition.then(|| ui::campaign_map::visit(world, player_pos)).flatten();
             let mut discovered = 0;
-            if expedition && (visit.is_some() || self.game.map_open) {
+            let dragon_travel = expedition && dragon_travel_available(world, &nw, id, self.game.connected);
+            if expedition && (visit.is_some() || self.game.map_open || (dragon_travel && self.ui.visible(self.ui.m.dragon_travel_panel))) {
                 let key = (world.seeds.seed(), world_name.as_bytes().to_vec());
                 if let Some((site, _)) = visit {
                     let mask = self.discoveries.entry(key).or_default();
@@ -1719,6 +1753,7 @@ impl Controller {
                     discovered = self.discoveries.get(&key).copied().unwrap_or(0);
                 }
             }
+            self.game.dragon_routes = dragon_travel.then_some((world.seeds.seed(), discovered));
             let st = nw.states.get(&id);
             let (guard, haste) = cw_sim::util::guard_haste(&nw.states, id);
             // 0x004911e3: the pet `World::findEntity(creature+0x11c8)`.
@@ -1969,7 +2004,7 @@ impl Controller {
         let world = &mut *world_guard;
         let mut nw_guard = net.world.lock().unwrap_or_else(|e| e.into_inner());
         let nw = &mut *nw_guard;
-        let previous_gates = world.dungeon_access.opened;
+        let previous_gates = world.visible_dungeon_access().opened;
         if world.is_client && world.campaign_terrain && loaded.as_ref().is_some_and(|(seed, name)| {
             *seed == world.seeds.seed() && *seed == nw.world_seed as i32 && name == &nw.world_name
         }) {
@@ -2003,13 +2038,13 @@ impl Controller {
         let mut out = ServerUpdate::default();
         let interacts = std::mem::take(&mut self.pending_interacts);
         self.world_tick(world, &mut nw.entities, &mut nw.states, dt, interacts, &mut out);
-        let changed = previous_gates ^ world.dungeon_access.opened;
+        let changed = previous_gates ^ world.visible_dungeon_access().opened;
         if changed != 0 {
             for (chapter, region) in cw_world::campaign::chapters(world.seeds.seed()).iter().enumerate() {
                 for (slot, site) in region.dungeons.iter().enumerate() {
                     if changed & (1 << (chapter * 3 + slot)) == 0 { continue; }
                     let [x, y] = site.zone;
-                    let open = world.dungeon_access.is_open(chapter, slot);
+                    let open = world.visible_dungeon_access().is_open(chapter, slot);
                     if let Some(zone) = world.zone_mut(x, y) {
                         cw_world::campaign_dungeon::set_boss_gate(zone, open);
                         self.dirty_zones.insert((x, y));
@@ -2409,6 +2444,64 @@ impl Controller {
         }
     }
 
+    fn request_dragon_travel(&mut self, chapter: usize, slot: usize) {
+        {
+            let cs = self.shared.lock_world_cs();
+            if !cs.matches() || cs.requested_name.is_empty() { return; }
+        }
+        let biome = {
+            let world = self.shared.read_world();
+            let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
+            if !dragon_travel_available(&world, &nw, self.player.id, self.game.connected) { return; }
+            let seed = world.seeds.seed();
+            let route = cw_world::campaign::chapters(seed);
+            let Some(biome) = route.get(chapter) else { return };
+            let Some(&dungeon) = biome.dungeons.get(slot) else { return };
+            self.inn_passage = None;
+            if world.is_client || self.game.connected {
+                self.dragon_destination = None;
+                if !nw.request_dragon_travel(chapter, slot) { return; }
+            } else {
+                self.dragon_destination = Some((seed, dungeon));
+            }
+            biome.name
+        };
+        self.print(&format!("Travelling to {biome}, dungeon {}.\n", slot + 1), [255, 215, 125]);
+    }
+
+    fn finish_dragon_travel(&mut self) {
+        let world = self.shared.read_world();
+        let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
+        let nw = &mut *nw;
+        if let Some((chapter, slot, approved)) = nw.take_dragon_travel_reply() {
+            if !approved {
+                self.dragon_destination = None;
+                return;
+            }
+            let seed = world.seeds.seed();
+            self.dragon_destination = cw_world::campaign::chapters(seed)
+                .get(chapter).and_then(|ch| ch.dungeons.get(slot)).map(|&d| (seed, d));
+        }
+        let Some((seed, dungeon)) = self.dragon_destination else { return };
+        if seed != world.seeds.seed() || !dragon_travel_available(&world, nw, self.player.id, self.game.connected) {
+            self.dragon_destination = None;
+            return;
+        }
+        let [x, y] = dungeon.zone;
+        let Some(zone) = world.zone(x, y) else { return };
+        self.dragon_destination = None;
+        if zone.campaign_site.as_ref().map(|g| g.site) != Some((dungeon.chapter, dungeon.slot)) { return; }
+        let landing = cw_world::campaign_dungeon::arrival(zone, &dungeon);
+        let id = self.player.id;
+        if let Some(e) = nw.entities.get_mut(&id) {
+            crate::player::arrive_on_foot(e, nw.states.entry(id).or_default(), landing);
+            self.player.camera.target = landing;
+            self.player.aimed_creature = 0;
+            self.player.menu_creature = 0;
+            nw.render_snapshots.remove(&id);
+        }
+    }
+
     fn finish_inn_passage(&mut self) {
         let Some((chapter, origin)) = self.inn_passage.take() else { return };
         let message = {
@@ -2430,7 +2523,7 @@ impl Controller {
                     return;
                 }
                 if let Some(p) = cw_world::campaign::inn_arrival(&world, chapter) {
-                    crate::player::arrive_at_inn(e, nw.states.entry(self.player.id).or_default(), p);
+                    crate::player::arrive_on_foot(e, nw.states.entry(self.player.id).or_default(), p);
                     self.player.camera.target = p;
                     self.player.menu_creature = 0;
                     self.player.aimed_creature = 0;
@@ -2449,6 +2542,7 @@ impl Controller {
     /// centres (the local player's zone). Also the landscape thread's centre and the map's
     /// visited mark of the player's zone.
     fn publish_thread_inputs(&mut self) {
+        self.finish_dragon_travel();
         self.finish_inn_passage();
         let p = {
             let nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
@@ -2470,6 +2564,12 @@ impl Controller {
                 let [x, y] = cw_world::campaign::chapters(cs.requested_seed)[chapter].hub;
                 cs.centres.push((x >> 8, y >> 8));
                 cs.player_block = [x, y];
+            } else if let Some((seed, dungeon)) = self.dragon_destination
+                && seed == cs.requested_seed
+            {
+                let [zx, zy] = dungeon.zone;
+                cs.centres.push((zx, zy));
+                cs.player_block = dungeon.entrance();
             }
         }
         if let Some(l) = &self.landscape {
@@ -3153,10 +3253,68 @@ mod tests {
     }
 
     #[test]
+    fn dragon_travel_streams_the_selected_unlocked_or_future_gate_and_leaves_quests_alone() {
+        let seed = 26879;
+        let dir = std::env::temp_dir().join(format!("cw-dragon-travel-{}", std::process::id()));
+        let mut c = Controller::new(dir.clone(), [800,600], vec![], false, String::new());
+        // This test drives the zone-streaming steps explicitly.
+        c.workers.stop();
+        *c.shared.write_world() = World::new(seed);
+        {
+            let mut cs = c.shared.lock_world_cs();
+            cs.requested_name = "Test".into();
+            cs.requested_seed = seed;
+            cs.loaded = Some((seed, "Test".into()));
+        }
+        let start = {
+            let nw = c.net.world.lock().unwrap();
+            scene::entity_pos(&nw.entities[&c.player.id])
+        };
+        c.request_dragon_travel(5, 2);
+        assert!(c.dragon_destination.is_none());
+        {
+            let mut nw = c.net.world.lock().unwrap();
+            let e = nw.entities.get_mut(&c.player.id).unwrap();
+            e.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+            crate::player::wf32(&mut e.0, crate::player::ent::HP, 10000.0);
+        }
+        c.request_dragon_travel(6, 0);
+        c.request_dragon_travel(1, 3);
+        assert!(c.dragon_destination.is_none());
+        c.request_dragon_travel(0, 0);
+        c.request_dragon_travel(5, 2);
+        let site = cw_world::campaign::chapters(seed)[5].dungeons[2];
+        assert_eq!(c.dragon_destination, Some((seed,site)));
+        c.publish_thread_inputs();
+        let nw = c.net.world.lock().unwrap();
+        assert_eq!(scene::entity_pos(&nw.entities[&c.player.id]),start);
+        drop(nw);
+        assert!(c.shared.lock_world_cs().centres.contains(&(site.zone[0],site.zone[1])));
+        let landing = {
+            let mut world = c.shared.write_world();
+            world.generate_zone(site.zone[0],site.zone[1]);
+            cw_world::campaign_dungeon::arrival(world.zone(site.zone[0],site.zone[1]).unwrap(), &site)
+        };
+        c.publish_thread_inputs();
+        assert!(c.dragon_destination.is_none());
+        let nw = c.net.world.lock().unwrap();
+        assert_eq!(scene::entity_pos(&nw.entities[&c.player.id]),landing);
+        assert_eq!(nw.states[&c.player.id].riding.render_pos,landing);
+        drop(nw);
+        let world = c.shared.read_world();
+        assert_eq!(world.progress, Default::default());
+        assert_eq!(world.dungeon_access.opened, 0);
+        assert_eq!(ui::campaign_map::visit(&world, landing).map(|p|p.0),Some(1<<17));
+        drop(world);
+        drop(c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn inn_passage_requires_consent_and_a_defeated_guardian_and_lands_on_foot() {
         use cw_world::campaign::{CHAPTERS, SEED};
         use cw_world::campaign_progress::Progress;
-        use crate::player::{arrive_at_inn, ent, set_pos, wf32};
+        use crate::player::{arrive_on_foot, ent, set_pos, wf32};
         let [x, y] = CHAPTERS[0].hub.map(|v| i64::from(v) << 16);
         let origin = [x, y, 100 << 16];
         let mut player = fresh_player_entity();
@@ -3194,7 +3352,7 @@ mod tests {
         player.0[ent::VEL..ent::EXTRA_VEL + 12].fill(1);
         player.0[ent::MODE] = 0x6a;
         crate::player::set_flag(&mut player, 0x10, true);
-        arrive_at_inn(&mut player, &mut state, arrival);
+        arrive_on_foot(&mut player, &mut state, arrival);
         assert_eq!(scene::entity_pos(&player), arrival);
         assert_eq!(state.riding.render_pos, arrival);
         assert_eq!(state.ground_z, arrival[2] as f32 / 65536.0);

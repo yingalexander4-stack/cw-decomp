@@ -2,17 +2,21 @@
 //! heights give the walking surface. The guard roster, map gate and masonry share these plans.
 use super::*;
 
+mod desert_extra;
+mod settlements;
+pub(super) mod snow_extra;
+
 type Point = [i32; 3];
 
 const OASIS: &[Point] = &[
-    [0, -56, 0],
-    [-37, -42, 0],
-    [-63, -5, 0],
-    [-49, 33, 0],
-    [-9, 51, 0],
-    [34, 39, 0],
-    [63, 6, 0],
-    [45, -30, 0],
+    [3, -59, 0],
+    [-73, -30, 0],
+    [-72, 18, 0],
+    [-40, 60, 0],
+    [9, 63, 0],
+    [68, 37, 0],
+    [62, 5, 0],
+    [0, 0, 3],
 ];
 const CATACOMBS: &[Point] = &[
     [0, -70, 0],
@@ -113,15 +117,15 @@ const QUARRY: &[Point] = &[
     [31, -14, 0],
 ];
 const BURIAL_STREET: &[Point] = &[
-    [0, -69, 0],
-    [-49, -58, 0],
-    [-30, -27, 0],
-    [44, -41, 0],
-    [35, -3, 0],
-    [-44, 4, 0],
-    [-30, 40, 0],
-    [42, 38, 0],
-    [1, 67, 0],
+    [3, -65, 0],
+    [43, -64, 0],
+    [-65, -24, 0],
+    [65, -23, 0],
+    [-66, 23, 0],
+    [63, 23, 0],
+    [-41, 65, 0],
+    [42, 66, 0],
+    [0, 0, 1],
 ];
 const PROCESSION: &[Point] = &[
     [0, -95, 0],
@@ -169,13 +173,13 @@ const ICEFALL: &[Point] = &[
     [1, 80, 20],
 ];
 const BORDER_CHAIN: &[Point] = &[
-    [0, -84, 0],
-    [-29, -55, 1],
-    [-31, -18, 3],
-    [-29, 20, 5],
-    [12, 23, 5],
-    [33, 48, 6],
-    [32, 78, 8],
+    [3, -64, 0],
+    [36, -67, 0],
+    [-53, -7, 0],
+    [47, 0, 0],
+    [-38, 53, 0],
+    [40, 60, 0],
+    [1, 5, 0],
 ];
 const TWIN_HALLS: &[Point] = &[
     [0, -53, 0],
@@ -230,6 +234,10 @@ const DOUBLE_WARD: &[Point] = &[
     [28, 26, 18],
 ];
 pub(super) const fn rooms(site: usize, variant: usize) -> &'static [Point] {
+    if variant == 3 && site >= 3 && site <= 5 {
+        return desert_extra::rooms(site);
+    }
+    if variant == 3 && site >= 6 { return snow_extra::stations(site); }
     let plans = match site {
         3 => [OASIS, WATER_GARDENS, CARAVANSERAI],
         4 => [CATACOMBS, QUARRY, BURIAL_STREET],
@@ -243,12 +251,12 @@ pub(super) const fn rooms(site: usize, variant: usize) -> &'static [Point] {
 }
 pub(super) const fn extent(site: usize) -> [i32; 2] {
     match site {
-        3 => [91, 75],
-        4 => [91, 94],
+        3 => [103, 92],
+        4 => [104, 105],
         5 => [116, 116],
-        6 => [64, 105],
-        7 => [88, 76],
-        8 => [109, 107],
+        6 => [89, 112],
+        7 => [112, 104],
+        8 => [116, 115],
         _ => unreachable!(),
     }
 }
@@ -364,6 +372,7 @@ fn road_floor(b: &mut Builder<'_>, site: usize, stations: &[Point], r: &Roads, m
 }
 
 fn courtyard_house(b: &mut Builder<'_>, cx: i32, cy: i32, w: i32, h: i32, high: i32, road: &Roads) {
+    b.level_lot([cx, cy], [w, h]);
     let t = b.t;
     for x in -w..=w {
         for y in -h..=h {
@@ -398,6 +407,7 @@ fn courtyard_house(b: &mut Builder<'_>, cx: i32, cy: i32, w: i32, h: i32, high: 
     );
 }
 fn awning(b: &mut Builder<'_>, x: i32, y: i32, w: i32, h: i32, color: Block) {
+    b.level_lot([x, y], [w, h]);
     for xx in -w..=w {
         for yy in -h..=h {
             let z = 9 - (w - xx.abs()) / 5;
@@ -417,88 +427,6 @@ fn awning(b: &mut Builder<'_>, x: i32, y: i32, w: i32, h: i32, color: Block) {
         }
     }
 }
-fn oasis(b: &mut Builder<'_>) {
-    let r = Roads::new(3, OASIS, &[(OASIS[2], OASIS[6]), (OASIS[0], OASIS[7])]);
-    let t = b.t;
-    // A market street forks around a spring. A timber footbridge reconnects the two banks.
-    for x in -42i32..=39 {
-        for y in -32i32..=35 {
-            let shore =
-                (x as f32 / 35.).powi(2) + (y as f32 / 29.).powi(2) + (relief(x, y) as f32) * 0.05;
-            if shore < 1.18 {
-                b.put(
-                    x,
-                    y,
-                    0,
-                    if shore < 0.97 {
-                        crate::zone::WATER_BLOCK
-                    } else {
-                        SAND
-                    },
-                );
-            }
-        }
-    }
-    road_floor(b, 3, OASIS, &r, SAND);
-    for x in -47..=47 {
-        let y = -5 + (x + 63) * 11 / 126;
-        b.slab(
-            [x, y - 4, 0],
-            [x, y + 4, 0],
-            shade(TIMBER, if x % 3 == 0 { 15 } else { 30 }),
-        );
-        if x % 12 == 0 {
-            for side in [-1, 1] {
-                b.slab([x, y + side * 5, 0], [x, y + side * 5, 3], TIMBER)
-            }
-        }
-    }
-    for (x, y, w, h, z) in [
-        (-17, -63, 8, 5, 9),
-        (-38, -61, 7, 6, 11),
-        (-64, -41, 9, 7, 10),
-        (-81, -22, 6, 6, 9),
-        (-79, 12, 8, 6, 13),
-        (-64, 48, 9, 6, 10),
-        (-41, 52, 7, 7, 12),
-        (-18, 65, 8, 6, 10),
-        (16, 56, 8, 8, 11),
-        (43, 56, 9, 6, 10),
-        (69, 34, 8, 8, 13),
-        (78, 12, 7, 7, 10),
-        (74, -14, 8, 6, 12),
-        (56, -46, 9, 6, 12),
-        (37, -52, 7, 7, 10),
-    ] {
-        courtyard_house(b, x, y, w, h, z, &r)
-    }
-    for (x, y, c) in [
-        (-50, -27, [173, 79, 52, 1]),
-        (-33, 39, t.accent),
-        (61, 20, [175, 82, 51, 1]),
-        (45, -16, t.accent),
-    ] {
-        awning(b, x, y, 7, 4, c);
-    }
-    for (x, y) in [
-        (-27, -24),
-        (-42, 10),
-        (-51, 22),
-        (-21, 31),
-        (10, 32),
-        (35, 18),
-        (34, -16),
-        (8, -33),
-        (-73, -54),
-        (24, 62),
-    ] {
-        b.palm(x, y);
-    }
-    for (x, y) in [(-7, -67), (8, -67), (35, -40), (60, -35)] {
-        torch(b, x, y, 0);
-    }
-}
-
 /// Inside a burial chamber the ceiling recedes into an elliptical vault. Corridors
 /// and widened chambers are carved from one mass, so every junction opens into its neighbour.
 fn vault(rooms: &[Point], x: i32, y: i32, pyramid: bool) -> Option<(i32, i32)> {
@@ -543,7 +471,6 @@ fn tombs(b: &mut Builder<'_>, pyramid: bool, variant: usize) {
     } else {
         match (pyramid, variant) {
             (false, 1) => vec![(centers[0], centers[8]), (centers[3], centers[5])],
-            (false, 2) => vec![(centers[0], centers[4]), (centers[4], centers[8])],
             (true, 1) => vec![
                 (centers[1], centers[6]),
                 (centers[6], centers[11]),
@@ -594,8 +521,6 @@ fn tombs(b: &mut Builder<'_>, pyramid: bool, variant: usize) {
                             ((y - 53).abs() < 13 && x.abs() < 68)
                                 || ((x + 56).abs() < 12 && y > -44)
                         }
-                        // A procession down the open central burial street looks into side vaults.
-                        2 => x.abs() < 12 && y > -74 && y < 62,
                         _ => false,
                     };
                 if !excavated && !well && top > roof && (!pyramid || y > -104) {
@@ -810,6 +735,7 @@ fn longhouse(
     base: i32,
     open_side: bool,
 ) {
+    b.level_lot([cx, cy], [half + 2, width + 2]);
     for x in -half - 2..=half + 2 {
         for y in -width - 2..=width + 2 {
             let rise = 8 + width + 2 - y.abs();
@@ -1141,62 +1067,23 @@ fn wintercrown(b: &mut Builder<'_>, variant: usize) {
 }
 
 pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
+    if site >= 6 && variant == 3 { return snow_extra::build(b, site); }
+    if variant == 3 && (3..=5).contains(&site) {
+        return desert_extra::build(b, site);
+    }
     match site {
-        3 if variant == 0 => oasis(b),
+        3 if variant == 0 => settlements::oasis(b),
         3 => oasis_wings(b, variant),
+        4 if variant == 2 => settlements::necropolis(b),
         4 => tombs(b, false, variant),
         5 => tombs(b, true, variant),
         6 if variant == 0 => northpass(b),
-        6 => mountain_fort(b, variant),
+        6 if variant == 2 => settlements::border_village(b),
+        6 => icefall(b),
         7 if variant == 0 => frostwolf(b),
         7 => winter_halls(b, variant),
         8 => wintercrown(b, variant),
         _ => unreachable!(),
-    }
-    stage_encounters(b, site, variant);
-}
-
-/// Reserve level fighting floors while retaining occupied upper storeys, crypt roofs and
-/// gallery headroom. Approach screens flank the two outer packs without cutting off a door.
-fn stage_encounters(b: &mut Builder<'_>, site: usize, variant: usize) {
-    let stations = rooms(site, variant);
-    for (i, &[cx, cy, z]) in stations.iter().enumerate() {
-        let boss = i + 1 == stations.len();
-        let r = if boss { 7 } else { 9 };
-        for dx in -r..=r {
-            for dy in -r..=if boss { 7 } else { 11 } {
-                let x = cx + dx;
-                let y = cy + dy;
-                let existing = b.zone.block(b.x + x, b.y + y, b.floor + z);
-                let cap = if matches!(existing[3] & 31, 0 | 2) {
-                    b.t.trim
-                } else {
-                    existing
-                };
-                b.put(x, y, z, cap);
-                for dz in 1..=7 {
-                    b.put(x, y, z + dz, crate::zone::AIR_BLOCK);
-                }
-            }
-        }
-        if !boss && i % 3 != 1 {
-            let side = if i % 2 == 0 { -1 } else { 1 };
-            let x = cx + side * 11;
-            let y = cy - 10;
-            let (material, h) = match site {
-                3 => (b.t.wall, 5),
-                4 | 5 => (SHALE, 6),
-                6 => (STONE, 6),
-                7 => (TIMBER, 5),
-                _ => (ICE, 6),
-            };
-            b.slab([x - 2, y - 1, z + 1], [x + 2, y + 1, z + h], material);
-            b.slab(
-                [x - 3, y - 1, z + h + 1],
-                [x + 3, y + 1, z + h + 1],
-                b.t.trim,
-            );
-        }
     }
 }
 
@@ -1326,110 +1213,63 @@ fn oasis_wings(b: &mut Builder<'_>, variant: usize) {
     }
     road_floor(b, 3, stations, &roads, SAND);
 }
-fn mountain_fort(b: &mut Builder<'_>, variant: usize) {
-    let stations = rooms(6, variant);
-    let branches = if variant == 1 {
-        vec![(stations[2], [4, -2, 8]), ([4, -2, 8], stations[4])]
-    } else {
-        vec![
-            (stations[1], [16, -52, 1]),
-            ([16, -52, 1], stations[4]),
-            (stations[4], stations[6]),
-        ]
-    };
-    let roads = Roads::new(6, stations, &branches);
+fn icefall(b: &mut Builder<'_>) {
+    let stations = ICEFALL;
+    let roads = Roads::new(
+        6,
+        stations,
+        &[(stations[2], [4, -2, 8]), ([4, -2, 8], stations[4])],
+    );
     let [w, h] = extent(6);
     let t = b.t;
-    if variant == 1 {
-        // The old glacier road has broken into terraces with braided meltwater between
-        // them. Three wooden spans carry foot traffic across the exposed bedrock.
-        for x in -w..=w {
-            for y in -h..=h {
-                let (d, z) = roads.nearest(x, y);
-                let shelf = stations
-                    .iter()
-                    .find(|p| (x - p[0]).abs() + ((y - p[1]).abs() * 2 / 3) < 18);
-                let gorge = (y + 4 + (x as f32 * 0.051).sin().mul_add(16., 0.) as i32).abs() < 12
-                    || (y - 56 + x / 3).abs() < 7;
-                if let Some(p) = shelf {
-                    stand(b, x, y, if d < 56. { z } else { p[2] }, SNOW);
-                } else if gorge {
-                    stand(b, x, y, 0, shade(ICE, relief(x, y) as i16));
-                    if d < 43. {
-                        b.put(
-                            x,
-                            y,
-                            z,
-                            shade(TIMBER, if (x + y) % 3 == 0 { 21 } else { 8 }),
-                        );
-                        if d > 26. && (y + x).rem_euclid(7) == 0 {
-                            b.slab([x, y, 1], [x, y, z + 2], TIMBER);
-                        }
+    // The old glacier road has broken into terraces with braided meltwater between
+    // them. Three wooden spans carry foot traffic across the exposed bedrock.
+    for x in -w..=w {
+        for y in -h..=h {
+            let (d, z) = roads.nearest(x, y);
+            let shelf = stations
+                .iter()
+                .find(|p| (x - p[0]).abs() + ((y - p[1]).abs() * 2 / 3) < 18);
+            let gorge = (y + 4 + (x as f32 * 0.051).sin().mul_add(16., 0.) as i32).abs() < 12
+                || (y - 56 + x / 3).abs() < 7;
+            if let Some(p) = shelf {
+                stand(b, x, y, if d < 56. { z } else { p[2] }, SNOW);
+            } else if gorge {
+                stand(b, x, y, 0, shade(ICE, relief(x, y) as i16));
+                if d < 43. {
+                    b.put(
+                        x,
+                        y,
+                        z,
+                        shade(TIMBER, if (x + y) % 3 == 0 { 21 } else { 8 }),
+                    );
+                    if d > 26. && (y + x).rem_euclid(7) == 0 {
+                        b.slab([x, y, 1], [x, y, z + 2], TIMBER);
                     }
-                } else {
-                    let rim = (w - x.abs()).min(h - y.abs());
-                    let rise = ((d.sqrt() - 10.).max(0.) * 0.64)
-                        .min(28.)
-                        .min((rim * 3) as f32);
-                    let top = z + rise as i32;
-                    stand(b, x, y, top, if d < 37. { t.trim } else { SNOW });
-                    if top > 5 && d > 80. {
-                        b.put(x, y, top - 2, ICE);
-                    }
+                }
+            } else {
+                let rim = (w - x.abs()).min(h - y.abs());
+                let rise = ((d.sqrt() - 10.).max(0.) * 0.64)
+                    .min(28.)
+                    .min((rim * 3) as f32);
+                let top = z + rise as i32;
+                stand(b, x, y, top, if d < 37. { t.trim } else { SNOW });
+                if top > 5 && d > 80. {
+                    b.put(x, y, top - 2, ICE);
                 }
             }
         }
-        for (x, y, r, h) in [
-            (-52, -55, 5, 36),
-            (49, -11, 7, 51),
-            (-58, 30, 6, 41),
-            (-40, 62, 7, 46),
-            (43, 83, 5, 44),
-        ] {
-            ice_spire(b, x, y, r, h);
-        }
-        b.flag(13, 81, 19, 14);
-    } else {
-        // Stockades divide a long supply road into individually defensible yards;
-        // guards can be approached from either bank of the parallel eastern track.
-        for x in -w..=w {
-            for y in -h..=h {
-                let (d, z) = roads.nearest(x, y);
-                let top = if d < 120. {
-                    z
-                } else {
-                    z + ((x + 31).abs() / 15).min(6)
-                };
-                stand(
-                    b,
-                    x,
-                    y,
-                    top,
-                    if d < 36. {
-                        t.wall
-                    } else {
-                        shade(SNOW, relief(x, y) as i16)
-                    },
-                );
-            }
-        }
-        for (a, end) in [
-            ([-53, -68], [9, -68]),
-            ([-52, -68], [-52, 31]),
-            ([-52, 31], [9, 31]),
-            ([9, 31], [9, -68]),
-            ([-52, -38], [9, -38]),
-            ([0, 3], [52, 3]),
-            ([52, 3], [52, 91]),
-            ([52, 91], [9, 91]),
-            ([9, 91], [9, 32]),
-        ] {
-            curtain(b, &roads, a, end, 16, TIMBER, SNOW);
-        }
-        for (x, y) in [(-52, -65), (-52, 29), (51, 5), (51, 88)] {
-            b.tower(x, y, 4, 20, Roof::Gable);
-        }
     }
+    for (x, y, r, h) in [
+        (-52, -55, 5, 36),
+        (49, -11, 7, 51),
+        (-58, 30, 6, 41),
+        (-40, 62, 7, 46),
+        (43, 83, 5, 44),
+    ] {
+        ice_spire(b, x, y, r, h);
+    }
+    b.flag(13, 81, 19, 14);
 }
 fn winter_halls(b: &mut Builder<'_>, variant: usize) {
     let p = rooms(7, variant);

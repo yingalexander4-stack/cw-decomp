@@ -43,11 +43,14 @@ pub struct World {
     pub seeds: Seeds,
     /// False for unmodified Alpha servers, which generate native terrain on the expedition seed.
     pub campaign_terrain: bool,
+    pub(crate) frontier_towns: [Option<crate::campaign::FrontierTown>; 5],
     pub(crate) campaign_shores: crate::campaign::Shores,
     pub progress: crate::campaign_progress::Progress,
     pub(crate) progress_dirty: bool,
     pub dungeon_access: crate::dungeon_access::DungeonAccess,
     pub(crate) dungeon_access_dirty: bool,
+    /// Future expeditions a living dragon is visiting. Never serialized.
+    pub(crate) dragon_dungeons: std::collections::BTreeMap<(usize, usize), crate::dungeon_access::DragonDungeon>,
     /// `world+0x8000f0/+0x8000f4`, floats in blocks.
     pub spawn: [f32; 2],
     /// `world+0xa4 != 0`: the world has a name, so regions get a home cell and the save
@@ -130,15 +133,30 @@ impl World {
 
     /// Select the terrain rules before initializing any seed-dependent state.
     pub fn with_campaign(seed: i32, campaign_terrain: bool) -> Self {
+        let mut w = Self::without_frontiers(seed, campaign_terrain);
+        if campaign_terrain {
+            w.install_frontiers(crate::campaign::frontier_towns(seed));
+        }
+        w
+    }
+
+    pub(crate) fn install_frontiers(&mut self, towns: [Option<crate::campaign::FrontierTown>; 5]) {
+        self.frontier_towns = towns;
+        self.campaign_shores.frontier_harbour = towns[3].map(|t| t.center);
+    }
+
+    pub(crate) fn without_frontiers(seed: i32, campaign_terrain: bool) -> Self {
         let (seeds, rng) = Seeds::from_seed_with_rng(seed);
         Self {
             seeds,
             campaign_terrain,
+            frontier_towns: [None; 5],
             campaign_shores: crate::campaign::Shores::new(seed),
             progress: Default::default(),
             progress_dirty: false,
             dungeon_access: Default::default(),
             dungeon_access_dirty: false,
+            dragon_dungeons: Default::default(),
             spawn: DEFAULT_SPAWN,
             has_name: true,
             rng,

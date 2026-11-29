@@ -5,12 +5,22 @@ use crate::campaign::{chapters, dungeon_at};
 use crate::surface::Block;
 use crate::zone::{Spawn, SpawnAi, Zone};
 
+mod contour;
+mod furnishings;
+mod gate;
 mod grass_variants;
+mod halls;
 mod jungle_ocean;
 mod lavalands;
+mod region_decor;
 mod sand_ice;
-mod gate;
-pub use gate::{SiteGeometry, set_boss_gate, visit_room, discovered_at};
+
+pub use gate::{SiteGeometry, discovered_at, set_boss_gate, visit_room};
+
+/// Natural workings and groves keep outdoor approaches. Built chambers enclose each fight.
+pub fn room_is_enclosed(chapter: usize, slot: usize, variant: usize, room: usize) -> bool {
+    halls::enclosed(chapter * 3 + slot, variant, room)
+}
 
 const GROUP: i64 = 0x4357_4400_0000_0000;
 const EXTRA_GUARDS: i64 = GROUP + 0x1000;
@@ -40,16 +50,19 @@ const LARGE_ROOMS: [&[usize]; 18] = [
     &[1, 3, 5, 6],
 ];
 
-pub fn guard_count(chapter: usize, slot: usize, room: usize) -> usize {
-    let site = chapter * 3 + slot;
-    if room + 1 >= room_count(chapter, slot) {
-        return 0;
-    }
+fn legacy_guard_count(site: usize, room: usize) -> usize {
     if LARGE_ROOMS[site].contains(&room) {
         8 + (site + room) % 3
     } else {
         4 + (site + room) % 2
     }
+}
+
+pub fn guard_count(chapter: usize, slot: usize, room: usize) -> usize {
+    if room >= room_count(chapter, slot) - 1 {
+        return 0;
+    }
+    legacy_guard_count(chapter * 3 + slot, legacy_room_index(chapter, slot, room))
 }
 
 pub fn sentry_count(chapter: usize, slot: usize) -> usize {
@@ -62,6 +75,7 @@ pub fn sentry_count(chapter: usize, slot: usize) -> usize {
 /// separate range so an old boss can never be interpreted as an ordinary enemy.
 pub fn guard_id(chapter: usize, slot: usize, room: usize, index: usize) -> i64 {
     let site = (chapter * 3 + slot) as i64;
+    let room = legacy_room_index(chapter, slot, room);
     if index < 2 {
         let n = (room * 2 + index) as i64;
         if n < 6 {
@@ -109,35 +123,78 @@ fn guard_member(id: i64) -> Option<(usize, usize, usize)> {
         };
         (site, n / 2, n % 2)
     };
-    (index < guard_count(site / 3, site % 3, room)).then_some((site, room, index))
+    let chapter = site / 3;
+    let slot = site % 3;
+    let room = if slot == 2 {
+        FINAL_ROUTES[chapter]
+            .iter()
+            .position(|&source| source == room)?
+    } else {
+        room
+    };
+    (index < guard_count(chapter, slot, room)).then_some((site, room, index))
 }
 
-/// Pack 0 and 1 use opposite sides of the station. Big rooms add a third
-/// cluster, with its own alert radius, farther along the room.
+// In a hall the two stationary groups keep their posts to the left and right
+// of the approach. A third group walks the back aisle as a unit. Members are
+// interleaved so rooms of eight, nine and ten have packs of 3/3/2, 3/3/3 and 4/3/3.
+const HALL_POSTS: [(usize, [i32; 2]); 10] = [
+    (0, [-11, -7]),
+    (1, [8, -7]),
+    (2, [-8, 2]),
+    (0, [-7, -7]),
+    (1, [12, -7]),
+    (2, [-11, 2]),
+    (0, [-10, -3]),
+    (1, [10, -3]),
+    (2, [-6, 3]),
+    (0, [-9, -10]),
+];
+const ROOM_POSTS: [(usize, [i32; 2]); 5] = [
+    (0, [-9, -5]),
+    (1, [9, 5]),
+    (0, [-6, -2]),
+    (1, [6, 2]),
+    (0, [-11, -1]),
+];
+const PATROL_LEADER: usize = 2;
+const CIRCUIT: [[i32; 2]; 4] = [[-8, 2], [9, 2], [9, 10], [-8, 10]];
+
 fn formation(chapter: usize, slot: usize, room: usize, member: usize) -> (usize, [i32; 2]) {
-    const SMALL: [(usize, [i32; 2]); 5] = [
-        (0, [-6, -3]),
-        (1, [6, 3]),
-        (0, [-6, 1]),
-        (1, [6, -1]),
-        (0, [-2, -3]),
-    ];
-    const LARGE: [(usize, [i32; 2]); 10] = [
-        (0, [-6, -4]),
-        (1, [6, -4]),
-        (2, [-2, 7]),
-        (0, [-6, 0]),
-        (1, [6, 0]),
-        (2, [2, 7]),
-        (0, [-2, -4]),
-        (1, [2, -4]),
-        (2, [0, 3]),
-        (2, [-6, 7]),
-    ];
     if guard_count(chapter, slot, room) >= 8 {
-        LARGE[member]
+        HALL_POSTS[member]
     } else {
-        SMALL[member]
+        ROOM_POSTS[member]
+    }
+}
+
+/// Keep both posts at their spawn points, including a return after combat.
+/// A leader follows a closed circuit. Followers keep up with that leader and
+/// can continue the same circuit if the leader has already been defeated.
+fn guard_ai(chapter: usize, slot: usize, room: usize, index: usize, origin: [i64; 3]) -> SpawnAi {
+    let (pack, _) = formation(chapter, slot, room, index);
+    if pack != 2 {
+        return SpawnAi::Patrol { path: vec![origin] };
+    }
+    let [x, y, z] = origin;
+    let [start_x, start_y] = CIRCUIT[0];
+    let path = CIRCUIT
+        .iter()
+        .map(|&[dx, dy]| {
+            [
+                x + (i64::from(dx - start_x) << 16),
+                y + (i64::from(dy - start_y) << 16),
+                z,
+            ]
+        })
+        .collect();
+    if index == PATROL_LEADER {
+        SpawnAi::Patrol { path }
+    } else {
+        SpawnAi::DungeonFollower {
+            leader: guard_id(chapter, slot, room, PATROL_LEADER),
+            path,
+        }
     }
 }
 
@@ -148,6 +205,10 @@ pub fn guard_offset(chapter: usize, slot: usize, room: usize, index: usize) -> [
 pub fn guard_pack(id: i64) -> Option<(usize, usize, usize)> {
     let (site, room, index) = guard_member(id)?;
     Some((site, room, formation(site / 3, site % 3, room, index).0))
+}
+
+pub fn actor_site(id: i64) -> Option<(usize, usize)> {
+    boss_site(id).or_else(|| guard_member(id).map(|(site, _, _)| (site / 3, site % 3)))
 }
 
 pub fn room_of(id: i64) -> Option<usize> {
@@ -223,6 +284,27 @@ const THEMES: [Theme; 18] = [
     theme(0x3b363c, 0x746167, 0x853e34, 0xff953a, [0x55, 0x70], 0x6e), // Blackiron Citadel
 ];
 
+/// The settlement's inhabitants use the same native appearance, equipment and
+/// combat initialization as their kin in the rest of the world.
+fn inhabitants(site: usize, variant: usize, theme: Theme) -> ([i32; 2], i32) {
+    match (site, variant) {
+        (1, 1) => ([0x04, 0x0b], 0x05), // timbercutters and their goblin chief
+        (3, 0) => ([0x53, 0x54], 0x53), // oasis nomads
+        (3, 3) => ([0x53, 0x54], 0x54), // monastery keepers and their prior
+        (4, 3) => ([0x34, 0x2a], 0x34), // insectoid brood and sand horrors
+        (4, 2) => ([0x11, 0x60], 0x75), // skeletons, zombies and the lich
+        (6, 2) => ([0x02, 0x03], 0x03), // human border wardens
+        (9, 2) => ([0x07, 0x08], 0x07), // lizardfolk river traders
+        (11, 1) => ([0x00, 0x01], 0x01), // elven temple city
+        (12, 2) => ([0x2c, 0x03], 0x2c), // harbour bandits
+        (15, 1) => ([0x09, 0x0a], 0x09), // dwarven miners and forge master
+        (15, 3) => ([0x0b, 0x0c], 0x0c), // orc bathhouse wardens
+        (16, 3) => ([0x09, 0x0a], 0x70), // dwarven glassblowers and the kiln golem
+        (17, 3) => ([0x61, 0x55], 0x6e), // vampires and imps attend the cathedral demon
+        _ => (theme.guards, theme.boss),
+    }
+}
+
 fn shade(b: Block, by: i16) -> Block {
     let mut out = b;
     for n in &mut out[..3] {
@@ -242,31 +324,57 @@ fn regional_rooms(site: usize, variant: usize) -> &'static [[i32; 3]] {
     }
 }
 
-const GRASSLANDS_SIZES: [[i32; 2]; 3] = [[24, 40], [100, 100], [116, 116]];
-const GRASSLANDS_ROOMS: [usize; 3] = [4, 9, 16];
+const GRASSLANDS_SIZES: [[i32; 2]; 3] = [[71, 94], [105, 107], [116, 116]];
+const GRASSLANDS_ROOMS: [usize; 3] = [4, 9, 10];
+
+/// Settlements have an exposed defender at their centre from the first visit.
+pub const fn village(chapter: usize, slot: usize, variant: usize) -> bool {
+    matches!((chapter, slot, variant),
+        (0, 1, 1) | (1, 0, 0) | (1, 1, 2) | (2, 0, 2) |
+        (3, 0, 2) | (3, 2, 1) | (4, 0, 2) | (5, 0, 1))
+}
 
 pub fn footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
     let site = chapter * 3 + slot;
-    match site {
+    let bounds = match site {
         0..=2 if variant == 0 => GRASSLANDS_SIZES[slot],
         0..=2 => grass_variants::extent(site, variant),
         3..=8 => sand_ice::extent(site),
         9..=14 => jungle_ocean::extent(site),
         15..=17 => lavalands::extent(site),
         _ => unreachable!(),
-    }
+    };
+    if chapter == 0 || site == 13 { bounds } else { bounds.map(|r| (r + 10).min(120)) }
 }
 
 pub fn entrance_offset(chapter: usize, slot: usize, variant: usize) -> i32 {
     footprint(chapter, slot, variant)[1] + 2
 }
 
-pub fn room_count(chapter: usize, slot: usize) -> usize {
-    if chapter == 0 {
-        GRASSLANDS_ROOMS[slot]
-    } else {
-        regional_rooms(chapter * 3 + slot, 0).len()
+// Each index points into the previous edition's route. The final station is
+// always its guardian. These tables also carry visits and kills into the new rooms.
+const FINAL_ROUTES: [&[usize]; 6] = [
+    &[0, 2, 3, 5, 7, 8, 10, 12, 14, 15],
+    &[0, 2, 4, 5, 7, 9, 10, 12, 14, 15],
+    &[0, 1, 3, 5, 6, 8, 10, 11, 12],
+    &[0, 1, 3, 4, 6, 7, 9, 10, 11],
+    &[0, 1, 3, 4, 6, 7, 9, 10],
+    &[0, 1, 3, 4, 6, 7],
+];
+
+pub fn legacy_room_count(chapter: usize, slot: usize) -> usize {
+    if slot == 2 {
+        return [16, 16, 13, 12, 11, 8][chapter];
     }
+    if chapter == 0 { GRASSLANDS_ROOMS[slot] } else { regional_rooms(chapter * 3 + slot, 0).len() }
+}
+
+pub fn room_count(chapter: usize, slot: usize) -> usize {
+    if slot == 2 { FINAL_ROUTES[chapter].len() } else { legacy_room_count(chapter, slot) }
+}
+
+pub fn legacy_room_index(chapter: usize, slot: usize, room: usize) -> usize {
+    if slot == 2 { FINAL_ROUTES[chapter][room] } else { room }
 }
 
 fn station(chapter: usize, slot: usize, variant: usize, room: usize) -> [i32; 3] {
@@ -274,7 +382,8 @@ fn station(chapter: usize, slot: usize, variant: usize, room: usize) -> [i32; 3]
         let [x, y] = grasslands_center(slot, room);
         [x, y, 0]
     } else {
-        regional_rooms(chapter * 3 + slot, variant)[room]
+        let authored = if chapter == 0 { room } else { legacy_room_index(chapter, slot, room) };
+        regional_rooms(chapter * 3 + slot, variant)[authored]
     }
 }
 
@@ -306,35 +415,31 @@ pub fn contains(
     let dx = x - cx;
     let dy = y - cy;
     let [w, h] = footprint(chapter, slot, dungeon.variant);
-    if chapter == 4 && slot == 1 {
-        return (dy.abs() <= 91 && dx.abs() <= hull_width(dy))
-            || (dx.abs() <= 5
-                && (-entrance_offset(chapter, slot, dungeon.variant)..-90).contains(&dy));
-    }
     dx.abs() <= w && dy.abs() <= h
         || dx.abs() <= 6 && (-entrance_offset(chapter, slot, dungeon.variant)..-h).contains(&dy)
 }
 
 fn hull_width(y: i32) -> i32 {
-    42 - (y.abs() - 44).max(0) * 2 / 3
+    55 - (y.abs() - 59).max(0) * 4 / 5
 }
 
 // The medium compounds turn through a ring before entering their central hall.
 // The largest lead from the gatehouse around the ward and into the inner keep.
 const MEDIUM_ROUTE: [i32; 9] = [1, 0, 3, 6, 7, 8, 5, 2, 4];
-const LARGE_ROUTE: [i32; 16] = [1, 0, 4, 8, 12, 13, 14, 15, 11, 7, 3, 2, 6, 10, 9, 5];
+const TOWER_ROUTE: [[i32; 2]; 4] = [[0, -70], [-42, -24], [7, 21], [29, 67]];
+const HIGHWALL_ROUTE: [[i32; 2]; 10] = [
+    [0, -76], [-68, -76], [-81, -16], [-84, 39], [-29, 86],
+    [25, 79], [85, 54], [88, -9], [32, -9], [-22, -9],
+];
 
 fn grasslands_center(slot: usize, room: usize) -> [i32; 2] {
     match slot {
-        0 => [0, room as i32 * 19 - 29],
+        0 => TOWER_ROUTE[room],
         1 => {
             let n = MEDIUM_ROUTE[room];
             [(n % 3 - 1) * 63, (n / 3 - 1) * 61]
         }
-        _ => {
-            let n = LARGE_ROUTE[room];
-            [(2 * (n % 4) - 3) * 27, (2 * (n / 4) - 3) * 27]
-        }
+        _ => HIGHWALL_ROUTE[room],
     }
 }
 
@@ -345,6 +450,7 @@ struct Builder<'a> {
     floor: i32,
     t: Theme,
     marked: Option<Vec<u64>>,
+    lots: Vec<contour::Lot>,
 }
 
 #[derive(Clone, Copy)]
@@ -423,6 +529,7 @@ impl Builder<'_> {
     /// Battlemented turrets, timber lookout towers and cupolas. Arrowslits,
     /// overhanging parapets and flags give them a readable silhouette at a distance.
     fn tower(&mut self, x: i32, y: i32, r: i32, h: i32, roof: Roof) {
+        self.level_lot([x, y], [r + 2, r + 2]);
         let t = self.t;
         for dx in -r..=r {
             for dy in -r..=r {
@@ -572,100 +679,48 @@ impl Builder<'_> {
         self.flag(x, y, 41, 9);
     }
 
-    fn palette_floor(&self, x: i32, y: i32) -> Block {
-        shade(
-            self.t.trim,
-            if x.rem_euclid(6) == 0 || y.rem_euclid(6) == 0 {
-                -13
-            } else {
-                -3
-            },
-        )
-    }
-
+    /// The common room builder supplies the floor, defensive walls and working doors.
+    /// Roof the garrisons and keeps above that open fighting space; the open wards
+    /// get corner lights and standards instead.
     fn grasslands_hall(&mut self, slot: usize, room: usize, roof: Roof) {
         let [cx, cy] = grasslands_center(slot, room);
-        let (w, l) = match slot {
-            0 => (if room == 3 { 16 } else { 12 }, 9),
-            1 => (25, 24),
-            _ => (23, 24),
-        };
+        let boss = room + 1 == GRASSLANDS_ROOMS[slot];
+        let (w, l): (i32, i32) = if boss { (18, 18) }
+            else if slot == 0 { (17, 16) } else { (24, 23) };
         let t = self.t;
-        let height = match roof {
-            Roof::Court => 4,
-            Roof::Battlement => 11,
-            Roof::Gable => 12,
-        } + if room + 1 == GRASSLANDS_ROOMS[slot] {
-            5
-        } else {
-            0
-        };
-        for dx in -w..=w {
-            for dy in -l..=l {
-                let (x, y) = (cx + dx, cy + dy);
-                let side = dx.abs() == w;
-                let end = dy.abs() == l;
-                self.put(x, y, 0, self.palette_floor(x, y));
-                // Leave broad doors on each cardinal axis. The inlaid approach between
-                // successive rooms gives the intended route, with side passages for exploration.
-                let door = side && dy.abs() <= 4 || end && dx.abs() <= 4;
-                if side || end {
-                    for z in 1..=height {
-                        if door && z <= 7 || (z == 6 || z == 7) && (dx + dy).rem_euclid(11) < 2 {
-                            continue;
-                        }
-                        let trim = z == height || (dx.abs() == w && dy.abs() == l);
-                        let b = if trim {
-                            t.trim
-                        } else if z % 4 == 0 {
-                            shade(t.wall, -7)
-                        } else {
-                            t.wall
-                        };
-                        self.put(x, y, z, b);
-                    }
-                }
-                let z = match roof {
-                    Roof::Court => None,
-                    Roof::Gable => Some(height + (w - dx.abs()) * 2 / 3),
-                    Roof::Battlement => Some(height),
-                };
-                if let Some(z) = z {
-                    self.put(
-                        x,
-                        y,
-                        z,
-                        shade(
-                            t.accent,
-                            ((dy.div_euclid(3) + dx.div_euclid(8)).rem_euclid(3) * 3) as i16,
-                        ),
-                    );
-                    if end && !door && z > height {
-                        self.slab([x, y, height], [x, y, z], t.wall);
-                    }
-                    if (end || side)
-                        && matches!(roof, Roof::Battlement)
-                        && (dx + dy).rem_euclid(5) <= 2
-                    {
-                        self.slab([x, y, z + 1], [x, y, z + 3], t.trim);
-                    }
-                }
-            }
-        }
-        // Side aisles, torch standards and objects off the combat path.
+        let height = if boss { 17 } else { 13 };
+        if !matches!(roof, Roof::Court) { self.level_lot([cx, cy], [w, l]); }
         for sx in [-1, 1] {
             for sy in [-1, 1] {
-                let x = cx + sx * (w - 3);
-                let y = cy + sy * (l - 3);
-                self.slab([x - 1, y - 1, 1], [x + 1, y + 1, 2], t.trim);
-                self.slab([x, y, 3], [x, y, 5], t.wall);
-                self.put(x, y, 6, t.light);
+                let (x,y) = (cx + sx*w, cy + sy*l);
+                self.slab([x, y, 1], [x, y, 8], t.wall);
+                self.put(x, y, 9, t.light);
             }
         }
-        if room + 1 == GRASSLANDS_ROOMS[slot] {
-            let y = cy + l - 4;
-            self.slab([cx - 4, y - 1, 1], [cx + 4, y + 1, 2], t.trim);
-            self.slab([cx - 2, y, 3], [cx + 2, y + 1, 6], t.accent);
+        if matches!(roof, Roof::Court) { return; }
+        for dx in -w..=w {
+            for dy in -l..=l {
+                let (x,y) = (cx + dx, cy + dy);
+                let side = dx.abs() == w;
+                let end = dy.abs() == l;
+                let top = match roof {
+                    Roof::Gable => height + (w - dx.abs()) / 2,
+                    _ => height,
+                };
+                if side || end {
+                    let along = if side { dy } else { dx };
+                    for z in 8..=if end { top } else { height } {
+                        if (9..=11).contains(&z) && along.rem_euclid(7) < 3 {
+                            continue; // Clerestory openings sit above the doors.
+                        }
+                        self.put(x,y,z, if z==height { t.trim } else { t.wall });
+                    }
+                }
+                self.put(x, y, top, shade(t.accent, (dy.div_euclid(3).rem_euclid(3)*3) as i16));
+                if (side || end) && matches!(roof, Roof::Battlement) && (dx+dy).rem_euclid(6) < 3 {
+                    self.slab([x,y,top+1],[x,y,top+3], t.trim);
+                }
+            }
         }
     }
 
@@ -743,6 +798,7 @@ impl Builder<'_> {
                 },
             );
         }
+        self.level_lot([0, -h + 5], [19, 9]);
         self.slab([-8, -h, 10], [8, -h + 2, 13], self.t.trim);
         for x in (-7..=7).step_by(2) {
             self.slab([x, -h + 1, 8], [x, -h + 1, 10], self.t.accent);
@@ -808,11 +864,11 @@ impl Builder<'_> {
 
     fn galleon(&mut self) {
         let t = self.t;
-        for y in -91i32..=91 {
+        for y in -105i32..=104 {
             let r = hull_width(y);
             for x in -r..=r {
                 self.put(x, y, 0, shade(t.trim, if x % 4 == 0 { -16 } else { 2 }));
-                if x.abs() == r || y == 91 {
+                if x.abs() == r || y == 104 {
                     self.slab([x, y, 1], [x, y, 4], t.wall);
                     self.put(x, y, 5, t.trim);
                 }
@@ -821,7 +877,7 @@ impl Builder<'_> {
             // deck. Twin open companionways lead to the lit cabins and bunks.
             let inner = r - 5;
             for x in -inner..=inner {
-                self.put(x, y, -9, shade(t.trim, if x % 4 == 0 { -16 } else { 2 }));
+                self.put(x, y, -10, shade(t.trim, if x % 4 == 0 { -16 } else { 2 }));
                 if (x.abs() == 18) && y.abs() < 24 && y.rem_euclid(12) == 0 {
                     self.slab([x - 2, y, -8], [x + 2, y + 3, -7], t.wall);
                     self.slab([x - 2, y, -4], [x + 2, y + 3, -4], t.trim);
@@ -836,7 +892,7 @@ impl Builder<'_> {
             }
             // Dark ribs and hull strakes visible above the surrounding harbor water.
             for sign in [-1, 1] {
-                for depth in 1..=9 {
+                for depth in 1..=10 {
                     self.put(
                         sign * (r - depth / 2),
                         y,
@@ -851,7 +907,7 @@ impl Builder<'_> {
             let y = side * 34;
             for k in 0..16 {
                 self.slab([x - 2, y + k, 0], [x + 2, y + k, 0], crate::zone::AIR_BLOCK);
-                self.slab([x - 2, y + k, -9], [x + 2, y + k, -k.min(9)], t.trim);
+                self.slab([x - 2, y + k, -10], [x + 2, y + k, -k.min(10)], t.trim);
             }
         }
         // Nine stations split the deck into fighting compartments. The
@@ -927,7 +983,7 @@ impl Builder<'_> {
             let boss = i + 1 == GRASSLANDS_ROOMS[slot];
             let style = match slot {
                 0 => {
-                    if boss {
+                    if boss || i == 1 {
                         Gable
                     } else {
                         Court
@@ -954,7 +1010,7 @@ impl Builder<'_> {
                 self.grasslands_hall(slot, i, style);
             }
             let [x, y] = grasslands_center(slot, i);
-            let edge = if slot == 0 { 9 } else { 17 };
+            let edge = if slot == 0 { 15 } else { 23 };
             for side in [-1, 1] {
                 let xx = x + edge * side;
                 if slot == 2 {
@@ -987,19 +1043,20 @@ impl Builder<'_> {
 /// The exposed terrain surface, ignoring tree canopy, air and water. At sea a
 /// swimming player can step out onto the first course of the landing.
 fn surface(zone: &Zone, x: i32, y: i32) -> i32 {
+    terrain_surface(zone, x, y).max(0)
+}
+
+fn terrain_surface(zone: &Zone, x: i32, y: i32) -> i32 {
     let col = zone.column(x, y);
-    let last = col
-        .blocks
-        .iter()
-        .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8));
-    (col.height + last.map_or(-1, |i| i as i32)).max(0)
+    let last = col.blocks.iter().rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8));
+    col.height + last.map_or(-1, |i| i as i32)
 }
 
 /// Blend the plinth into the existing hillside. Move each native column together
 /// with its soil, canopy and decorations; the apron retains its biome surface.
 fn terrace(zone: &mut Zone, cx: i32, cy: i32, floor: i32, chapter: usize, extent: [i32; 2]) {
     let [w, h] = extent;
-    let width = 36.min(126 - w.max(h));
+    let width = crate::campaign::SHOULDER;
     let earth: Block = [
         [128, 98, 65, 6],
         [172, 126, 75, 6],
@@ -1008,31 +1065,32 @@ fn terrace(zone: &mut Zone, cx: i32, cy: i32, floor: i32, chapter: usize, extent
         [153, 132, 95, 6],
         [87, 66, 72, 6],
     ][chapter];
+    // Work in absolute coordinates across zone seams. Each loaded zone writes
+    // only its own columns, independently of which neighbour generated first.
+    let [x0, y0] = [zone.x * 256 - cx, zone.y * 256 - cy];
     let mut shifts = vec![0i32; 256 * 256];
-    for x in -(w + width)..=w + width {
-        for y in -(h + width)..=h + width {
+    for x in x0.max(-w-width)..=(x0+255).min(w+width) {
+        for y in y0.max(-h-width)..=(y0+255).min(h+width) {
             let distance =
                 (((x.abs() - w).max(0).pow(2) + (y.abs() - h).max(0).pow(2)) as f32).sqrt();
-            if distance == 0.0 || distance >= width as f32 {
+            if (distance == 0.0 && chapter != 4) || distance >= width as f32 {
                 continue;
             }
             let bx = cx + x;
             let by = cy + y;
-            let top = surface(zone, bx, by);
+            // On a shore we move the seabed or island soil, keeping the
+            // waterline at the Alpha's sea level across every column.
+            let top = if chapter == 4 { terrain_surface(zone, bx, by) } else { surface(zone, bx, by) };
             let t = distance / width as f32;
-            let mut influence = 1.0 - t * t * (3.0 - 2.0 * t);
-            // The central arrival lane connects to untouched terrain at the edge of the apron.
-            // Taper the flanks into it as well as into the rest of the mountainside.
-            if y < -h {
-                let lane = ((-h - y) as f32 / width as f32).min(1.0);
-                let lateral = ((14 - x.abs()) as f32 / 9.0).clamp(0.0, 1.0);
-                influence *= 1.0 - lane * lateral;
-            }
+            let influence = 1.0 - t * t * (3.0 - 2.0 * t);
             let delta = ((floor - top) as f32 * influence).round() as i32;
-            if delta == 0 || top == 0 && (floor - top).abs() <= 2 {
+            if delta == 0 || chapter != 4 && top == 0 && (floor - top).abs() <= 2 {
                 continue;
             }
             let col = zone.column_mut(bx, by);
+            if chapter == 4 && top < 0 {
+                col.blocks.truncate((top + 1 - col.height).max(0) as usize);
+            }
             // The Alpha represents everything beneath a column by uniform grey stone.
             // Supply an actual soil profile where the lowering cuts through the slope.
             let depth = (col.height - (top - 6)).clamp(0, 7);
@@ -1042,6 +1100,16 @@ fn terrace(zone: &mut Zone, cx: i32, cy: i32, floor: i32, chapter: usize, extent
             }
             col.height += delta;
             col.f14 += delta;
+            if chapter == 4 {
+                let bed = top + delta;
+                if bed >= 0 && top < 0 {
+                    col.set_raw(bed-col.height, [183, 162, 119, 1]);
+                } else if bed < 0 {
+                    // Fill water to z=0 even where the old surface was land.
+                    col.blocks.truncate((bed-col.height+1).max(0) as usize);
+                    col.blocks.resize((1-col.height).max(0) as usize, crate::zone::WATER_BLOCK);
+                }
+            }
             shifts[((bx & 255) + (by & 255) * 256) as usize] = delta;
         }
     }
@@ -1064,30 +1132,29 @@ fn terrace(zone: &mut Zone, cx: i32, cy: i32, floor: i32, chapter: usize, extent
 }
 
 pub(crate) fn install(world: &mut World, zone: &mut Zone) {
-    let Some((chapter, slot)) = dungeon_at(world.seeds.seed(), zone.x, zone.y) else {
-        return;
-    };
-    let dungeon = chapters(world.seeds.seed())[chapter].dungeons[slot];
+    let seed = world.seeds.seed();
+    let Some(site_plan) = crate::campaign::foundation(seed, zone.x, zone.y) else { return };
+    let [sx, sy] = site_plan.zone;
+    let Some((chapter, slot)) = dungeon_at(seed, sx, sy) else { return };
+    let dungeon = chapters(seed)[chapter].dungeons[slot];
     let site = chapter * 3 + slot;
     let t = THEMES[site];
+    let (guards, guardian) = inhabitants(site, dungeon.variant, t);
     let [cx, cy] = dungeon.center();
-    let [w, h] = footprint(chapter, slot, dungeon.variant);
-    let approach_y = h + 36.min(126 - w.max(h));
-    let lead = surface(zone, cx, cy - approach_y);
+    let [w, h] = site_plan.half_size;
     let ship = site == 13;
-    let floor = if ship { lead.max(0) + 10 } else { lead.max(1) };
-    if !ship {
+    let floor = if ship { 10 } else { site_plan.floor };
+    if !ship && !site_plan.follows_terrain() && zone.record.kind == 0 {
         terrace(zone, cx, cy, floor, chapter, [w, h]);
     }
+    if [zone.x, zone.y] != site_plan.zone { return; }
+    let approach_y = h + 36.min(126 - w.max(h)).max(1);
+    let lead = surface(zone, cx, cy - approach_y);
     let inside = |x: i64, y: i64| {
         let dx = (x >> 16) as i32 - cx;
         let dy = (y >> 16) as i32 - cy;
         if dx.abs() <= 5 && (-approach_y..-h).contains(&dy) {
             return true;
-        }
-        if ship {
-            return (dy.abs() <= 91 && dx.abs() <= hull_width(dy))
-                || (dx.abs() <= 5 && dy >= -h && dy <= -91);
         }
         dx.abs() <= w && dy.abs() <= h
     };
@@ -1098,7 +1165,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     let mut statics = std::mem::take(&mut zone.statics);
     let mut items = std::mem::take(&mut zone.items);
     let relocate = |x: &mut i64, y: i64, z: &mut i64| {
-        if inside(*x, y) {
+        if !site_plan.follows_terrain() && inside(*x, y) {
             let bx = if (*x >> 16) < cx as i64 {
                 cx - w - 3
             } else {
@@ -1120,8 +1187,13 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     zone.spawns = spawns;
     zone.statics = statics;
     zone.items = items;
-    zone.props.retain(|p| !inside(p.x, p.y));
+    if !site_plan.follows_terrain() {
+        zone.props.retain(|p| !inside(p.x, p.y));
+    }
 
+    let native_statics = zone.statics.len();
+    let native_props = zone.props.len();
+    let native_land = site_plan.follows_terrain().then(|| zone.columns.clone());
     let mut build = Builder {
         zone,
         x: cx,
@@ -1129,6 +1201,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
         floor,
         t,
         marked: None,
+        lots: Vec::new(),
     };
     if !ship {
         for x in -w..=w {
@@ -1148,8 +1221,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
         // The world can generate an islet, reef or even a tree inside a harbor.
         // Dredge the keel to a block below the lower deck before laying planks,
         // keeping the native seabed wherever it is already deep enough.
-        for y in -approach_y..=92 {
-            let width = if y < -91 { 6 } else { hull_width(y) + 2 };
+        for y in -approach_y..=h + 1 {
+            let width = if y < -h { 6 } else { w + 1 };
             for x in -width..=width {
                 let c = build.zone.column_mut(cx + x, cy + y);
                 let bed = (floor - 11).min(-1);
@@ -1184,6 +1257,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             last = center;
         }
         build.grasslands(slot);
+        if slot < 2 {
+            grass_variants::woodland_fringe(&mut build, slot, 0);
+        }
     } else {
         let variant = dungeon.variant;
         match site {
@@ -1198,9 +1274,69 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     let rng = world.rng;
     world.rng.seed((0x6b72_0000 + site) as u32);
     let count = room_count(chapter, slot);
-    let stations: Vec<[i32; 3]> = (0..count)
+    let anchors: Vec<[i32; 3]> = (0..count)
         .map(|room| station(chapter, slot, dungeon.variant, room))
         .collect();
+    let settlement = village(chapter, slot, dungeon.variant);
+    let mut entrance_path = Vec::new();
+    let halls = if settlement {
+        // Streets, bridges, porches and the central square were laid by the village
+        // builder. Reserve just the residents' actual patrols on those surfaces.
+        halls::village_stations(&mut build, chapter, slot, &anchors)
+    } else {
+        let mut plan = halls::plan(chapter, slot, dungeon.variant, &anchors, [w, h]);
+        let entrance_y = -entrance_offset(chapter, slot, dungeon.variant);
+        let entry_z = surface(build.zone, cx, cy + entrance_y) - floor;
+        entrance_path = build.link_halls(&mut plan, [0, entrance_y, entry_z]);
+        for (room, hall) in plan[..count - 1].iter().enumerate() {
+            build.ordinary_hall(site, dungeon.variant, room, hall);
+        }
+        plan
+    };
+    let mut stations: Vec<_> = halls.iter().map(|hall| hall.center).collect();
+    if !settlement {
+        build.guardian_chamber(chapter, slot, &stations);
+        if chapter > 0 {
+            region_decor::guardian_facade(
+                &mut build, site, dungeon.variant, stations[count - 1], gate::RADIUS,
+            );
+        }
+    }
+    for (room, hall) in halls.iter().enumerate() {
+        build.furnish_hall(site, dungeon.variant, room, hall, room + 1 == count);
+    }
+    if let Some(native) = native_land {
+        for (room, hall) in halls.iter().enumerate() {
+            let [x, y, _] = hall.center;
+            let radii = if settlement {
+                if room + 1 == count {
+                    [3, 3]
+                } else {
+                    [14, 13]
+                }
+            } else {
+                hall.radii
+            };
+            build.level_lot([x, y], radii);
+        }
+        build.drape(
+            native, |x, y| site_plan.floor_at(x, y) - floor,
+            [w, h], native_props, native_statics, &mut stations,
+        );
+        if settlement {
+            let inner = -h + 14;
+            let street = surface(build.zone, cx, cy + inner).max(site_plan.floor_at(0, inner) - 4);
+            build.stitch_approach(inner, street);
+        } else {
+            // Surveying a hillside can add its own elevation change to a stair.
+            // Refit the signed approach and existing path to the first actual
+            // doorway so a one-block tread never becomes a two-block obstacle.
+            let y = -entrance_offset(chapter, slot, dungeon.variant);
+            let top = site_plan.floor_at(0, y).max(0);
+            build.stitch_approach(y, top);
+            build.floor_lane(&entrance_path, top - floor, stations[0][2]);
+        }
+    }
     for (room, &[rx, ry, rz]) in stations.iter().enumerate() {
         let boss = room + 1 == count;
         let members = if boss {
@@ -1215,7 +1351,6 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
                 guard_offset(chapter, slot, room, n)
             };
             let (lx, ly) = (rx + dx, ry + dy);
-            build.standing_pad([lx, ly, rz]);
             let x = (i64::from(cx + lx) << 16) + 32768;
             let y = (i64::from(cy + ly) << 16) + 32768;
             let z = i64::from(floor + rz + 1) << 16;
@@ -1228,16 +1363,14 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
                 x,
                 y,
                 z,
-                entity_type: if boss { t.boss } else { t.guards[n % 2] },
+                entity_type: if boss { guardian } else { guards[n % 2] },
                 level: dungeon.level,
                 // No native mission reroll flag. These actors keep the advertised level.
                 f38: [0, NEVER_KILLED, 0, 0, id as u32, (id >> 32) as u32],
                 ai: Some(if boss {
                     SpawnAi::Combat
                 } else {
-                    SpawnAi::Patrol {
-                        path: vec![[x, y - (2 << 16), z], [x, y + (2 << 16), z]],
-                    }
+                    guard_ai(chapter, slot, room, n, [x, y, z])
                 }),
                 ..Spawn::NEW
             };
@@ -1284,14 +1417,17 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             build.zone.spawns.push(s);
         }
     }
-    build.guardian_chamber(chapter, slot, &stations);
-    build.finish_site(chapter, slot, &stations);
-    set_boss_gate(build.zone, world.dungeon_access.is_open(chapter, slot));
+    build.finish_site(chapter, slot, &stations, native_statics);
+    let geometry = build.zone.campaign_site.as_mut().unwrap();
+    geometry.radii = halls.iter().map(|hall| hall.radii).collect();
+    geometry.village = settlement;
+    set_boss_gate(build.zone, world.visible_dungeon_access().is_open(chapter, slot));
     world.rng = rng;
     // Restore only the authored encounter records from the old site's save.
     // The new zone's own blob, if present, is applied after generation and wins.
     if world.has_name {
-        let snapshot = world.saved_blob(&relocated_room_key(site)).or_else(|| {
+        let snapshot = world.saved_blob(&landmark_room_key(site))
+            .or_else(|| world.saved_blob(&relocated_room_key(site))).or_else(|| {
             (world.seeds.seed() == crate::campaign::SEED)
                 .then(|| world.saved_blob(&legacy_room_key(site)))
                 .flatten()
@@ -1311,7 +1447,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
 const LEGACY_MAGIC: &[u8; 8] = b"CWROOM01";
 const TIER_TRAILER: &[u8; 8] = b"CWROOM02";
 const PAIRS_TRAILER: &[u8; 8] = b"CWROOM03";
-const TRAILER_MAGIC: &[u8; 8] = b"CWROOM04";
+const PREVIOUS_PACK_TRAILER: &[u8; 8] = b"CWROOM04";
+const TRAILER_MAGIC: &[u8; 8] = b"CWROOM05";
 const LEGACY_BYTES: usize = 10 + 7 * 8;
 fn legacy_room_key(site: usize) -> String {
     format!("expedition_rooms_v1_{site}")
@@ -1341,6 +1478,28 @@ pub(crate) fn migrate_rooms(db: &cw_formats::SaveDb) -> cw_formats::Result<()> {
 
 fn relocated_room_key(site: usize) -> String {
     format!("expedition_rooms_v2_{site}")
+}
+
+fn landmark_room_key(site: usize) -> String {
+    format!("expedition_rooms_v5_{site}")
+}
+
+/// Take a copy of each old roster before its zone can be revisited and saved
+/// as wilderness. Saving the current site's own roster subsequently takes precedence.
+pub(crate) fn relocate_landmark_rooms(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::Result<()> {
+    const DONE: &str = "expedition_landmark_layout";
+    if db.get(DONE)?.is_some() { return Ok(()); }
+    db.batch(|db| {
+        for site in 0..18 {
+            let [x, y] = crate::campaign::regional_dungeon_zone(seed, site / 3, site % 3);
+            if let Some(blob) = db.get(&crate::save::zone_key(x, y))?
+                && let Some((record, _)) = room_record(&blob, site)
+            {
+                db.put(&landmark_room_key(site), record)?;
+            }
+        }
+        db.put(DONE, &[1])
+    })
 }
 
 /// Snapshot the tagged actor records before any newly generated zone can overwrite
@@ -1375,6 +1534,7 @@ pub(crate) fn relocate_rooms(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::
 fn room_record(blob: &[u8], site: usize) -> Option<(&[u8], &[u8])> {
     if let Some(body) = blob
         .strip_suffix(TRAILER_MAGIC)
+        .or_else(|| blob.strip_suffix(PREVIOUS_PACK_TRAILER))
         .or_else(|| blob.strip_suffix(PAIRS_TRAILER))
     {
         let footer = body.get(body.len().checked_sub(4)?..)?;
@@ -1441,8 +1601,20 @@ pub(crate) fn load_rooms(zone: &mut Zone, blob: &[u8]) -> bool {
     let old_guards = words.len() / 8 - 1;
     let guardian = &words[old_guards * 8..];
     let finished = guardian[4..8] != NEVER_KILLED.to_le_bytes();
-    let paired = !blob.ends_with(TRAILER_MAGIC);
     let (chapter, slot) = (site / 3, site % 3);
+    let previous_packs = blob.ends_with(PREVIOUS_PACK_TRAILER);
+    let paired = !previous_packs && !blob.ends_with(TRAILER_MAGIC);
+    let mut offsets = vec![0];
+    if previous_packs {
+        for r in 0..legacy_room_count(chapter, slot) - 1 {
+            offsets.push(offsets[r] + legacy_guard_count(site, r));
+        }
+        if offsets.last() != Some(&old_guards) {
+            return false;
+        }
+    } else if !paired && old_guards != sentry_count(chapter, slot) {
+        return false;
+    }
     let mut visits = 0;
     for s in &mut zone.spawns {
         let id = s.id();
@@ -1457,8 +1629,11 @@ pub(crate) fn load_rooms(zone: &mut Zone, blob: &[u8]) -> bool {
         if j != site {
             continue;
         }
+        let source_room = legacy_room_index(chapter, slot, room);
         let row = if paired {
-            room * 2 + index.min(1)
+            source_room * 2 + index.min(1)
+        } else if previous_packs {
+            offsets[source_room] + index
         } else {
             member(id).unwrap().1
         };
@@ -1485,6 +1660,38 @@ pub(crate) fn load_rooms(zone: &mut Zone, blob: &[u8]) -> bool {
             }
         } else {
             s.f38[..2].copy_from_slice(&[0, NEVER_KILLED]);
+        }
+    }
+    if previous_packs && slot == 2 {
+        // Some wings became corridors. Keep the kills belonging to surviving
+        // rooms, then carry over enough of the retired patrols' kills to keep
+        // the player's fraction of the garrison (and an earned half-clear).
+        let old_roster = &words[..old_guards * 8];
+        let was_killed = |entry: &&[u8]| entry[4..8] != NEVER_KILLED.to_le_bytes();
+        let killed = old_roster.chunks_exact(8).filter(was_killed).count();
+        let total = sentry_count(chapter, slot);
+        let mut goal = killed * total / old_guards;
+        if killed >= old_guards.div_ceil(2) {
+            goal = goal.max(total.div_ceil(2));
+        }
+        let extra = goal.saturating_sub(defeated_sentries(zone, chapter, slot));
+        let mut retired = offsets
+            .windows(2)
+            .enumerate()
+            .filter(|(old_room, _)| !FINAL_ROUTES[chapter].contains(old_room))
+            .flat_map(|(_, row)| old_roster[row[0] * 8..row[1] * 8].chunks_exact(8))
+            .filter(was_killed);
+        for s in zone
+            .spawns
+            .iter_mut()
+            .filter(|s| {
+                s.f38[1] == NEVER_KILLED && guard_member(s.id()).is_some_and(|(j, _, _)| j == site)
+            })
+            .take(extra)
+        {
+            let Some(entry) = retired.next() else { break };
+            s.f38[0] = u32::from_le_bytes(entry[..4].try_into().unwrap());
+            s.f38[1] = u32::from_le_bytes(entry[4..8].try_into().unwrap());
         }
     }
     if paired {
@@ -1549,6 +1756,109 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hall_patrols_have_one_circuit_leader_and_two_stationary_posts() {
+        use std::collections::BTreeSet;
+        for site in 0..18 {
+            let (ch, slot) = (site / 3, site % 3);
+            for room in 0..room_count(ch, slot) - 1 {
+                let guards = guard_count(ch, slot, room);
+                let mut sizes = [0; 3];
+                let mut leaders = 0;
+                for index in 0..guards {
+                    let (pack, [x, y]) = formation(ch, slot, room, index);
+                    let position = [i64::from(x) << 16, i64::from(y) << 16, 4 << 16];
+                    let ai = guard_ai(ch, slot, room, index, position);
+                    let path = ai.walk_path().unwrap();
+                    assert_eq!(path[0], position);
+                    sizes[pack] += 1;
+                    if pack < 2 {
+                        assert_eq!(path, &[position]);
+                        assert!(ai.leader().is_none());
+                    } else {
+                        assert_eq!(path.iter().collect::<BTreeSet<_>>().len(), 4);
+                        for (a, b) in path.iter().zip(path.iter().cycle().skip(1)) {
+                            assert_eq!(a[2], b[2]);
+                            assert!((a[0] - b[0]).abs() + (a[1] - b[1]).abs() >= 5 << 16);
+                        }
+                        if let Some(leader) = ai.leader() {
+                            assert_eq!(leader, guard_id(ch, slot, room, PATROL_LEADER));
+                        } else {
+                            leaders += 1;
+                        }
+                    }
+                }
+                assert!(sizes.into_iter().all(|n| n <= 4));
+                assert_eq!(leaders, usize::from(guards >= 8));
+                if guards >= 8 {
+                    assert!(sizes.into_iter().all(|n| n >= 2));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn previous_packs_keep_surviving_guard_ids_and_earned_half_clears() {
+        use std::collections::BTreeSet;
+        for chapter in 0..6 {
+            let slot = 2;
+            let site = chapter * 3 + slot;
+            let rooms = legacy_room_count(chapter, slot) - 1;
+            let previous_total: usize = (0..rooms).map(|r| legacy_guard_count(site, r)).sum();
+            let mut original = BTreeSet::new();
+            // First count the kills most likely to be lost when a wing was retired.
+            for retained in [false, true] {
+                for r in 0..rooms {
+                    for i in 0..legacy_guard_count(site, r) {
+                        if FINAL_ROUTES[chapter].contains(&r) == retained
+                            && original.len() < previous_total.div_ceil(2)
+                        {
+                            original.insert((r, i));
+                        }
+                    }
+                }
+            }
+            let mut v4 = Vec::new();
+            for r in 0..rooms {
+                for i in 0..legacy_guard_count(site, r) {
+                    let day = if original.contains(&(r, i)) {
+                        12
+                    } else {
+                        NEVER_KILLED
+                    };
+                    v4.extend_from_slice(&50u32.to_le_bytes());
+                    v4.extend_from_slice(&day.to_le_bytes());
+                }
+            }
+            v4.extend_from_slice(&0u32.to_le_bytes());
+            v4.extend_from_slice(&NEVER_KILLED.to_le_bytes());
+            v4.extend_from_slice(&((previous_total + 1) as u16).to_le_bytes());
+            v4.extend_from_slice(&(site as u16).to_le_bytes());
+            v4.extend_from_slice(PREVIOUS_PACK_TRAILER);
+            let mut z = Zone::new(0, 0);
+            populate(&mut z, chapter, slot);
+            assert!(load_rooms(&mut z, &v4));
+            assert!(defeated_sentries(&z, chapter, slot) >= sentry_count(chapter, slot).div_ceil(2));
+            assert_eq!(z.campaign_visit_hint, 0);
+            for s in &z.spawns {
+                if let Some((_, room, index)) = guard_member(s.id()) {
+                    if original.contains(&(legacy_room_index(chapter, slot, room), index)) {
+                        assert_eq!(s.f38[1], 12);
+                    }
+                } else {
+                    assert_eq!(s.f38[1], NEVER_KILLED);
+                }
+            }
+            let mut saved = Vec::new();
+            save_rooms(&z, &mut saved);
+            assert!(saved.ends_with(TRAILER_MAGIC));
+            let mut restored = Zone::new(0, 0);
+            populate(&mut restored, chapter, slot);
+            assert!(load_rooms(&mut restored, &saved));
+            assert_eq!(z.spawns, restored.spawns);
+        }
+    }
+
     fn old_save(site: usize, version: u8, complete: bool) -> Vec<u8> {
         let mut b = Zone::new(0, 0).save_blob();
         if version == 1 {
@@ -1595,13 +1905,13 @@ mod tests {
                         if complete {
                             sentry_count(c, slot)
                         } else {
-                            guard_count(c, slot, 0) + 1
+                            guard_count(c, slot, 0) + usize::from(legacy_room_index(c, slot, 1) == 1)
                         }
                     );
                     for s in &z.spawns {
                         let killed = s.f38[1] == 8;
                         if let Some((_, r, i)) = guard_member(s.id()) {
-                            assert_eq!(killed, complete || r == 0 || (r == 1 && i == 0));
+                            assert_eq!(killed, complete || r == 0 || (legacy_room_index(c, slot, r) == 1 && i == 0));
                         } else {
                             assert_eq!(killed, complete);
                         }
@@ -1611,7 +1921,7 @@ mod tests {
                         if complete {
                             (1 << (room_count(c, slot) - 1)) - 1
                         } else {
-                            3
+                            if legacy_room_index(c, slot, 1) == 1 { 3 } else { 1 }
                         }
                     );
                     let b = z.save_blob();
@@ -1706,16 +2016,16 @@ mod tests {
     }
 
     #[test]
-    fn three_routes_per_slot_preserve_encounter_counts_and_differ_in_shape() {
+    fn four_routes_per_slot_preserve_encounter_counts_and_differ_in_shape() {
         for site in 0..18 {
             let (chapter, slot) = (site / 3, site % 3);
             let count = room_count(chapter, slot);
             let mut shapes = std::collections::BTreeSet::new();
-            for variant in 0..3 {
+            for variant in 0..crate::campaign::DESIGNS_PER_SLOT {
                 if chapter != 0 || variant != 0 {
                     assert_eq!(
                         regional_rooms(site, variant).len(),
-                        count,
+                        if chapter == 0 { count } else { legacy_room_count(chapter, slot) },
                         "slot {site} variant {variant}"
                     );
                 }

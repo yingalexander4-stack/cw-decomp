@@ -173,8 +173,12 @@ pub fn gui_frame(c: &Controller, s: &mut AssetState) -> Vec<GuiCommand> {
     }
     if ui.visible(ui.m.system_panel) && let Some(wd) = ui.m.system {
         let mut st = ui.system_menu_state;
-        let items = start_menu::system_menu_update(&mut st, ui.local_cursor(Some(wd)), ui.gui.width(wd));
+        let items = start_menu::system_items(&mut st, ui.local_cursor(Some(wd)), ui.gui.width(wd),
+            c.game.dragon_routes.is_some() && cw_sim::dragon::is_dragon(&c.game.player));
         view.widget_texts.insert(wd, menu_texts(&items));
+    }
+    if ui.visible(ui.m.dragon_travel_panel) && let Some(wd) = ui.m.dragon_travel {
+        view.widget_texts.insert(wd, menu_texts(&c.ui_out.dragon_travel));
     }
     crate::ui::present::widget_texts(&c.ui, &c.game, &c.ui_out, &mut view.widget_texts);
     crate::ui::present_panels::widget_rects(&c.ui, &c.ui_out, &mut view.widget_rects);

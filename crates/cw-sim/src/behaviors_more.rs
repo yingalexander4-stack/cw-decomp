@@ -727,6 +727,14 @@ pub fn companion_update(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
     let d = blocks3(sub3(lp, me));
     let dsq = d[1] * d[1] + d[0] * d[0] + d[2] * d[2];
     if 16.0f32 > dsq {
+        // Campaign patrol followers hold formation while their leader pauses at
+        // each turn. The fallback circuit is for survivors that lost the leader.
+        if cw_world::campaign_dungeon::guard_pack(id).is_some() {
+            if path.has_path() {
+                clear_all(path, states, id);
+            }
+            return true;
+        }
         return false;
     }
     // 0x00405a07: straight to the leader when the way is walkable.
@@ -917,5 +925,25 @@ pub fn run_ai(
             }
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod patrol_formation_tests {
+    use super::*;
+
+    #[test]
+    fn expedition_follower_waits_with_its_leader_then_uses_its_own_circuit() {
+        let leader = cw_world::campaign_dungeon::guard_id(0, 1, 0, 2);
+        let follower = cw_world::campaign_dungeon::guard_id(0, 1, 0, 5);
+        let mut world = World::new(26879);
+        let mut entities = BTreeMap::from([(leader, EntityData::default()), (follower, EntityData::default())]);
+        let mut states = BTreeMap::new();
+        let mut path = path::PathState::default();
+        let mut follow = CompanionBehavior { leader };
+        let mut out = ServerUpdate::default();
+        assert!(companion_update(&mut world, &mut entities, &mut states, &mut path, follower, 20, &mut follow, &mut out));
+        entities.remove(&leader);
+        assert!(!companion_update(&mut world, &mut entities, &mut states, &mut path, follower, 20, &mut follow, &mut out));
     }
 }

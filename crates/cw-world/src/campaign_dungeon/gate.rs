@@ -3,22 +3,30 @@ use super::{Builder, THEMES, contains, shade};
 use crate::campaign::Dungeon;
 use crate::zone::Zone;
 
-const RADIUS: i32 = 10;
-const HEIGHT: i32 = 10;
+pub(super) const RADIUS: i32 = 18;
+pub(super) const HEIGHT: i32 = 10;
 const DOOR_HALF_WIDTH: i32 = 4;
 const DOOR_HEIGHT: i32 = 7;
 
 #[derive(Clone, Debug)]
 pub struct SiteGeometry {
     pub site: (usize, usize),
+    pub(crate) native_statics: usize,
     /// Absolute world blocks, at the guardian's floor.
     pub gate_center: [i32; 3],
     rooms: Vec<[i32; 3]>,
+    pub(super) radii: Vec<[i32; 2]>,
     footprint: Vec<u64>,
     open: bool,
+    pub(super) village: bool,
 }
 
 impl SiteGeometry {
+    /// Absolute room floor center and horizontal half-extents to its enclosing walls.
+    pub fn room_bounds(&self, room: usize) -> Option<([i32; 3], [i32; 2])> {
+        Some((*self.rooms.get(room)?, *self.radii.get(room)?))
+    }
+
     pub fn protects_block(&self, x: i32, y: i32, z: i32) -> bool {
         let [cx, cy, floor] = self.gate_center;
         !self.open
@@ -36,26 +44,6 @@ impl Builder<'_> {
         {
             let index = ((x + 128) + (y + 128) * 256) as usize;
             bits[index / 64] |= 1 << (index % 64);
-        }
-    }
-
-    /// The encounter formation includes short patrols in both directions.
-    /// Leave actual architecture intact wherever the whole hull already fits.
-    pub(super) fn standing_pad(&mut self, [cx, cy, z]: [i32; 3]) {
-        for x in cx - 2..=cx + 2 {
-            for y in cy - 4..=cy + 4 {
-                if matches!(
-                    self.zone.block(self.x + x, self.y + y, self.floor + z)[3] & 31,
-                    0 | 2
-                ) {
-                    self.put(x, y, z, self.t.trim);
-                }
-                for dz in 1..=6 {
-                    if self.zone.block(self.x + x, self.y + y, self.floor + z + dz)[3] & 31 != 0 {
-                        self.put(x, y, z + dz, [255, 255, 255, 0x40]);
-                    }
-                }
-            }
         }
     }
 
@@ -100,17 +88,26 @@ impl Builder<'_> {
         }
     }
 
-    pub(super) fn finish_site(&mut self, chapter: usize, slot: usize, stations: &[[i32; 3]]) {
+    pub(super) fn finish_site(
+        &mut self,
+        chapter: usize,
+        slot: usize,
+        stations: &[[i32; 3]],
+        native_statics: usize,
+    ) {
         let rooms: Vec<_> = stations
             .iter()
             .map(|&[x, y, z]| [x + self.x, y + self.y, z + self.floor])
             .collect();
         self.zone.campaign_site = Some(Box::new(SiteGeometry {
             site: (chapter, slot),
+            native_statics,
             gate_center: *rooms.last().unwrap(),
+            radii: vec![[RADIUS; 2]; rooms.len()],
             rooms,
             footprint: self.marked.take().unwrap_or_default(),
             open: true,
+            village: false,
         }));
     }
 }
@@ -121,7 +118,7 @@ pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
     let Some(geometry) = zone.campaign_site.as_deref_mut() else {
         return false;
     };
-    if geometry.open == open {
+    if geometry.village || geometry.open == open {
         return false;
     }
     geometry.open = open;
@@ -186,16 +183,11 @@ pub fn visit_room(zone: &Zone, chapter: usize, slot: usize, pos: [i64; 3]) -> Op
         .filter_map(|(i, &[cx, cy, floor])| {
             let dx = cx - x;
             let dy = cy - y;
-            if dx.abs() > 12 || dy.abs() > 12 || !(floor..=floor + 6).contains(&z) {
+            let [rx, ry] = site.radii[i];
+            if dx.abs() >= rx || dy.abs() >= ry || !(floor..=floor + 6).contains(&z) {
                 return None;
             }
-            // A fighting platform can be partitioned around a pillar or a cargo stack.
-            // Either encounter flank is a valid place to enter the same room.
-            let seen = visible(cx, cy, floor)
-                || (0..super::guard_count(chapter, slot, i)).any(|m| {
-                    let [ox, oy] = super::guard_offset(chapter, slot, i, m);
-                    visible(cx + ox, cy + oy, floor)
-                });
+            let seen = visible(cx, cy, floor);
             seen.then_some((dx * dx + dy * dy, i))
         })
         .min()
@@ -254,9 +246,10 @@ mod tests {
             floor: 10,
             t: THEMES[13],
             marked: Some(vec![0; 1024]),
+            lots: Vec::new(),
         };
         builder.guardian_chamber(4, 1, &stations);
-        builder.finish_site(4, 1, &stations);
+        builder.finish_site(4, 1, &stations, 0);
         assert!(set_boss_gate(&mut zone, false));
         assert!(!set_boss_gate(&mut zone, false));
         let [cx, cy, z] = zone.campaign_site.as_ref().unwrap().gate_center;
@@ -317,10 +310,11 @@ mod tests {
             floor: 10,
             t: THEMES[12],
             marked: Some(vec![0; 1024]),
+            lots: Vec::new(),
         };
         b.put(2, 3, 1, WATER_BLOCK);
         b.put(2, 4, 1, b.t.trim);
-        b.finish_site(4, 0, &[[0, 0, 0]]);
+        b.finish_site(4, 0, &[[0, 0, 0]], 0);
         assert!(!discovered_at(Some(&zone), &dungeon, 130, 131));
         assert!(!discovered_at(Some(&zone), &dungeon, 131, 132));
         assert!(discovered_at(Some(&zone), &dungeon, 130, 132));
@@ -338,9 +332,10 @@ mod tests {
             floor: 20,
             t: THEMES[9],
             marked: Some(vec![0; 1024]),
+            lots: Vec::new(),
         };
         b.slab([-10, -15, 0], [-10, 16, 10], b.t.wall);
-        b.finish_site(3, 0, &[[0, 0, 0], [0, 0, 20]]);
+        b.finish_site(3, 0, &[[0, 0, 0], [0, 0, 20]], 0);
         let position = |x: i64, y: i64, z: i64| [x << 16, y << 16, z << 16];
         assert_eq!(visit_room(&zone, 3, 0, position(123, 128, 21)), Some(0));
         assert_eq!(visit_room(&zone, 3, 0, position(116, 128, 21)), None);

@@ -3117,6 +3117,7 @@ pub struct GameControllerWidgets {
     /// +0x800910: the system menu panel (150x120, key O) holding the `SystemWidget`
     /// +0x800914.
     pub system_panel: Option<NodeId>,
+    pub dragon_travel_panel: Option<NodeId>,
     /// +0x80099c cloned button "Back".
     pub back: Option<NodeId>,
     /// +0x8009a0 cloned button "Multiplayer Worlds...".
@@ -3276,7 +3277,7 @@ pub fn game_controller_on_resize(gui: &mut Gui, gc: &GameControllerWidgets, w: i
         gui.set_position_xy(b, 20.0, y, true);
     }
     // 0x00482f14 / 0x00482f8a: +0x800a00 and +0x800910 centred.
-    for n in [gc.options_panel, gc.system_panel] {
+    for n in [gc.options_panel, gc.system_panel, gc.dragon_travel_panel] {
         if let Some(b) = gui.nw(n) {
             let y = (hf - gui.height(b)) * 0.5;
             let x = (wf - gui.width(b)) * 0.5;

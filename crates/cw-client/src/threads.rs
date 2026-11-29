@@ -832,19 +832,23 @@ pub fn terrain_save_name(seed: i32, name: &str, stock_terrain: bool) -> String {
 /// The low eighteen bits in the per-world discovery record identify named dungeons.
 pub const COMPACT_LAYOUT_VISITED: u32 = 1 << 31;
 pub const REGIONAL_LAYOUT_VISITED: u32 = 1 << 30;
+pub const LANDMARK_LAYOUT_VISITED: u32 = 1 << 29;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SavedLayout {
     BeforeCompact,
     Compact,
+    Regional,
     #[default]
     Current,
 }
 
 impl SavedLayout {
     pub fn from_discoveries(flags: u32) -> Self {
-        if flags & REGIONAL_LAYOUT_VISITED != 0 {
+        if flags & LANDMARK_LAYOUT_VISITED != 0 {
             Self::Current
+        } else if flags & REGIONAL_LAYOUT_VISITED != 0 {
+            Self::Regional
         } else if flags & COMPACT_LAYOUT_VISITED != 0 {
             Self::Compact
         } else {
@@ -938,22 +942,51 @@ fn restore_regional_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
     let [x, y, z] = pos.map(|v| (v >> 16) as i32);
     let (zx, zy) = (x >> 8, y >> 8);
     let seed = world.seeds.seed();
-    let Some((chapter, slot)) = cw_world::campaign::dungeon_at(seed, zx, zy) else { return pos };
-    let dungeon = cw_world::campaign::chapters(seed)[chapter].dungeons[slot];
-    let [cx, cy] = dungeon.center();
-    // Include both old and new ground plans but leave travelers overflying the site alone.
-    let [old_w, old_h] = [[24, 40], [100, 100], [116, 116]][slot];
-    let inside_old = (x - cx).abs() <= old_w && (y - cy).abs() <= old_h;
-    if !inside_old && !cw_world::campaign_dungeon::contains(&dungeon, chapter, slot, x, y) {
-        return pos;
+    let chapters = cw_world::campaign::chapters(seed);
+    for (i, chapter) in chapters.iter().enumerate().skip(1) {
+        let old = cw_world::campaign::regional_hub(seed, i);
+        if old != chapter.hub && (old[0] - x).abs() <= 72 && (old[1] - y).abs() <= 72 {
+            world.generate_zone(zx, zy);
+            let Some(zone) = world.zone(zx, zy) else { return pos };
+            let column = zone.column(x, y);
+            let top = column.height + column.blocks.len() as i32;
+            if z > top + 5 { return pos; }
+            world.generate_zone(chapter.hub[0] >> 8, chapter.hub[1] >> 8);
+            return cw_world::campaign::inn_arrival(world, i).unwrap_or(pos);
+        }
     }
+    let former = chapters.iter().flat_map(|c| c.dungeons).find(|d| {
+        let [ox, oy] = cw_world::campaign::regional_dungeon_zone(seed, d.chapter, d.slot);
+        if (zx, zy) != (ox, oy) { return false; }
+        let [w, h] = former_footprint(d.chapter, d.slot, cw_world::campaign::regional_layout_variant(seed, d.chapter, d.slot));
+        (x - ox * 256 - 128).abs() <= w && (y - oy * 256 - 128).abs() <= h + 4
+    });
+    let current = cw_world::campaign::dungeon_at(seed, zx, zy).map(|(ch, sl)| chapters[ch].dungeons[sl])
+        .filter(|d| cw_world::campaign_dungeon::contains(d, d.chapter, d.slot, x, y));
+    let Some(dungeon) = former.or(current) else { return pos };
     if world.zone(zx, zy).is_none() { world.generate_zone(zx, zy); }
     let Some(zone) = world.zone(zx, zy) else { return pos };
     let col = zone.column(x, y);
     let surface = col.height + col.blocks.iter().rposition(|b| !matches!(b[3] & 31, 0 | 2))
         .map_or(0, |i| i as i32 + 1);
     if z > surface + 5 { return pos; }
-    cw_world::campaign_dungeon::arrival(zone, &dungeon)
+    let [nx, ny] = dungeon.zone;
+    if world.zone(nx, ny).is_none() { world.generate_zone(nx, ny); }
+    world.zone(nx, ny).map_or(pos, |dest| cw_world::campaign_dungeon::arrival(dest, &dungeon))
+}
+
+fn former_footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
+    const GRASS: [[[i32; 2]; 3]; 3] = [
+        [[24,40],[48,57],[48,58]],
+        [[100,100],[95,103],[103,98]],
+        [[116,116],[117,118],[116,116]],
+    ];
+    const LATER: [[i32; 2]; 15] = [
+        [91,75],[91,94],[116,116],[64,105],[88,76],[109,107],
+        [88,93],[91,89],[109,98],[78,85],[44,100],[108,101],
+        [84,86],[98,103],[111,111],
+    ];
+    if chapter == 0 { GRASS[slot][variant] } else { LATER[(chapter - 1) * 3 + slot] }
 }
 
 /// The world switch of the zone thread (0x0046af68..0x0046b6a0).
@@ -964,7 +997,6 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
     let storage_name = terrain_save_name(seed, name, stock_terrain);
     let mut world = client_world(seed, &storage_name, !stock_terrain, &shared.models, &shared.game_dir);
     let terrain_switch = shared.lock_world_cs().loaded.as_ref().is_some_and(|(s, n)| *s == seed && n == name);
-    let spawn = [world.spawn[0], world.spawn[1], 0.0f32];
     let saved = shared.positions.lock().unwrap_or_else(|e| e.into_inner()).get(&(seed, name.as_bytes().to_vec())).copied();
     let saved = if terrain_switch || stock_terrain {
         saved
@@ -974,10 +1006,20 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
                 let p = restore_compact_position(&mut world, pos);
                 if p == pos { restore_regional_position(&mut world, p) } else { p }
             }
-            SavedLayout::Compact => restore_regional_position(&mut world, pos),
+            SavedLayout::Compact | SavedLayout::Regional => restore_regional_position(&mut world, pos),
             SavedLayout::Current => pos,
         })
     };
+    let arrival = if terrain_switch {
+        None
+    } else {
+        Some(saved.unwrap_or_else(|| cw_world::campaign::starting_position(&mut world)))
+    };
+    // Landing checks may sample the destination before the first tick. Let the
+    // streaming thread publish it with the usual lighting, NPC and discovery passes.
+    for (zx, zy) in world.loaded_zones() {
+        world.remove_zone(zx, zy);
+    }
     st.generator = Some(world.generator_copy());
     {
         let mut w = shared.write_world();
@@ -997,11 +1039,10 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
             // 65536.0f)` per axis (0x0046b5a0..).
             let mut pos = [0i64; 3];
             for i in 0..3 {
-                pos[i] = if terrain_switch {
-                    i64::from_le_bytes(e.0[i * 8..i * 8 + 8].try_into().unwrap())
-                } else {
-                    saved.map_or((spawn[i] * 65536.0f32) as i64, |p| p[i])
-                };
+                pos[i] = arrival.map_or_else(
+                    || i64::from_le_bytes(e.0[i * 8..i * 8 + 8].try_into().unwrap()),
+                    |p| p[i],
+                );
                 e.0[i * 8..i * 8 + 8].copy_from_slice(&pos[i].to_le_bytes());
             }
             // creature+0x34..+0x3f: the velocity (entity +0x24).
@@ -1073,7 +1114,8 @@ mod tests {
         use cw_world::{campaign::CHAPTERS, zone::Zone};
         assert_eq!(SavedLayout::from_discoveries(0b1011), SavedLayout::BeforeCompact);
         assert_eq!(SavedLayout::from_discoveries(COMPACT_LAYOUT_VISITED | 0b1011), SavedLayout::Compact);
-        assert_eq!(SavedLayout::from_discoveries(REGIONAL_LAYOUT_VISITED | 0b1011), SavedLayout::Current);
+        assert_eq!(SavedLayout::from_discoveries(REGIONAL_LAYOUT_VISITED | 0b1011), SavedLayout::Regional);
+        assert_eq!(SavedLayout::from_discoveries(LANDMARK_LAYOUT_VISITED | 0b1011), SavedLayout::Current);
         let mut world = World::new(cw_world::campaign::SEED);
         let pos = |[x, y]: [i32; 2], z: i64| [i64::from(x) << 16, i64::from(y) << 16, z << 16];
         let first = pos(CHAPTERS[0].hub, 13);

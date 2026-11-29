@@ -113,6 +113,7 @@ pub struct Region {
     pub zones: Vec<ZoneRecord>,
     /// `+0x14018`: index `cx * 8 + cy`.
     pub cells: [Cell; 64],
+    pub(crate) frontier_towns: Vec<crate::campaign::FrontierTown>,
     /// `+0x15a18`: the region's missions are live. Set by `createRegion` when a cell's mission
     /// blob was found in the save database and by `activateRegionMissions` when a player
     /// arrives; cleared for every region at the day rollover; gates `saveEntities`.
@@ -122,7 +123,7 @@ pub struct Region {
 impl Region {
     /// `cube::Region::Region`, `Server.exe 0x004f7570`.
     fn new() -> Self {
-        Self { level: 1, f10: 0, variant: 0, zones: vec![ZoneRecord::DEFAULT; 4096], cells: [Cell::EMPTY; 64], missions_active: false }
+        Self { level: 1, f10: 0, variant: 0, zones: vec![ZoneRecord::DEFAULT; 4096], cells: [Cell::EMPTY; 64], frontier_towns: Vec::new(), missions_active: false }
     }
 }
 
@@ -201,7 +202,17 @@ impl World {
 
     /// `getCell` for a block position.
     pub fn cell_at_block(&self, bx: i32, by: i32) -> Option<&Cell> {
-        self.cell(div_trunc(bx, 2048), div_trunc(by, 2048))
+        let cx = div_trunc(bx, 2048);
+        let cy = div_trunc(by, 2048);
+        if !(0..0x2000).contains(&cx) || !(0..0x2000).contains(&cy) {
+            return None;
+        }
+        let r = self.region(cx >> 3, cy >> 3)?;
+        r.frontier_towns
+            .iter()
+            .find(|t| t.covers(bx, by))
+            .map(|t| &t.cell)
+            .or_else(|| Some(&r.cells[((cx & 7) * 8 + (cy & 7)) as usize]))
     }
 
     /// `cube::World::createRegion(rx, ry)`, `Server.exe 0x0050e080`. No-op if the region exists.
@@ -504,6 +515,12 @@ impl World {
                         }
                     }
                 }
+            }
+        }
+
+        if self.campaign_terrain {
+            for town in self.frontier_towns.into_iter().flatten() {
+                town.register(&mut region, rx, ry);
             }
         }
 

@@ -509,6 +509,18 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
 pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, hit: &Hit, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
+    if world.has_dragon_dungeons() {
+        let is_dragon = |id| {
+            contributing_player(entities, id)
+                .and_then(|owner| entities.get(&owner))
+                .is_some_and(crate::dragon::is_dragon)
+        };
+        if world.is_dragon_dungeon_actor(tid) && !is_dragon(aid)
+            || world.is_dragon_dungeon_actor(aid) && !is_dragon(tid)
+        {
+            return;
+        }
+    }
     if world.guardian_is_sealed(aid) || world.guardian_is_sealed(tid) {
         return;
     }
@@ -754,7 +766,8 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
         out.statics.push(rec);
     }
     let tstate = states.entry(tid).or_default().clone();
-    drop_loot(world, &t, &tstate, dirty, verbose);
+    let practice = world.is_dragon_dungeon_actor(tid);
+    if !practice { drop_loot(world, &t, &tstate, dirty, verbose); }
     if tstate.pet != 0
         && let Some(p) = entities.get_mut(&tstate.pet)
     {
@@ -781,7 +794,7 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let mut completed = false;
     let mut mission_level: i32 = 0;
     let mut mission_b40: u8 = 0;
-    if objective.is_none()
+    if !practice && objective.is_none()
         && let Some(cell) = world.cell(cx, cy).copied()
         && cell.mission.b41 != 2
         && (tflags & 0x2000 != 0 || (cell.mission.f34 == 5 && tstate.boss != 0))
@@ -838,13 +851,14 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
         objective.is_some() && tstate.threat.keys().any(|id| entities.get(id).is_some_and(|e| e.0[0x50] == 0))
     };
     let mut award = xp as i32;
-    if let Some(objective) = objective
+    if !practice && let Some(objective) = objective
         && t.0[0x50] == 1
         && defeated_by_party
         && world.credit_campaign_kill(objective)
     {
         award = first_clear_xp(objective, award);
     }
+    if practice { award = 0; }
     let ids: Vec<i64> = entities.keys().copied().collect();
     let pet = tstate.pet;
     for id in ids {
@@ -888,6 +902,10 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     }
     // Unassisted dungeon deaths leave the spawn eligible as soon as the corpse
     // disappears. The day doubles as the persistent marker for a credited defeat.
+    if practice {
+        if defeated_by_party { world.defeat_dragon_dungeon_actor(tid); }
+        return;
+    }
     let day = world.day as u32;
     if (!dungeon_resident || defeated_by_party)
         && let Some(z) = world.zone_mut(zx, zy)

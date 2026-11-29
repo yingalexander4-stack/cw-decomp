@@ -2,6 +2,10 @@
 //! At sea the architecture follows a breakwater, a ship's decks and a tidal basin.
 use super::*;
 mod alternatives;
+mod ocean_routes;
+mod market_city;
+mod jungle_works;
+mod villages;
 
 type Point = [i32; 3]; // x, y, standing surface relative to the entrance landing
 const TIMBER: Block = [104, 70, 45, 1];
@@ -54,14 +58,14 @@ const GULL: [Point; 6] = [
 ];
 const BLACKWAKE: [Point; 9] = [
     [0, -76, 0],
-    [-22, -51, 0],
-    [-18, -18, -9],
-    [0, 17, -9],
-    [15, 60, -9],
-    [22, 15, 0],
-    [23, -9, 0],
-    [-20, 38, 0],
-    [0, 69, 10],
+    [-24, -33, 0],
+    [-5, -43, -10],
+    [0, 1, -10],
+    [3, 51, -10],
+    [23, 35, 0],
+    [23, -12, 0],
+    [-22, 15, 0],
+    [0, 76, 12],
 ];
 const TIDES: [Point; 11] = [
     [0, -78, 0],
@@ -79,17 +83,20 @@ const TIDES: [Point; 11] = [
 
 pub(super) fn extent(site: usize) -> [i32; 2] {
     match site {
-        9 => [88, 93],
-        10 => [91, 89],
-        11 => [109, 98],
-        12 => [78, 85],
-        13 => [44, 100],
-        14 => [108, 101],
+        9 => [100, 105],
+        10 => [102, 103],
+        11 => [115, 111],
+        12 => [94, 98],
+        13 => [67, 112],
+        14 => [114, 112],
         _ => unreachable!(),
     }
 }
 
 pub(super) fn rooms(site: usize, variant: usize) -> &'static [Point] {
+    if variant == 3 {
+        return if site < 12 { jungle_works::rooms(site) } else { ocean_routes::rooms(site) };
+    }
     if variant != 0 {
         return alternatives::rooms(site, variant);
     }
@@ -105,7 +112,13 @@ pub(super) fn rooms(site: usize, variant: usize) -> &'static [Point] {
 }
 
 pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
-    if variant != 0 {
+    if variant == 3 {
+        if site < 12 {
+            jungle_works::build(b, site);
+        } else {
+            ocean_routes::build(b, site);
+        }
+    } else if variant != 0 {
         alternatives::build(b, site, variant);
     } else {
         match site {
@@ -116,46 +129,6 @@ pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
             13 => blackwake(b),
             14 => tide_palace(b),
             _ => unreachable!(),
-        }
-    }
-    muster_areas(b, site, variant);
-}
-
-/// Plank seams, stairs, cellar roofs and arches all meet the combat platforms.
-/// Reserve standing room around both flanks and their patrols. Where the
-/// authored surface already has that level its material and pattern survive.
-fn muster_areas(b: &mut Builder<'_>, site: usize, variant: usize) {
-    let pads = rooms(site, variant);
-    for (i, &[x, y, z]) in pads.iter().enumerate() {
-        let boss = i + 1 == pads.len();
-        let width = if boss { 6 } else { 9 };
-        let (front, back) = if boss { (6, 6) } else { (7, 10) };
-        for dx in -width..=width {
-            for dy in -front..=back {
-                let (xx, yy) = (x + dx, y + dy);
-                if matches!(b.zone.block(b.x + xx, b.y + yy, b.floor + z)[3] & 31, 0 | 2) {
-                    b.put(xx, yy, z, b.t.trim);
-                }
-                for h in 1..=6 {
-                    if b.zone.block(b.x + xx, b.y + yy, b.floor + z + h)[3] & 31 != 0 {
-                        b.put(xx, yy, z + h, crate::zone::AIR_BLOCK);
-                    }
-                }
-            }
-        }
-        // Cover faces one wing of the platform, so someone coming from a side
-        // bridge can engage the near group out of the other group's sightline.
-        if !boss && (i + variant) % 2 == 0 {
-            let sign = if i % 3 == 0 { 1 } else { -1 };
-            let xx = x + sign * 11;
-            let mat = if matches!(site, 9 | 13) {
-                TIMBER
-            } else {
-                b.t.wall
-            };
-            // Short, irregular high screens give access from either end.
-            b.slab([xx, y - 5, z + 1], [xx + 1, y + 1, z + 4], mat);
-            b.slab([xx, y - 4, z + 5], [xx + 1, y - 1, z + 5], b.t.trim);
         }
     }
 }

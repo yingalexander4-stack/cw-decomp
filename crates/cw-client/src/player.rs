@@ -967,7 +967,7 @@ pub(crate) fn teleport(e: &mut EntityData, state: Option<&mut CreatureState>, p:
 }
 
 /// An overland trip ends on foot and must not count as a fall from the departure biome.
-pub(crate) fn arrive_at_inn(e: &mut EntityData, st: &mut CreatureState, p: [i64; 3]) {
+pub(crate) fn arrive_on_foot(e: &mut EntityData, st: &mut CreatureState, p: [i64; 3]) {
     teleport(e, Some(st), p);
     st.ground_z = p[2] as f32 / 65536.0;
     st.riding.smoothing = 0;

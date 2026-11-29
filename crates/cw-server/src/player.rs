@@ -18,11 +18,8 @@ pub const PLAYER_TYPE: u32 = 0x2c;
 pub fn new_player_entity(world: &mut World, rng: &mut MsvcRand) -> EntityData {
     let mut e = EntityData::new_creature();
     e.0[0x68..0x68 + Appearance::SIZE].copy_from_slice(&Appearance::NEW.to_bytes());
-    // Position: `__ftol2(spawn_f32 * 65536.0f)` per axis (single multiply, x87 truncation).
-    let spawn = [world.spawn[0], world.spawn[1], 0.0f32];
-    for (i, s) in spawn.iter().enumerate() {
-        let v = (*s * 65536.0f32) as i64;
-        e.0[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+    for (i, coordinate) in cw_world::campaign::starting_position(world).into_iter().enumerate() {
+        e.0[i * 8..i * 8 + 8].copy_from_slice(&coordinate.to_le_bytes());
     }
     // Appearance scale (0.8, 0.8, 1.8) * 1.5 in single precision (overwritten by the
     // appearance roll below, as in the original), velocities zero, physics flags zero, level 1.

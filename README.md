@@ -43,6 +43,8 @@ alpha installed.
 Then, simply run either executable. To change the port or seed on the server, use the
 `--port` and `--seed` flags passed to the server executable.
 
+The expedition [dungeon field guide](DUNGEONS.md) lists all 72 layouts, their recommended levels and playtest seeds. It includes spoilers for undiscovered landmarks.
+
 ## Future goals
 
 This project, `cw-decomp`, is one of two of a larger Cube World-related undertaking.

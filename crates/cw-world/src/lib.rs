@@ -24,6 +24,7 @@ pub mod height;
 pub mod inventory;
 pub mod missions;
 pub mod model;
+pub mod names;
 pub mod persistence;
 pub mod postpass;
 pub mod region;

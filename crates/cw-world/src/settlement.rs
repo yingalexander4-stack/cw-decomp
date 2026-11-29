@@ -641,6 +641,37 @@ impl World {
             }
         }
 
+        // Frontier cities reserve an inn, shops and homes even where a single
+        // marsh voxel would disqualify every native 51-block plot. The existing
+        // house builder grades each selected building separately. Keep the
+        // flattest plots close to this quarter's centre and leave their verges.
+        if zone.record.kind == 1
+            && self
+                .frontier_towns
+                .iter()
+                .flatten()
+                .any(|t| t.cell.x == cell.x && t.cell.y == cell.y)
+        {
+            let available = plots.iter().filter(|p| p.kind == 2).count();
+            if available < 8 {
+                let mut lots: Vec<_> = plots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.kind == 0)
+                    .map(|(i, p)| {
+                        let px = i as i32 % n - n / 2;
+                        let py = i as i32 / n - n / 2;
+                        let cost = (p.max - p.min) * 4 + px * px + py * py;
+                        (cost, i)
+                    })
+                    .collect();
+                lots.sort_unstable();
+                for (_, i) in lots.into_iter().take(8 - available) {
+                    plots[i].kind = 2;
+                }
+            }
+        }
+
         // Phase B: turn door directions away from neighbouring houses (no rand).
         for i in 0..n {
             for j in 0..n {

@@ -416,7 +416,7 @@ pub struct HudInputs<'a> {
     pub world: Option<&'a cw_world::World>,
     /// The dictionary (`World+0x30`, `GC+0x314`) the landscape names read.
     pub text: Option<&'a super::textdb::TextDb>,
-    pub campaign_site: Option<&'static str>,
+    pub campaign_site: Option<cw_world::campaign::DungeonName>,
 }
 
 /// The cast bar modes whose bar waits for the wind-up (0x00492f45..0x00492fa2).
@@ -551,7 +551,8 @@ pub fn landscape_names(state: &mut HudState, inp: &HudInputs) {
         state.landscape = None;
         return;
     };
-    if let Some(name) = inp.campaign_site {
+    if let Some(site_name) = inp.campaign_site {
+        let name = site_name.to_string();
         let title = (name.to_ascii_uppercase(), String::new());
         if state.landname.region.as_ref() != Some(&title) {
             // Reaching the gate takes precedence over a fading wilderness or town banner.
@@ -559,7 +560,7 @@ pub fn landscape_names(state: &mut HudState, inp: &HudInputs) {
             state.landname.last = Default::default();
         }
         state.landname.region = Some(title);
-        state.landscape = Some((name.to_owned(), String::new()));
+        state.landscape = Some((name, String::new()));
         return;
     }
     let x = (i64_at(inp.player, 0) / 0x10000) as i32;
@@ -874,10 +875,11 @@ mod tests {
 
         // A gate crossed while the regional title is still fading announces itself at once.
         s.landname.step(1);
-        inp.campaign_site = Some("Elven Watchtower");
+        let site_name = cw_world::campaign::CHAPTERS[0].dungeons[0].name;
+        inp.campaign_site = Some(site_name);
         landscape_names(&mut s, &inp);
-        let names = ("Elven Watchtower".to_string(), String::new());
-        assert_eq!(s.landname.step(120).texts, Some(("ELVEN WATCHTOWER".to_string(), String::new())));
+        let names = (site_name.to_string(), String::new());
+        assert_eq!(s.landname.step(120).texts, Some((names.0.to_ascii_uppercase(), String::new())));
         assert_eq!(s.landscape, Some(names));
         landscape_names(&mut s, &inp);
         assert_eq!(s.landname.step(120).texts, None);

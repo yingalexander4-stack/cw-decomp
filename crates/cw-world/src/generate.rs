@@ -108,7 +108,7 @@ impl World {
         let y0 = zy * 256;
         let warp = warp_position(&self.seeds, x0 + 128, y0 + 128);
         let mut stats = TerrainStats { warp: [warp[0] as i32, warp[1] as i32], ..Default::default() };
-        let cell = *self.cell(div_trunc(zx, 8), div_trunc(zy, 8)).expect("regions exist");
+        let cell = *self.cell_at_block(x0 + 128, y0 + 128).expect("regions exist");
         let s178 = self.seeds.f(0x800178);
         let s17c = self.seeds.f(0x80017c);
 
@@ -403,6 +403,8 @@ impl World {
         let cell_center = ((cell.x / 65536) as i32, (cell.y / 65536) as i32);
         let center_in_zone = div_trunc(cell_center.0, 256) == zx && div_trunc(cell_center.1, 256) == zy;
 
+        let foundation = self.campaign_terrain.then(|| crate::campaign::foundation(self.seeds.seed(), zx, zy)).flatten();
+        let clear_of_dungeon = |px, py, sx, sy| !foundation.is_some_and(|f| f.intersects_rock(px, py, sx, sy));
         // Boulder field (cell kind 6): a 3x3 grid across the zone (the loop counters are
         // `float*` locals in the decompilation, so their `+ 0x40` step is 256).
         if cell.kind == 6 {
@@ -418,7 +420,7 @@ impl World {
                             let sx = self.rng.rand() % 10 + 20;
                             let sy = self.rng.rand() % 10 + 20;
                             let sz = self.rng.rand() % 16 + 20;
-                            if far_from_spawn(px, py, 3600.0) {
+                            if far_from_spawn(px, py, 3600.0) && clear_of_dungeon(px, py, sx, sy) {
                                 let z = zone.top(px, py);
                                 self.place_boulder(&mut zone, px, py, z, sx, sy, sz);
                             }
@@ -465,6 +467,7 @@ impl World {
                     let mf = self.mountain_factor(px, py);
                     let z = zone.top(px, py);
                     let r = self.rng.rand();
+                    if !clear_of_dungeon(px, py, sx, sy) { continue; }
                     if r % 2 == 0 || mf >= 0.25 {
                         self.place_boulder(&mut zone, px, py, z, sx, sy, sz);
                     } else {

@@ -248,6 +248,7 @@ impl World {
     pub fn attach_save(&mut self, db: SaveDb) {
         if self.campaign_terrain
             && let Err(error) = crate::campaign_dungeon::relocate_rooms(&db, self.seeds.seed())
+                .and_then(|()| crate::campaign_dungeon::relocate_landmark_rooms(&db, self.seeds.seed()))
         {
             eprintln!("Could not migrate dungeon room progress: {error}");
         }
@@ -394,7 +395,10 @@ impl World {
         let permanent = (native_count != zone.spawns.len()).then(|| {
             zone.spawns.iter().take(zone.gen_spawn_count).filter(|s| crate::campaign_dungeon::room_of(s.id()).is_none()).count()
         });
-        let parsed = ZoneBlob::parse_with_permanent(blob, Some(native_count), Some(zone.statics.len()), permanent);
+        // Furniture is appended after the Alpha residents. Older checkpoint saves
+        // still carry valid flags for that prefix (including doors and chests).
+        let native_statics = zone.campaign_site.as_ref().map(|site| site.native_statics);
+        let parsed = ZoneBlob::parse_with_permanent(blob, Some(native_count), Some(zone.statics.len()), permanent, native_statics);
         let expired = |time: i32| !(time >= self.day - 3 || time < 0);
 
         // Ground items.
@@ -463,10 +467,10 @@ pub struct ZoneBlob {
 
 impl ZoneBlob {
     pub fn parse(blob: &[u8], spawn_count: Option<usize>, static_count: Option<usize>) -> ZoneBlob {
-        Self::parse_with_permanent(blob, spawn_count, static_count, None)
+        Self::parse_with_permanent(blob, spawn_count, static_count, None, None)
     }
 
-    fn parse_with_permanent(blob: &[u8], spawn_count: Option<usize>, static_count: Option<usize>, permanent: Option<usize>) -> ZoneBlob {
+    fn parse_with_permanent(blob: &[u8], spawn_count: Option<usize>, static_count: Option<usize>, permanent: Option<usize>, native_statics: Option<usize>) -> ZoneBlob {
         let mut r = BlobReader::new(blob);
         r.read_version();
         let n = r.i32().unwrap_or(0).max(0) as usize;
@@ -523,7 +527,7 @@ impl ZoneBlob {
             None
         };
         let n = r.i32().unwrap_or(0);
-        let static_bytes = if n > 0 && static_count.is_none_or(|c| c == n as usize) {
+        let static_bytes = if n > 0 && (static_count.is_none_or(|c| c == n as usize) || native_statics == Some(n as usize)) {
             Some((0..n).map(|_| r.u8()).collect())
         } else {
             None

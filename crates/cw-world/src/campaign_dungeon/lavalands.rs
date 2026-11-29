@@ -1,5 +1,7 @@
-//! Nine Lavalands expeditions. The first slot explores inhabited volcanic terrain,
+//! Twelve Lavalands expeditions. The first slot explores inhabited volcanic terrain,
 //! the second follows the workings of an industry, and the third leads to a stronghold.
+mod fourth;
+
 use super::{Block, Builder, shade};
 use crate::zone::AIR_BLOCK;
 
@@ -46,9 +48,9 @@ const FOUNDRY_WARDS: [Point; 14] = [
 
 pub(super) fn extent(site: usize) -> [i32; 2] {
     match site {
-        15 => [84, 86],
-        16 => [98, 103],
-        17 => [111, 111],
+        15 => [93, 97],
+        16 => [111, 111],
+        17 => [116, 117],
         _ => unreachable!(),
     }
 }
@@ -67,13 +69,13 @@ const CITADEL: [Point; 8] = [
 ];
 
 const HARBOUR: [Point; 7] = [
-    [0, -62, 1],
-    [44, -57, 1],
-    [62, -19, 3],
-    [23, -4, 1],
-    [-23, -14, 2],
-    [-53, 21, 6],
-    [-19, 48, 6],
+    [0, -64, 1],   // weighbridge
+    [0, -34, 1],   // freight street
+    [-49, -16, 2], // miners' yard
+    [47, -12, 1],  // western lip of the wet dock
+    [48, 43, 2],   // furnace yards
+    [-46, 44, 4],  // pithead
+    [0, 3, 1],     // central ore exchange
 ];
 const PILGRIM: [Point; 7] = [
     [0, -63, 1],
@@ -136,12 +138,15 @@ pub(super) fn rooms(site: usize, variant: usize) -> &'static [Point] {
         (15, 0) => &WATCH,
         (15, 1) => &HARBOUR,
         (15, 2) => &PILGRIM,
+        (15, 3) => &fourth::BATHS,
         (16, 0) => &MINES,
         (16, 1) => &RAIL,
         (16, 2) => &WELLS,
+        (16, 3) => &fourth::GLASSWORKS,
         (17, 0) => &CITADEL,
         (17, 1) => &BASTION,
         (17, 2) => &ARENA,
+        (17, 3) => &fourth::CATHEDRAL,
         _ => unreachable!(),
     }
 }
@@ -694,85 +699,221 @@ fn inner_works(b: &mut Builder<'_>) {
     }
 }
 
-/// The quays occupy three sides of a flooded crater. Doors on the ends of each
-/// boatshed lead to open repair slips with upturned hulls and timber cranes.
-fn harbour(b: &mut Builder<'_>) {
-    use crate::zone::WATER_BLOCK;
-    for x in -78..=78 {
-        for y in -80..=76 {
-            let r = outcrop(x - 1, y + 3, [76, 72]);
-            if r > 1.0 {
-                continue;
+/// Basalt cottages with a usable doorway and shuttered windows. The broad guild
+/// hall uses the same local building tradition as the cottages on either approach.
+fn smith_house(b: &mut Builder<'_>, [x, y, z]: Point, [rx, ry]: [i32; 2], roof: Block) {
+    b.level_lot([x, y], [rx + 2, ry + 2]);
+    for dx in -rx - 1..=rx + 1 {
+        for dy in -ry - 1..=ry + 1 {
+            b.grade(x + dx, y + dy, b.floor + z, BASALT);
+            let side = dx.abs() == rx && dy.abs() <= ry;
+            let end = dy.abs() == ry && dx.abs() <= rx;
+            if side || end {
+                let timber = dx.abs() == rx && dy.abs() == ry;
+                for h in 1..=7 {
+                    if dy == -ry && dx.abs() <= 1 && h <= 5 {
+                        continue;
+                    }
+                    let window =
+                        (side && dy.abs() < 2 || end && dx.abs() == rx - 2) && (4..=5).contains(&h);
+                    if !window {
+                        let wall = if timber || h == 7 {
+                            WOOD
+                        } else {
+                            shade(ASH, (h % 3 * 4) as i16)
+                        };
+                        b.put(x + dx, y + dy, z + h, wall);
+                    }
+                }
             }
-            let h = -(((1.0 - r) * 30.0) as i32).min(9);
-            b.grade(x, y, b.floor + h, ASH);
-            b.slab([x, y, h + 1], [x, y, -1], WATER_BLOCK);
-        }
-    }
-    for &[x, y, z] in &HARBOUR {
-        let [rx, ry] = [16, 14];
-        b.slab([x - rx, y - ry, z - 1], [x + rx, y + ry, z], WOOD);
-        for dx in [-rx, 0, rx] {
-            for dy in [-ry, ry] {
+            let pitch = (rx + 1 - dx.abs()) / 2;
+            if end && pitch > 0 {
                 b.slab(
-                    [x + dx - 1, y + dy - 1, -10],
-                    [x + dx + 1, y + dy + 1, z + 2],
-                    BASALT,
-                );
-            }
-        }
-    }
-    for &[x, y, z] in &[HARBOUR[1], HARBOUR[4], HARBOUR[6]] {
-        for dx in -18i32..=18 {
-            let top = z + 13 + (18 - dx.abs()) / 2;
-            b.slab(
-                [x + dx, y - 14, top],
-                [x + dx, y + 14, top + 1],
-                shade(RUST, (dx.rem_euclid(4) * 3) as i16),
-            );
-        }
-        for dx in [-15, 15] {
-            for dy in [-11, 0, 11] {
-                b.slab(
-                    [x + dx - 1, y + dy - 1, z],
-                    [x + dx + 1, y + dy + 1, z + 13],
+                    [x + dx, y + dy, z + 8],
+                    [x + dx, y + dy, z + 7 + pitch],
                     WOOD,
                 );
             }
-        }
-    }
-    // Hills shelter the inlet from the north wind. A crane lifts skiffs out of the water.
-    for (pos, h, r) in [
-        ([68, 26], 29, 9),
-        ([54, 47], 34, 11),
-        ([33, 65], 23, 8),
-        ([-63, 61], 17, 7),
-    ] {
-        basalt_spire(b, pos, h, r);
-    }
-    for (x, y, z) in [(52, -38, 2), (-53, 0, 5)] {
-        b.beam([x, y, z - 9], [x, y, z + 18], 1, IRON);
-        b.beam([x, y, z + 18], [x - 12, y + 3, z + 19], 1, WOOD);
-        b.beam([x - 12, y + 3, z + 19], [x - 12, y + 3, z + 8], 0, IRON);
-        for dx in -8i32..=8 {
-            let width = 4 - dx.abs() / 3;
-            for sy in [-1, 1] {
-                b.slab(
-                    [x - 12 + dx, y + 3 + width * sy, z + 5],
-                    [x - 12 + dx, y + 3 + width * sy, z + 7],
-                    RUST,
-                );
-            }
-            b.slab(
-                [x - 12 + dx, y + 3 - width, z + 5],
-                [x - 12 + dx, y + 3 + width, z + 5],
-                WOOD,
+            b.put(
+                x + dx,
+                y + dy,
+                z + 8 + pitch,
+                shade(roof, (dy.div_euclid(3).rem_euclid(2) * 7) as i16),
             );
         }
     }
-    route(b, [0, -86, 0], &HARBOUR, 5, Road::Trestle);
-    // A ferry landing branches off the third quay.
-    way(b, HARBOUR[2], [63, 4, 2], 4, Road::Trestle);
+    b.slab(
+        [x + rx - 2, y + ry - 2, z + 6],
+        [x + rx - 1, y + ry - 1, z + 12],
+        IRON,
+    );
+    b.put(x - 2, y - ry - 1, z + 5, b.t.light);
+}
+
+fn freight_wharf(b: &mut Builder<'_>) {
+    use crate::zone::WATER_BLOCK;
+    // The rectangular wet dock and its two mooring piers must share a waterline.
+    b.level_water([76, -6], [17, 41]);
+    for x in 63..=92 {
+        for y in -46..=34 {
+            let lower = ((x - 62).min(93 - x).min(y + 47).min(35 - y)).min(6);
+            b.grade(x, y, b.floor - lower - 1, ASH);
+            b.slab([x, y, -lower], [x, y, -1], WATER_BLOCK);
+        }
+    }
+    for y in [-27, 14] {
+        for x in 59..=83 {
+            let deck = if x % 5 == 0 { shade(WOOD, -11) } else { WOOD };
+            b.slab([x, y - 2, 0], [x, y + 2, 1], deck);
+        }
+        for x in [67, 79] {
+            for side in [-2, 2] {
+                b.slab([x, y + side, -7], [x, y + side, 2], IRON);
+            }
+        }
+        // Coal barges alongside the piers. Leave a hollow hold between the gunwales.
+        for dx in -8i32..=8 {
+            let width = 3 - dx.abs() / 3;
+            let cx = 74 + dx;
+            b.slab([cx, y + 6 - width, -1], [cx, y + 6 + width, 0], WOOD);
+            for side in [-1, 1] {
+                b.put(cx, y + 6 + side * width, 1, RUST);
+            }
+        }
+    }
+    // Jib, diagonal brace, hoist chain and the ore sack at its end.
+    b.beam([63, 4, -4], [63, 4, 19], 1, IRON);
+    b.beam([63, 4, 18], [76, 3, 20], 1, WOOD);
+    b.beam([63, 4, 10], [73, 3, 18], 0, BRASS);
+    b.beam([75, 3, 19], [75, 3, 5], 0, IRON);
+    b.slab([74, 2, 3], [76, 4, 5], RUST);
+}
+
+/// A dwarven freight town on the banks of a flooded quarry. The weigh road
+/// passes two guarded approaches to the ore exchange. Both residential lanes,
+/// the quays, and the upper mine and furnace yards can be taken independently.
+fn harbour(b: &mut Builder<'_>) {
+    for (room, &[cx, cy, z]) in HARBOUR.iter().enumerate() {
+        let exchange = room + 1 == HARBOUR.len();
+        let [rx, ry]: [i32; 2] = if exchange { [20, 15] } else { [16, 14] };
+        for dx in -rx..=rx {
+            for dy in -ry..=ry {
+                if dx.abs() + dy.abs() > rx + ry - 4 {
+                    continue;
+                }
+                let paving = if exchange {
+                    if dx.abs() == 11 && dy.abs() <= 11 || dy.abs() == 11 && dx.abs() <= 11 {
+                        BRASS
+                    } else {
+                        shade(
+                            BASALT,
+                            (dx.div_euclid(3) + dy.div_euclid(3)).rem_euclid(2) as i16 * 5,
+                        )
+                    }
+                } else if room == 3 {
+                    shade(WOOD, (dy.div_euclid(2).rem_euclid(3) * 7) as i16)
+                } else {
+                    shade(
+                        ASH,
+                        ((dx.div_euclid(3) - dy.div_euclid(4)).rem_euclid(3) * 3) as i16,
+                    )
+                };
+                b.grade(cx + dx, cy + dy, b.floor + z, paving);
+            }
+        }
+    }
+
+    // The crooked main street brushes the near sentries at the weighbridge.
+    let main = [
+        [0, -108, 0],
+        [-6, -74, 1],
+        [5, -50, 1],
+        [-6, -33, 1],
+        [0, -17, 1],
+        HARBOUR[6],
+    ];
+    for section in main.windows(2) {
+        way(b, section[0], section[1], 5, Road::Causeway);
+    }
+    for (a, end) in [
+        ([-3, -81, 1], [-48, -66, 1]),
+        ([-48, -66, 1], HARBOUR[2]),
+        (HARBOUR[2], [-26, 2, 2]),
+        ([-26, 2, 2], HARBOUR[6]),
+        ([4, -77, 1], [46, -64, 1]),
+        ([46, -64, 1], HARBOUR[3]),
+        (HARBOUR[3], [26, 4, 1]),
+        ([26, 4, 1], HARBOUR[6]),
+        (HARBOUR[3], HARBOUR[4]),
+        (HARBOUR[4], [2, 63, 3]),
+        ([2, 63, 3], HARBOUR[5]),
+        (HARBOUR[5], HARBOUR[2]),
+        (HARBOUR[4], [26, 4, 1]),
+        (HARBOUR[5], [-26, 2, 2]),
+    ] {
+        way(b, a, end, 4, Road::Track);
+    }
+    freight_wharf(b);
+
+    for (house, (at, size, roof)) in [
+        ([-67, -48, 1], [6, 6], RUST),
+        ([-31, -47, 1], [6, 5], IRON),
+        ([-67, -67, 1], [5, 6], IRON),
+        ([28, -48, 1], [6, 5], RUST),
+        ([60, -65, 1], [7, 6], IRON),
+        ([71, -54, 1], [5, 5], RUST),
+        ([-71, 11, 2], [6, 7], RUST),
+        ([-19, 44, 3], [6, 5], IRON),
+        ([21, 42, 2], [5, 5], RUST),
+        ([57, 68, 2], [10, 6], IRON),
+        ([-44, 71, 4], [8, 5], RUST),
+        ([0, 30, 1], [12, 8], RUST),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        smith_house(b, at, size, roof);
+        super::furnishings::furnish_home(b, at, 0, 15, house);
+    }
+    // Covered exchange counters flank the chief, leaving three clear ways out.
+    for side in [-1, 1] {
+        let x = 16 * side;
+        b.level_lot([x, 13], [3, 4]);
+        b.slab([x - 3, 10, 2], [x + 3, 11, 3], WOOD);
+        for dx in [-3, 3] {
+            b.slab([x + dx, 13, 1], [x + dx, 13, 8], WOOD);
+        }
+        for y in 9..=15 {
+            b.slab(
+                [x - 3, y, 8 + (y - 9) / 3],
+                [x + 3, y, 8 + (y - 9) / 3],
+                RUST,
+            );
+        }
+    }
+    // A balance for weighing ore at the exchange. Two brass pans hang from its beam.
+    let tool_iron = [68, 71, 74, 1];
+    b.level_lot([6, 8], [4, 2]);
+    b.slab([3, 7, 1], [9, 9, 2], BASALT);
+    b.beam([6, 8, 2], [6, 8, 7], 0, tool_iron);
+    b.beam([3, 8, 7], [9, 8, 7], 0, WOOD);
+    for x in [3, 9] {
+        b.beam([x, 8, 4], [x, 8, 6], 0, tool_iron);
+        b.slab([x - 1, 7, 4], [x + 1, 9, 4], BRASS);
+    }
+    // Miners sharpen picks at a horned anvil beside the pithead.
+    b.level_lot([-46, 57], [3, 2]);
+    b.slab([-49, 55, 1], [-43, 59, 4], BASALT);
+    b.slab([-47, 56, 5], [-45, 58, 5], WOOD);
+    b.slab([-47, 57, 6], [-45, 57, 6], tool_iron);
+    b.slab([-49, 56, 7], [-44, 58, 7], tool_iron);
+    b.put(-43, 57, 7, tool_iron);
+    b.level_lot([72, 48], [8, 9]);
+    furnace(b, [72, 48, 2], 7, 24);
+    b.level_lot([-66, 64], [10, 9]);
+    headframe(b, [-66, 64, 4]);
+    mine_cart(b, [-65, 52, 4]);
+    b.level_lot([-65, 52], [3, 4]);
 }
 
 /// A walled processional path folds along overlapping ledges under carved stone
@@ -1171,64 +1312,20 @@ fn arena(b: &mut Builder<'_>) {
     }
 }
 
-/// The wings of each fight share a level landing. A transverse rock, furnace
-/// screen or stack of freight gives the player hard cover on the approach.
-/// The gaps on both sides stay open for a retreat or a flanking approach.
-fn prepare_fights(b: &mut Builder<'_>, site: usize, variant: usize) {
-    let stations = rooms(site, variant);
-    for (i, &[x, y, z]) in stations[..stations.len() - 1].iter().enumerate() {
-        for xx in x - 9..=x + 9 {
-            for yy in y - 8..=y + 10 {
-                let original = b.zone.block(b.x + xx, b.y + yy, b.floor + z);
-                if matches!(original[3] & 31, 0 | 2) {
-                    b.put(xx, yy, z, if site == 16 { ASH } else { BASALT });
-                }
-                b.slab([xx, yy, z + 1], [xx, yy, z + 6], AIR_BLOCK);
-            }
-        }
-        let prev = if i == 0 {
-            [0, -extent(site)[1], 0]
-        } else {
-            stations[i - 1]
-        };
-        let dir = [(x - prev[0]) as f32, (y - prev[1]) as f32];
-        let len = dir[0].hypot(dir[1]);
-        let dx = dir[0] / len;
-        let dy = dir[1] / len;
-        let inset = (len * 0.42).clamp(10.0, 17.0);
-        let c = [x as f32 - dx * inset, y as f32 - dy * inset];
-        let cap = match site {
-            15 => BASALT,
-            16 => WOOD,
-            _ => IRON,
-        };
-        for j in -2..=2 {
-            let xx = (c[0] + dy * j as f32).round() as i32;
-            let yy = (c[1] - dx * j as f32).round() as i32;
-            if (xx - x).abs() <= 9 && (yy - y).abs() <= 10 {
-                continue;
-            }
-            // Follow the route's slope, including its level landings at either end.
-            let land = 10.0f32.min(len * 0.25);
-            let t = ((len - inset - land) / (len - 2.0 * land)).clamp(0.0, 1.0);
-            let h = prev[2] + ((z - prev[2]) as f32 * t).round() as i32;
-            b.slab([xx, yy, h], [xx, yy, h + 4], cap);
-        }
-    }
-}
-
 pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
     match (site, variant) {
         (15, 0) => watch(b),
         (15, 1) => harbour(b),
         (15, 2) => pilgrim_steps(b),
+        (15, 3) => fourth::baths(b),
         (16, 0) => mines(b),
         (16, 1) => railway(b),
         (16, 2) => sulfur_wells(b),
+        (16, 3) => fourth::glassworks(b),
         (17, 0) => inner_works(b),
         (17, 1) => chainbridge(b),
         (17, 2) => arena(b),
+        (17, 3) => fourth::cathedral(b),
         _ => unreachable!(),
     }
-    prepare_fights(b, site, variant);
 }

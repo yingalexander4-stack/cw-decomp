@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 use cw_net::bytebuf::ByteBuffer;
 use cw_net::compress::{compress, decompress};
 use cw_net::entity::{ENTITY_SIZE, EntityData, FIELDS, read_delta, write_delta};
-use cw_net::packet::{self, Hit, Interact, Passive, ServerUpdate, Shoot, id};
+use cw_net::packet::{self, DragonTravelReply, DragonTravelRequest, Hit, Interact, Passive, ServerUpdate, Shoot, id};
 use cw_sim::combat::CreatureState;
 
 /// `htons(0x3039)` in `connect`.
@@ -176,6 +176,11 @@ pub struct NetWorld {
     pub world_request: Option<WorldRequest>,
     /// The reserved system banner precedes Seed on an expedition-capable server.
     pub campaign_server: bool,
+    pub dragon_travel_supported: bool,
+    travel_seed: Option<i32>,
+    travel_nonce: u64,
+    pending_travel: Option<DragonTravelRequest>,
+    travel_reply: Option<(usize, usize, bool)>,
     pub remote_access: Option<cw_world::dungeon_access::DungeonAccess>,
     pub remote_campaign: Option<cw_world::campaign_progress::Progress>,
     /// Set by a successful join (0x0047040e..0x0047053d): the controller clears every loaded
@@ -185,6 +190,62 @@ pub struct NetWorld {
 }
 
 impl NetWorld {
+    pub fn request_dragon_travel(&mut self, chapter: usize, slot: usize) -> bool {
+        let seed = self.world_seed as i32;
+        if !self.campaign_server
+            || !self.dragon_travel_supported
+            || self.stock_terrain
+            || self.travel_seed != Some(seed)
+            || self.world_request.is_some()
+            || chapter >= 6
+            || slot >= 3
+        {
+            return false;
+        }
+        self.cancel_dragon_travel();
+        self.travel_nonce = self.travel_nonce.wrapping_add(1).max(1);
+        let request = DragonTravelRequest {
+            seed,
+            nonce: self.travel_nonce,
+            chapter: chapter as u8,
+            slot: slot as u8,
+        };
+        self.pending_travel = Some(request);
+        self.interacts.push_back(Interact::dragon_travel(request));
+        true
+    }
+
+    pub fn take_dragon_travel_reply(&mut self) -> Option<(usize, usize, bool)> {
+        self.travel_reply.take()
+    }
+
+    pub fn cancel_dragon_travel(&mut self) {
+        self.pending_travel = None;
+        self.travel_reply = None;
+        self.interacts.retain(|i| i.travel_destination().is_none());
+    }
+
+    fn receive_dragon_travel(&mut self, reply: DragonTravelReply) {
+        if !self.campaign_server {
+            return;
+        }
+        match reply {
+            DragonTravelReply::Available(seed) if self.travel_seed == Some(seed) => {
+                self.dragon_travel_supported = true;
+            }
+            DragonTravelReply::Decision(r, approved)
+                if self.dragon_travel_supported
+                    && self.pending_travel == Some(r)
+                    && self.travel_seed == Some(r.seed)
+                    && self.world_seed as i32 == r.seed =>
+            {
+                self.pending_travel = None;
+                self.travel_reply = Some((usize::from(r.chapter), usize::from(r.slot), approved));
+            }
+            _ => {}
+        }
+    }
+
     /// `update` 0x0049c02f..0x0049c254: after the tick, when the socket is open, the tick's
     /// output hits (slot 0, 0x48 bytes), passives (slot 11, 0x28) and shoots (slot 4, 0x70)
     /// whose first eight bytes are the local player's id go to the send queues
@@ -384,6 +445,9 @@ pub fn apply_join(world: &mut NetWorld, new_id: i64) {
     world.remote_campaign = None;
     world.remote_access = None;
     world.campaign_server = false;
+    world.dragon_travel_supported = false;
+    world.travel_seed = None;
+    world.cancel_dragon_travel();
     world.world_request = None;
     world.interacts.retain(|interaction| !interaction.requests_campaign());
     let old = world.local_player;
@@ -569,6 +633,14 @@ pub fn receive_packet<R: Read>(r: &mut R, shared: &NetShared, st: &mut ReceiveSt
             let mut w = shared.lock_world();
             w.time_of_day = time;
             w.day = day;
+            Ok(())
+        }
+        id::DRAGON_TRAVEL => {
+            let mut record = [0; DragonTravelReply::SIZE];
+            r.read_exact(&mut record)?;
+            if let Some(reply) = DragonTravelReply::decode(&record) {
+                shared.lock_world().receive_dragon_travel(reply);
+            }
             Ok(())
         }
         id::DUNGEON_ACCESS => {
@@ -822,8 +894,11 @@ fn receive_seed<R: Read>(r: &mut R, shared: &NetShared) -> Result<(), ReceiveEnd
     let mut w = shared.lock_world();
     w.remote_campaign = None;
     w.remote_access = None;
+    w.cancel_dragon_travel();
+    w.dragon_travel_supported = false;
+    w.travel_seed = w.campaign_server.then_some(seed as i32);
     if w.campaign_server {
-        w.interacts.push_front(Interact::campaign_subscription());
+        w.interacts.push_front(Interact::expedition_with_dragon_travel());
     }
     let stock_terrain = !w.campaign_server;
     if seed != w.world_seed || w.world_name != name || w.stock_terrain != stock_terrain {
@@ -1077,6 +1152,69 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn dragon_travel_negotiates_and_ignores_stale_approvals() {
+        let shared = NetShared::new();
+        let mut state = ReceiveState::default();
+        let mut send = |p: ServerPacket| {
+            receive_packet(&mut io::Cursor::new(p.to_bytes()), &shared, &mut state).unwrap()
+        };
+        send(ServerPacket::Chat {
+            sender: 0,
+            text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect(),
+        });
+        send(ServerPacket::Seed(18));
+        {
+            let mut w = shared.lock_world();
+            w.world_seed = 18;
+            w.world_request = None;
+            assert!(w.interacts.pop_front().unwrap().offers_dragon_travel());
+            assert!(!w.request_dragon_travel(0, 1)); // An earlier campaign server hasn't opted in.
+        }
+        send(ServerPacket::DragonTravel(DragonTravelReply::Available(18)));
+        let (old, current) = {
+            let mut w = shared.lock_world();
+            assert!(!w.request_dragon_travel(6, 0) && !w.request_dragon_travel(0, 3));
+            assert!(w.request_dragon_travel(0, 1));
+            let old = w
+                .interacts
+                .pop_front()
+                .unwrap()
+                .travel_destination()
+                .unwrap();
+            assert!(w.request_dragon_travel(4, 2));
+            (
+                old,
+                w.interacts
+                    .pop_front()
+                    .unwrap()
+                    .travel_destination()
+                    .unwrap(),
+            )
+        };
+        send(ServerPacket::DragonTravel(DragonTravelReply::Decision(
+            old, true,
+        )));
+        assert!(shared.lock_world().take_dragon_travel_reply().is_none());
+        send(ServerPacket::DragonTravel(DragonTravelReply::Decision(
+            current, true,
+        )));
+        assert_eq!(
+            shared.lock_world().take_dragon_travel_reply(),
+            Some((4, 2, true))
+        );
+        send(ServerPacket::DragonTravel(DragonTravelReply::Decision(
+            current, true,
+        )));
+        assert!(shared.lock_world().take_dragon_travel_reply().is_none());
+        send(ServerPacket::Seed(27));
+        send(ServerPacket::DragonTravel(DragonTravelReply::Available(18)));
+        assert!(!shared.lock_world().dragon_travel_supported);
+        apply_join(&mut shared.lock_world(), 1);
+        send(ServerPacket::DragonTravel(DragonTravelReply::Available(27)));
+        assert!(!shared.lock_world().dragon_travel_supported);
     }
 
     #[test]

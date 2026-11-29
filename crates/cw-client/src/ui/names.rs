@@ -29,23 +29,7 @@
 //! (`@name` of an objective), the item namer 0x00598a50 (pets), 0x005953a0 and the speech
 //! helpers 0x004e5320 / 0x004e5590 / 0x004e5a20.
 
-/// One race's syllable tables: `(prefixes, suffixes)` with their addresses.
-struct Tables {
-    prefix: &'static [&'static str],
-    suffix: &'static [&'static str],
-}
-
-// 0x0076b808 / 0x0076b9f0 (20 entries each): the default tables.
-const DEFAULT: Tables = Tables {
-    prefix: &[
-        "Kro", "Aru", "As", "Ge", "Kur", "Lugo", "Iko", "Liku", "Tero", "Var", "An", "The", "Ga", "Lan", "Dura",
-        "Dama", "Se", "Thal", "Nar", "San",
-    ],
-    suffix: &[
-        "no", "mi", "la", "sel", "ron", "ion", "kor", "lon", "rok", "tar", "den", "gar", "dar", "dara", "lan", "ka",
-        "gor", "rior", "ria", "mor",
-    ],
-};
+use cw_world::names::{NameTable as Tables, PLACE_NAMES};
 
 // Race 0 (elf male): 0x0076bf90 / 0x0076c080.
 const ELF_M: Tables = Tables {
@@ -147,23 +131,15 @@ fn tables(race: i32) -> &'static Tables {
         14 => &FROG_F,
         15 => &UNDEAD_M,
         16 => &UNDEAD_F,
-        _ => &DEFAULT,
+        _ => &PLACE_NAMES,
     }
 }
 
 /// `generateName` 0x005a0ed0: the name for `seed` (an entity id's low dword, an objective
 /// seed) and `race` (the entity type, `entity+0x54`).
 pub fn generate_name(seed: u32, race: i32) -> String {
-    let t = tables(race);
-    let n = t.prefix.len() as u32;
-    // Suffix index: `(seed * 7 + seed / 10) % n`, all uint32.
-    let s = seed.wrapping_mul(7).wrapping_add(seed / 10) % n;
-    // Prefix index: `(seed / 7 + seed * 13) % n`.
-    let p = (seed / 7).wrapping_add(seed.wrapping_mul(13)) % n;
-    let mut out = String::with_capacity(12);
-    out.push_str(t.prefix[p as usize]);
-    out.push_str(t.suffix[s as usize]);
-    out
+    let (prefix, suffix) = tables(race).syllables(seed);
+    format!("{prefix}{suffix}")
 }
 
 // ---------------------------------------------------------------------------------------
@@ -272,7 +248,7 @@ pub fn area_name_of(
 /// position `(x << 16, y << 16)` (0x004e53b1..0x004e53dd, sign-extended `shld`/`shl`) and
 /// the nearest climate point.
 pub fn area_name(db: Option<&super::textdb::TextDb>, world: &cw_world::World, x: i32, y: i32) -> String {
-    let cell = world.cell((x / 256) / 8, (y / 256) / 8)
+    let cell = world.cell_at_block(x, y)
         .filter(|c| super::campaign_map::visit(world, [c.x, c.y, 0]).is_none());
     area_name_of(
         db,

@@ -715,7 +715,7 @@ impl World {
         // The geometry can finish on another thread while a party opens the door.
         if let Some(site) = zone.campaign_site.as_ref() {
             let (chapter, slot) = site.site;
-            crate::campaign_dungeon::set_boss_gate(&mut zone, self.dungeon_access.is_open(chapter, slot));
+            crate::campaign_dungeon::set_boss_gate(&mut zone, self.visible_dungeon_access().is_open(chapter, slot));
         }
         self.zones.insert((zone.x as u32) << 16 | zone.y as u32, zone);
     }
