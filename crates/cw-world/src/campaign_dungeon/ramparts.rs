@@ -143,24 +143,35 @@ mod tests {
             let mut world = World::new(seed);
             world.generate_zone(dungeon.zone[0], dungeon.zone[1]);
             let zone = world.zone(dungeon.zone[0], dungeon.zone[1]).unwrap();
-            let ([_, _, floor], _) = zone.campaign_site.as_ref().unwrap().room_bounds(0).unwrap();
-            let block = |dx, dy, dz| zone.block(x + dx, y - half + dy, floor + dz);
-            for dx in -4..=4 {
-                for dy in -2..=3 {
-                    for dz in 1..=7 {
-                        assert_eq!(
-                            block(dx, dy, dz)[3] & 31,
-                            0,
-                            "{} {dx} {dy} {dz}",
-                            dungeon.name
-                        );
-                    }
+            let ([_, cy, court_floor], [_, ry]) =
+                zone.campaign_site.as_ref().unwrap().room_bounds(0).unwrap();
+            let [entry_x, entry_y] = dungeon.entrance();
+            let gate_y = y - half;
+            let mut floor = (crate::campaign_dungeon::arrival(zone, &dungeon)[2] >> 16) as i32 - 1;
+            let mut gate_floor = None;
+            // Follow the carriageway from its signed approach into the first
+            // court. Each full-width tread must support nine columns with seven
+            // clear blocks overhead, with at most a one-block rise or fall.
+            for row in entry_y..=cy - ry + 3 {
+                floor = (floor - 1..=floor + 1)
+                    .find(|&tread| {
+                        (entry_x - 4..=entry_x + 4).all(|px| {
+                            !matches!(zone.block(px, row, tread)[3] & 31, 0 | 2)
+                                && (1..=7).all(|dz| zone.block(px, row, tread + dz)[3] & 31 == 0)
+                        })
+                    })
+                    .unwrap_or_else(|| panic!("{}: obstructed carriageway at {}", dungeon.name, row - y));
+                if row == gate_y {
+                    gate_floor = Some(floor);
                 }
             }
+            assert_eq!(floor, court_floor, "carriageway must reach the first court");
             if slot == 2 {
+                let gate_floor = gate_floor.expect("the approach must pass through the gatehouse");
+                let block = |dx, dy, dz| zone.block(x + dx, gate_y + dy, gate_floor + dz);
                 // Beyond the eastern range the former curtain line is open ground.
                 for dy in [-40, 0, 40] {
-                    assert_eq!(zone.block(x + 116, y + dy, floor + 8)[3] & 31, 0);
+                    assert_eq!(zone.block(x + 116, y + dy, court_floor + 8)[3] & 31, 0);
                 }
                 // Stepped stone voussoirs around the open throat and the iron
                 // portcullis behind it stay visible above the carriageway.
