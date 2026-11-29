@@ -1,0 +1,350 @@
+//! Local geometry shared by the room triggers, map discovery, and guardian doors.
+use super::{Builder, THEMES, contains, shade};
+use crate::campaign::Dungeon;
+use crate::zone::Zone;
+
+const RADIUS: i32 = 10;
+const HEIGHT: i32 = 10;
+const DOOR_HALF_WIDTH: i32 = 4;
+const DOOR_HEIGHT: i32 = 7;
+
+#[derive(Clone, Debug)]
+pub struct SiteGeometry {
+    pub site: (usize, usize),
+    /// Absolute world blocks, at the guardian's floor.
+    pub gate_center: [i32; 3],
+    rooms: Vec<[i32; 3]>,
+    footprint: Vec<u64>,
+    open: bool,
+}
+
+impl SiteGeometry {
+    pub fn protects_block(&self, x: i32, y: i32, z: i32) -> bool {
+        let [cx, cy, floor] = self.gate_center;
+        !self.open
+            && (cx - RADIUS..=cx + RADIUS).contains(&x)
+            && (cy - RADIUS..=cy + RADIUS).contains(&y)
+            && (floor..=floor + HEIGHT).contains(&z)
+    }
+}
+
+impl Builder<'_> {
+    pub(super) fn mark(&mut self, x: i32, y: i32) {
+        if let Some(bits) = self.marked.as_mut()
+            && (-128..128).contains(&x)
+            && (-128..128).contains(&y)
+        {
+            let index = ((x + 128) + (y + 128) * 256) as usize;
+            bits[index / 64] |= 1 << (index % 64);
+        }
+    }
+
+    /// The encounter formation includes short patrols in both directions.
+    /// Leave actual architecture intact wherever the whole hull already fits.
+    pub(super) fn standing_pad(&mut self, [cx, cy, z]: [i32; 3]) {
+        for x in cx - 2..=cx + 2 {
+            for y in cy - 4..=cy + 4 {
+                if matches!(
+                    self.zone.block(self.x + x, self.y + y, self.floor + z)[3] & 31,
+                    0 | 2
+                ) {
+                    self.put(x, y, z, self.t.trim);
+                }
+                for dz in 1..=6 {
+                    if self.zone.block(self.x + x, self.y + y, self.floor + z + dz)[3] & 31 != 0 {
+                        self.put(x, y, z + dz, [255, 255, 255, 0x40]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last room can be above a ravine, beneath a deck or in a tower.
+    /// Its doors, floor, roof and walls form a continuous shell in all six directions.
+    pub(super) fn guardian_chamber(&mut self, chapter: usize, slot: usize, rooms: &[[i32; 3]]) {
+        let [cx, cy, cz] = *rooms.last().unwrap();
+        let t = self.t;
+        for dx in -RADIUS..=RADIUS {
+            for dy in -RADIUS..=RADIUS {
+                let x = cx + dx;
+                let y = cy + dy;
+                let along = dx.abs().min(dy.abs());
+                let edge = dx.abs().max(dy.abs()) == RADIUS;
+                self.put(x, y, cz, if edge { t.trim } else { t.wall });
+                for dz in 1..HEIGHT {
+                    let material = if !edge || (along <= DOOR_HALF_WIDTH && dz <= DOOR_HEIGHT) {
+                        [255, 255, 255, 0x40]
+                    } else if along == DOOR_HALF_WIDTH + 1 && dz == DOOR_HEIGHT {
+                        t.light
+                    } else if along >= RADIUS - 1 || dz == DOOR_HEIGHT + 1 {
+                        t.trim
+                    } else {
+                        t.wall
+                    };
+                    self.put(x, y, cz + dz, material);
+                }
+                let cap = match (chapter, slot) {
+                    (0, 0) | (3, 0) | (4, 1) => {
+                        if dx.rem_euclid(3) == 0 {
+                            t.wall
+                        } else {
+                            t.trim
+                        }
+                    }
+                    (2, _) => [198, 216, 228, 1],
+                    (_, 2) if along == RADIUS - 1 => t.accent,
+                    _ => t.trim,
+                };
+                self.put(x, y, cz + HEIGHT, cap);
+            }
+        }
+    }
+
+    pub(super) fn finish_site(&mut self, chapter: usize, slot: usize, stations: &[[i32; 3]]) {
+        let rooms: Vec<_> = stations
+            .iter()
+            .map(|&[x, y, z]| [x + self.x, y + self.y, z + self.floor])
+            .collect();
+        self.zone.campaign_site = Some(Box::new(SiteGeometry {
+            site: (chapter, slot),
+            gate_center: *rooms.last().unwrap(),
+            rooms,
+            footprint: self.marked.take().unwrap_or_default(),
+            open: true,
+        }));
+    }
+}
+
+/// Only the four door apertures change state. The underlying level geometry can
+/// therefore be rebuilt from the seed with a single replicated access bit.
+pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
+    let Some(geometry) = zone.campaign_site.as_deref_mut() else {
+        return false;
+    };
+    if geometry.open == open {
+        return false;
+    }
+    geometry.open = open;
+    let [cx, cy, cz] = geometry.gate_center;
+    let t = THEMES[geometry.site.0 * 3 + geometry.site.1];
+    for along in -DOOR_HALF_WIDTH..=DOOR_HALF_WIDTH {
+        for dz in 1..=DOOR_HEIGHT {
+            let material = if open {
+                [255, 255, 255, 0x40]
+            } else if dz == 2 || dz == DOOR_HEIGHT {
+                t.trim
+            } else if along % 3 == 0 {
+                t.accent
+            } else {
+                shade(t.wall, -18)
+            };
+            for (x, y) in [
+                (cx - RADIUS, cy + along),
+                (cx + RADIUS, cy + along),
+                (cx + along, cy - RADIUS),
+                (cx + along, cy + RADIUS),
+            ] {
+                let c = zone.column_mut(x, y);
+                let idx = cz + dz - c.height;
+                if idx < 0 {
+                    c.set_raw(idx, material);
+                } else {
+                    let idx = idx as usize;
+                    if idx >= c.blocks.len() {
+                        c.blocks.resize(idx + 1, crate::zone::AIR_BLOCK);
+                    }
+                    c.blocks[idx] = material;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// A player must enter the actual floor of a combat area. Look across the room
+/// at chest height so that the opposite side of a sealed wall does not count.
+pub fn visit_room(zone: &Zone, chapter: usize, slot: usize, pos: [i64; 3]) -> Option<usize> {
+    let site = zone.campaign_site.as_deref()?;
+    if site.site != (chapter, slot) {
+        return None;
+    }
+    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    let visible = |tx: i32, ty: i32, floor: i32| {
+        let dx = tx - x;
+        let dy = ty - y;
+        let steps = dx.abs().max(dy.abs()).max(1);
+        (0..=steps).all(|s| {
+            let bx = x + dx * s / steps;
+            let by = y + dy * s / steps;
+            let bz = z + 2 + (floor + 1 - z) * s / steps;
+            matches!(zone.block(bx, by, bz)[3] & 31, 0 | 2)
+        })
+    };
+    site.rooms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &[cx, cy, floor])| {
+            let dx = cx - x;
+            let dy = cy - y;
+            if dx.abs() > 12 || dy.abs() > 12 || !(floor..=floor + 6).contains(&z) {
+                return None;
+            }
+            // A fighting platform can be partitioned around a pillar or a cargo stack.
+            // Either encounter flank is a valid place to enter the same room.
+            let seen = visible(cx, cy, floor)
+                || (0..super::guard_count(chapter, slot, i)).any(|m| {
+                    let [ox, oy] = super::guard_offset(chapter, slot, i, m);
+                    visible(cx + ox, cy + oy, floor)
+                });
+            seen.then_some((dx * dx + dy * dy, i))
+        })
+        .min()
+        .map(|(_, i)| i)
+}
+
+/// A name appears when stepping onto authored terrain, or on reaching its pin.
+pub fn discovered_at(zone: Option<&Zone>, dungeon: &Dungeon, x: i32, y: i32) -> bool {
+    let ch = dungeon.chapter;
+    let slot = dungeon.slot;
+    if !contains(dungeon, ch, slot, x, y) {
+        return false;
+    }
+    let [px, py] = dungeon.entrance();
+    if (x - px).abs() <= 5 && (y - py).abs() <= 4 {
+        return true;
+    }
+    if ch == 0 && dungeon.variant == 0 {
+        return true;
+    }
+    let Some(zone) = zone else {
+        return false;
+    };
+    let Some(site) = zone.campaign_site.as_deref() else {
+        return false;
+    };
+    if site.site != (ch, slot) {
+        return false;
+    }
+    let index = (x.rem_euclid(256) + y.rem_euclid(256) * 256) as usize;
+    let marked = site.footprint[index / 64] & (1 << (index % 64)) != 0;
+    if !marked {
+        return false;
+    }
+    let col = zone.column(x, y);
+    col.blocks
+        .iter()
+        .rev()
+        .find(|b| b[3] & 31 != 0)
+        .is_some_and(|b| b[3] & 31 != 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zone::WATER_BLOCK;
+
+    #[test]
+    fn sealed_room_blocks_all_sides_even_underground_and_opens_only_its_doors() {
+        let mut zone = Zone::new(0, 0);
+        let stations = [[-33, -7, -5], [12, 8, -12]];
+        let mut builder = Builder {
+            zone: &mut zone,
+            x: 128,
+            y: 128,
+            floor: 10,
+            t: THEMES[13],
+            marked: Some(vec![0; 1024]),
+        };
+        builder.guardian_chamber(4, 1, &stations);
+        builder.finish_site(4, 1, &stations);
+        assert!(set_boss_gate(&mut zone, false));
+        assert!(!set_boss_gate(&mut zone, false));
+        let [cx, cy, z] = zone.campaign_site.as_ref().unwrap().gate_center;
+        let solid = |zone: &Zone, x, y, z| !matches!(zone.block(x, y, z)[3] & 31, 0 | 2);
+        for x in cx - RADIUS..=cx + RADIUS {
+            for y in cy - RADIUS..=cy + RADIUS {
+                assert!(solid(&zone, x, y, z));
+                assert!(solid(&zone, x, y, z + HEIGHT));
+                for dz in 1..HEIGHT {
+                    let wall = (x - cx).abs().max((y - cy).abs()) == RADIUS;
+                    assert_eq!(solid(&zone, x, y, z + dz), wall);
+                }
+            }
+        }
+        assert!(
+            zone.campaign_site
+                .as_ref()
+                .unwrap()
+                .protects_block(cx, cy, z)
+        );
+        assert!(set_boss_gate(&mut zone, true));
+        assert!(!set_boss_gate(&mut zone, true));
+        for along in -RADIUS..=RADIUS {
+            for dz in 1..=HEIGHT {
+                for (x, y) in [
+                    (cx - RADIUS, cy + along),
+                    (cx + RADIUS, cy + along),
+                    (cx + along, cy - RADIUS),
+                    (cx + along, cy + RADIUS),
+                ] {
+                    assert_eq!(
+                        solid(&zone, x, y, z + dz),
+                        along.abs() > DOOR_HALF_WIDTH || dz > DOOR_HEIGHT
+                    );
+                }
+            }
+        }
+        assert!(
+            !zone
+                .campaign_site
+                .as_ref()
+                .unwrap()
+                .protects_block(cx, cy, z)
+        );
+        assert!(set_boss_gate(&mut zone, false));
+        assert!(solid(&zone, cx + RADIUS, cy, z + 3));
+    }
+
+    #[test]
+    fn offshore_water_and_flat_unbuilt_apron_do_not_discover_an_ocean_site() {
+        let mut dungeon = crate::campaign::chapters(42)[4].dungeons[0];
+        dungeon.zone = [0, 0];
+        let mut zone = Zone::new(0, 0);
+        let mut b = Builder {
+            zone: &mut zone,
+            x: 128,
+            y: 128,
+            floor: 10,
+            t: THEMES[12],
+            marked: Some(vec![0; 1024]),
+        };
+        b.put(2, 3, 1, WATER_BLOCK);
+        b.put(2, 4, 1, b.t.trim);
+        b.finish_site(4, 0, &[[0, 0, 0]]);
+        assert!(!discovered_at(Some(&zone), &dungeon, 130, 131));
+        assert!(!discovered_at(Some(&zone), &dungeon, 131, 132));
+        assert!(discovered_at(Some(&zone), &dungeon, 130, 132));
+        let [x, y] = dungeon.entrance();
+        assert!(discovered_at(None, &dungeon, x, y));
+    }
+
+    #[test]
+    fn a_different_storey_or_the_far_side_of_a_solid_wall_cannot_visit_a_room() {
+        let mut zone = Zone::new(0, 0);
+        let mut b = Builder {
+            zone: &mut zone,
+            x: 128,
+            y: 128,
+            floor: 20,
+            t: THEMES[9],
+            marked: Some(vec![0; 1024]),
+        };
+        b.slab([-10, -15, 0], [-10, 16, 10], b.t.wall);
+        b.finish_site(3, 0, &[[0, 0, 0], [0, 0, 20]]);
+        let position = |x: i64, y: i64, z: i64| [x << 16, y << 16, z << 16];
+        assert_eq!(visit_room(&zone, 3, 0, position(123, 128, 21)), Some(0));
+        assert_eq!(visit_room(&zone, 3, 0, position(116, 128, 21)), None);
+        assert_eq!(visit_room(&zone, 3, 0, position(128, 128, 29)), None);
+        assert_eq!(visit_room(&zone, 3, 0, position(128, 128, 41)), Some(1));
+    }
+}

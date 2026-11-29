@@ -40,10 +40,14 @@ fn world_with_spawns() -> World {
 }
 
 fn lethal_hit(attacker: i64, target: i64) -> Hit {
+    hit(attacker, target, 1.0e6)
+}
+
+fn hit(attacker: i64, target: i64, damage: f32) -> Hit {
     let mut h = [0u8; 0x48];
     h[0..8].copy_from_slice(&attacker.to_le_bytes());
     h[8..16].copy_from_slice(&target.to_le_bytes());
-    h[0x10..0x14].copy_from_slice(&1.0e6f32.to_le_bytes());
+    h[0x10..0x14].copy_from_slice(&damage.to_le_bytes());
     Hit(h)
 }
 
@@ -114,6 +118,60 @@ fn the_corpse_is_removed_after_one_second() {
 }
 
 #[test]
+fn dungeon_residents_respawn_until_the_party_contributes_to_their_defeat() {
+    use cw_world::campaign_dungeon::{boss_id, defeated_sentries, guard_id};
+    let (player, pet, outsider) = (1i64, 2i64, 3i64);
+    let mut world = World::new(cw_world::campaign::SEED);
+    world.dungeon_access.opened = 1;
+    world.day = 7;
+    let guard = guard_id(0, 0, 0, 0);
+    let guardian = boss_id(0, 0);
+    let mut zone = Zone::new(ZX, ZY);
+    for id in [guard, guardian] {
+        let mut spawn = Spawn { level: 3, ..Spawn::NEW };
+        spawn.f38 = [0, u32::MAX, 0, 0, id as u32, (id >> 32) as u32];
+        zone.spawns.push(spawn);
+    }
+    world.insert_zone(Box::new(zone));
+    let mut pc = EntityData::constructed();
+    pc.0[0x50] = 0;
+    let mut companion = entity_from_spawn(&Spawn::NEW, (ZX, ZY), -1);
+    companion.0[0x50] = 5;
+    companion.0[0x188..0x190].copy_from_slice(&player.to_le_bytes());
+    let npc = entity_from_spawn(&Spawn::NEW, (ZX, ZY), -1);
+    let mut entities = BTreeMap::from([(player, pc), (pet, companion), (outsider, npc)]);
+    let mut states = BTreeMap::new();
+    let mut out = ServerUpdate::default();
+    let mut dirty = BTreeSet::new();
+    for (index, target, last_hit, helper) in [
+        (0, guard, outsider, None),      // NPC kills an enemy that saw the player.
+        (1, guardian, -1, None),         // A trap kills the guardian before it was engaged.
+        (0, guard, outsider, Some(player)),
+        (1, guardian, -1, Some(pet)),    // Pet's owner gets the guardian credit.
+    ] {
+        let spawn = &world.zone(ZX, ZY).unwrap().spawns[index];
+        entities.insert(target, entity_from_spawn(spawn, (ZX, ZY), index as i32));
+        if helper.is_none() {
+            states.entry(target).or_insert_with(CreatureState::default).threat.insert(player, 1.0);
+        }
+        if let Some(helper) = helper {
+            apply_hit(&mut world, &mut entities, &mut states, &hit(helper, target, 0.5), &mut out, &mut dirty, false);
+        }
+        let old_awards = out.kills.len();
+        apply_hit(&mut world, &mut entities, &mut states, &lethal_hit(last_hit, target), &mut out, &mut dirty, false);
+        let zone = world.zone(ZX, ZY).unwrap();
+        let expected_words = if helper.is_some() { [1_200_000, 7] } else { [0, u32::MAX] };
+        assert_eq!(zone.spawns[index].f38[..2], expected_words);
+        assert_eq!(defeated_sentries(zone, 0, 0), usize::from(helper.is_some()));
+        assert_eq!(world.progress.cleared, u8::from(target == guardian && helper.is_some()));
+        let awarded: Vec<_> = out.kills[old_awards..].iter().map(|k| i64::from_le_bytes(k.0[..8].try_into().unwrap())).collect();
+        assert_eq!(awarded, if helper.is_some() { vec![player] } else { vec![] });
+        cw_sim::statics::dead_creatures(&mut world, &mut entities, &mut states, 1000, &mut out, &mut dirty, false);
+        assert!(!entities.contains_key(&target));
+    }
+}
+
+#[test]
 fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
     let mut world = World::new(cw_world::campaign::SEED);
     world.local_player = Some(1);
@@ -130,6 +188,7 @@ fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
     let mut out = ServerUpdate::default();
     let native = spawn_id(ZX, ZY, 2);
     let guardian = cw_world::campaign_dungeon::boss_id(0, 1);
+    world.dungeon_access.opened |= 1 << 1; // This test begins at the unlocked guardian.
     for (attacker, target, cleared, mission) in [
         (-1, guardian, 0, 1), // An environmental death has no player participation.
         (1, guardian, 2, 1),
@@ -139,12 +198,11 @@ fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
         let mut spawn = Spawn { level: 10, entity_type: 0x6c, ..Spawn::NEW }; // Troll
         spawn.appearance.flags |= 0x200;
         entities.insert(target, entity_from_spawn(&spawn, (ZX, ZY), 2));
-        let mut state = CreatureState { boss: 1, ..Default::default() };
+        states.insert(target, CreatureState { boss: 1, ..Default::default() });
         if attacker == 1 && target == guardian && world.progress.cleared == 0 {
             // A second player participated in the first clear, but not the repeat.
-            state.threat.insert(2, 1.0);
+            apply_hit(&mut world, &mut entities, &mut states, &hit(2, target, 0.5), &mut out, &mut BTreeSet::new(), false);
         }
-        states.insert(target, state);
         apply_hit(&mut world, &mut entities, &mut states, &lethal_hit(attacker, target), &mut out, &mut BTreeSet::new(), false);
         assert_eq!(world.progress.cleared, cleared);
         assert_eq!(world.cell(ZX / 8, ZY / 8).unwrap().mission.b41, mission);
@@ -156,9 +214,10 @@ fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
         .filter(|k| k.0[..8] == id.to_le_bytes()).map(|k| i32_at(&k.0, 0x14)).collect::<Vec<_>>();
     let xp = player_awards(1);
     let gap: i32 = (5..8).map(cost).sum();
-    // The fortress has eight sentry rooms, two level-5 sentries per room.
-    // Each kill grants 3 XP and the interval leaves 24 XP for side activities.
-    let first_clear = gap - 8 * 2 * 3 - 24;
+    // The guardian first appears at the half-garrison mark. Budget for that
+    // threshold and leave 24 XP between the fortress and castle.
+    let required = cw_world::campaign_dungeon::sentry_count(0, 1).div_ceil(2) as i32;
+    let first_clear = gap - required * 3 - 24;
     assert_eq!(xp, vec![first_clear, (base * 10.0) as i32, ((base * 20.0) * 10.0) as i32]);
     assert_eq!(player_awards(2), vec![first_clear]);
     let mut earned: i32 = xp.iter().sum();

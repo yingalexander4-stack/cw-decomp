@@ -456,27 +456,40 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
     let cell = world.cell(div8(zx), div8(zy)).copied();
     let n = world.zone(zx, zy).map_or(0, |z| z.spawns.len());
     let (day, time) = (world.day, world.time_of_day);
-    let wave = cw_world::campaign::dungeon_at(world.seeds.seed(), zx, zy).and_then(|(chapter, _)| {
-        world.zone(zx, zy).map(|z| (chapter <= world.progress.chapter, cw_world::campaign_dungeon::next_room(z)))
-    });
+    let site = world.zone(zx, zy).and_then(|zone| zone.campaign_site.as_ref()).map(|geometry| geometry.site);
+    let mut guardian_ready = false;
+    let mut party_here = false;
+    let mut cleared = false;
+    let mut chapter_active = false;
+    if let Some((chapter, slot)) = site {
+        chapter_active = chapter <= world.progress.chapter;
+        cleared = chapter < world.progress.chapter || (chapter == world.progress.chapter && world.progress.cleared & (1 << slot) != 0);
+        if chapter_active {
+            let visitors: Vec<_> = world.players.iter()
+                .filter(|p| (zone_of(p.pos[0]), zone_of(p.pos[1])) == (zx, zy))
+                .filter(|p| entities.get(&p.id).is_some_and(|e| {
+                    f32::from_le_bytes(e.0[0x15c..0x160].try_into().unwrap()) > 0.0
+                }))
+                .map(|p| p.pos)
+                .collect();
+            party_here = !visitors.is_empty();
+            guardian_ready = world.update_dungeon_access(chapter, slot, zx, zy, &visitors);
+        }
+    }
     for k in 0..n {
-        let mut s = {
-            let Some(z) = world.zone(zx, zy) else { return };
-            let Some(s) = z.spawns.get(k) else { return };
-            s.clone()
-        };
+        let Some(spawn) = world.zone(zx, zy).and_then(|z| z.spawns.get(k)) else { return };
+        let id = spawn.id();
+        if entities.contains_key(&id) { continue; }
+        let authored = site.is_some() && cw_world::campaign_dungeon::room_of(id).is_some();
+        if authored {
+            let boss = cw_world::campaign_dungeon::boss_site(id).is_some();
+            if !chapter_active || (boss && !guardian_ready) || (!cleared && spawn.f38[1] != u32::MAX) {
+                continue;
+            }
+        }
+        let mut s = spawn.clone();
         // A time window (+0x40..+0x44) the time of day must fall in.
         if s.f38[2] != s.f38[3] && (time < s.f38[2] as i32 || time > s.f38[3] as i32) {
-            continue;
-        }
-        let id = s.id();
-        if let Some((active_chapter, wave)) = wave
-            && let Some(room) = cw_world::campaign_dungeon::room_of(id)
-            && (!active_chapter || wave.is_some_and(|next| room != next || s.f38[1] != u32::MAX))
-        {
-            continue;
-        }
-        if entities.contains_key(&id) {
             continue;
         }
         // A spawn killed today (+0x38 counter, +0x3c day) does not come back before tomorrow.
@@ -490,7 +503,7 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
             continue;
         }
         // A player within the spawn's radius.
-        if !world.players.iter().any(|p| s.radius * s.radius > dist_sq(p.pos, [s.x, s.y, s.z])) {
+        if !(authored && party_here) && !world.players.iter().any(|p| s.radius * s.radius > dist_sq(p.pos, [s.x, s.y, s.z])) {
             continue;
         }
         if let Some(c) = cell

@@ -621,6 +621,7 @@ fn feeding(o: &EntityData, me: &EntityData) -> bool {
 /// guard or charge attack by weapon, or the special. The aim (entity+0x150) points at the
 /// target. A creature fed by its target is tamed (buff 8 for 20 s) after five feeding modes.
 pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, ai: &mut CreatureAi, path: &mut path::PathState, id: i64, elapsed: i32, cs: &mut CombatState, out: &mut ServerUpdate) -> bool {
+    if world.guardian_is_sealed(id) { return false; }
     // 0x00402f91: aiming clears; a stale mode ends.
     {
         let e = ent(entities, id);
@@ -721,7 +722,9 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         if (hostile != 5 || parent == 0) && cs.search_ms <= 0 {
             // 0x00403343: the nearest enemy in range and in sight.
             let my_pos = pos_at(&me.0);
-            let mut best = cs.range * cs.range;
+            // Wait for the party to approach this patrol or attack it from range.
+            let range = if cw_world::campaign_dungeon::guard_pack(id).is_some() { cs.range.min(9.0) } else { cs.range };
+            let mut best = range * range;
             // Performance note for a future optimizer: every creature of the world is tested,
             // with a line-of-sight sweep for each candidate closer than the best so far.
             let ids: Vec<i64> = entities.keys().copied().collect();

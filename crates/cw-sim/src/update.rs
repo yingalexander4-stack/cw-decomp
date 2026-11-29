@@ -274,6 +274,7 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     if !world.is_client && e.0[0x50] == 1 && f32_at(&e.0, 0x15c) > 0.0 && st.threat.is_empty() {
         let max = max_hp(e);
         wf32(&mut e.0, 0x15c, max);
+        st.dungeon_attackers.clear();
     }
     true
 }

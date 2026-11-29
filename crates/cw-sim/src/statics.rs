@@ -192,6 +192,7 @@ pub fn reset_state(st: &mut CreatureState) {
     st.prev_roll = 0;
     st.threat.clear();
     st.hits_landed.clear();
+    st.dungeon_attackers.clear();
     st.cooldowns.clear();
     st.ai.f13e0 = 0;
     st.ai.hit_flash = 0.0;

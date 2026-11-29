@@ -7,6 +7,8 @@ pub const SEED: i32 = 26879;
 pub struct Dungeon {
     pub name: &'static str,
     pub level: i32,
+    pub chapter: usize,
+    pub variant: usize,
     pub slot: usize,
     /// Native zone coordinates. Each site occupies this zone alone.
     pub zone: [i32; 2],
@@ -20,7 +22,7 @@ impl Dungeon {
     /// The entrance faces the negative Y edge of the zone.
     pub fn entrance(self) -> [i32; 2] {
         let [x, y] = self.center();
-        [x, y - crate::campaign_dungeon::entrance_offset(self.slot)]
+        [x, y - crate::campaign_dungeon::entrance_offset(self.chapter, self.slot, self.variant)]
     }
 }
 
@@ -141,6 +143,33 @@ const NAMES: [[&str; 3]; 6] = [
     ],
     ["Ashguard Tower", "Cinder Mines", "Blackiron Citadel"],
 ];
+const fn dungeon_name(chapter: usize, slot: usize, variant: usize) -> &'static str {
+    if variant == 0 {
+        return NAMES[chapter][slot];
+    }
+    ALTERNATE_NAMES[chapter * 3 + slot][variant - 1]
+}
+
+const ALTERNATE_NAMES: [[&str; 2]; 18] = [
+    ["Greenbough Signal Tower", "Alderford Watch"],
+    ["Splitbank Stockade", "Redcut Quarry Fort"],
+    ["Five Bridges Castle", "Greybank Hill Castle"],
+    ["The Water Gardens", "Saffron Caravanserai"],
+    ["The Quarry Tombs", "The Street of Tombs"],
+    ["Pyramid of the Procession", "Pyramid of the Two Suns"],
+    ["Icefall Crossing", "The Border Palisades"],
+    ["The Twin Lodges", "The Burnt Hall"],
+    ["Crownbridge Citadel", "The Two Wards"],
+    ["Rainwood Timber Camp", "Splitroot Ravine"],
+    ["Cenote Jaguar Tomb", "Temple of the White Road"],
+    ["Royal Spice Bazaar", "Palace of the Long Stair"],
+    ["Lantern Wharf", "Sea Arch Light"],
+    ["Wreck of the Red Petrel", "The Saltknife Flotilla"],
+    ["Pearl Amphitheatre", "Aqueduct of the Moon"],
+    ["Scoria Harbour", "Ember Pilgrim Steps"],
+    ["Slagline Railway", "Sulfur Wells"],
+    ["Chainbridge Bastion", "Obsidian Arena"],
+];
 const LEVELS: [[i32; 4]; 6] = [
     [3, 5, 8, 10],
     [12, 15, 18, 20],
@@ -239,6 +268,7 @@ pub fn chapter_for_region(seed: i32, rx: i32, ry: i32) -> Option<usize> {
 }
 
 const fn assemble_chapter(
+    seed: i32,
     i: usize,
     hub: [i32; 2],
     arena: [i32; 2],
@@ -247,14 +277,25 @@ const fn assemble_chapter(
     let mut dungeons = [Dungeon {
         name: "",
         level: 0,
+        chapter: i,
+        variant: 0,
         slot: 0,
         zone: [0; 2],
     }; 3];
     let mut slot = 0;
     while slot < 3 {
+        // Keep the starter landmarks in the reference world. Roll every other site separately.
+        let variant = if seed == SEED && i == 0 {
+            0
+        } else {
+            (mix((seed as u32) ^ ((i * 3 + slot + 1) as u32).wrapping_mul(0x9e37_79b9)) % 3)
+                as usize
+        };
         dungeons[slot] = Dungeon {
-            name: NAMES[i][slot],
+            name: dungeon_name(i, slot, variant),
+            variant,
             level: LEVELS[i][slot],
+            chapter: i,
             slot,
             zone: zones[slot],
         };
@@ -295,7 +336,7 @@ const fn chapter(seed: i32, i: usize) -> Chapter {
     } else {
         [cx - 25, cy - 76]
     };
-    assemble_chapter(i, hub, [cx + dx * 128, cy + dy * 128], zones)
+    assemble_chapter(seed, i, hub, [cx + dx * 128, cy + dy * 128], zones)
 }
 
 pub const fn chapters(seed: i32) -> [Chapter; 6] {
@@ -334,7 +375,7 @@ const fn previous_chapter(seed: i32, i: usize) -> Chapter {
     } else {
         ([cx - 25, cy - 76], [cx + dx * 128, cy + dy * 128])
     };
-    assemble_chapter(i, hub, arena, zones)
+    assemble_chapter(seed, i, hub, arena, zones)
 }
 
 pub const fn previous_chapters(seed: i32) -> [Chapter; 6] {
@@ -633,5 +674,70 @@ mod tests {
             }
         }
         assert_ne!(chapters(1)[1..], chapters(2)[1..]);
+    }
+
+    #[test]
+    fn all_dungeon_slots_roll_three_named_designs_independently() {
+        let seeds = -128..128;
+        let itineraries: Vec<_> = seeds.clone().map(chapters).collect();
+        // Reload in the opposite order to catch accidental dependence on a shared RNG.
+        for (seed, itinerary) in seeds.rev().zip(itineraries.iter().rev()) {
+            assert_eq!(
+                &chapters(seed),
+                itinerary,
+                "changed itinerary for seed {seed}"
+            );
+        }
+
+        for site in 0..18 {
+            let (chapter, slot) = (site / 3, site % 3);
+            let designs: BTreeSet<_> = itineraries
+                .iter()
+                .map(|itinerary| {
+                    let dungeon = itinerary[chapter].dungeons[slot];
+                    (dungeon.variant, dungeon.name)
+                })
+                .collect();
+            assert_eq!(designs.len(), 3, "designs offered by slot {site}");
+            assert_eq!(
+                designs.iter().map(|&(v, _)| v).collect::<BTreeSet<_>>(),
+                BTreeSet::from([0, 1, 2])
+            );
+            assert_eq!(
+                designs
+                    .iter()
+                    .map(|&(_, name)| name)
+                    .collect::<BTreeSet<_>>()
+                    .len(),
+                3,
+                "duplicate dungeon names in slot {site}"
+            );
+
+            // Even two slots in the same biome can roll every pair of variants.
+            for other in 0..site {
+                let pairs: BTreeSet<_> = itineraries
+                    .iter()
+                    .map(|itinerary| {
+                        (
+                            itinerary[chapter].dungeons[slot].variant,
+                            itinerary[other / 3].dungeons[other % 3].variant,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    pairs.len(),
+                    9,
+                    "linked design rolls in slots {other} and {site}"
+                );
+            }
+        }
+
+        let reference = chapters(SEED);
+        assert_eq!(reference[0].dungeons.map(|d| d.variant), [0; 3]);
+        let later: BTreeSet<_> = reference[1..]
+            .iter()
+            .flat_map(|chapter| chapter.dungeons.map(|d| d.variant))
+            .collect();
+        assert_eq!(later, BTreeSet::from([0, 1, 2]));
     }
 }

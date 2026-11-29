@@ -1437,9 +1437,12 @@ impl Controller {
             nw.stock_terrain = stock;
             drop(nw);
             let mut cs = self.shared.lock_world_cs();
-            cs.first_compact_visit = !self.net.connected.load(Ordering::SeqCst)
-                && self.discoveries.get(&(seed, name.as_bytes().to_vec())).copied().unwrap_or(0)
-                    & crate::threads::COMPACT_LAYOUT_VISITED == 0;
+            cs.saved_layout = if self.net.connected.load(Ordering::SeqCst) {
+                crate::threads::SavedLayout::Current
+            } else {
+                let flags = self.discoveries.get(&(seed, name.as_bytes().to_vec())).copied().unwrap_or(0);
+                crate::threads::SavedLayout::from_discoveries(flags)
+            };
             cs.requested_stock_terrain = stock;
             cs.requested_seed = seed;
             cs.requested_name = name.to_string();
@@ -1575,9 +1578,11 @@ impl Controller {
             }
             let map_name = crate::threads::terrain_save_name(seed, &name, stock);
             if !stock && !name.is_empty() {
-                *self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default() |= crate::threads::COMPACT_LAYOUT_VISITED;
+                *self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default() |=
+                    crate::threads::COMPACT_LAYOUT_VISITED | crate::threads::REGIONAL_LAYOUT_VISITED;
             }
             self.map_blobs.campaign = !stock;
+            self.map_blobs.seed = seed;
             singleplayer::load_map(&self.game_dir, &map_name, &self.shared.tiles, &mut self.map_blobs);
             self.map_world = Some(map_name);
             self.projectiles.clear();
@@ -1959,10 +1964,17 @@ impl Controller {
         let shared = Arc::clone(&self.shared);
         let net = Arc::clone(&self.net);
         let tick_scope = profile::scope(Phase::Tick);
+        let loaded = socket_open.then(|| shared.lock_world_cs().loaded.clone()).flatten();
         let mut world_guard = shared.write_world();
         let world = &mut *world_guard;
         let mut nw_guard = net.world.lock().unwrap_or_else(|e| e.into_inner());
         let nw = &mut *nw_guard;
+        let previous_gates = world.dungeon_access.opened;
+        if world.is_client && world.campaign_terrain && loaded.as_ref().is_some_and(|(seed, name)| {
+            *seed == world.seeds.seed() && *seed == nw.world_seed as i32 && name == &nw.world_name
+        }) {
+            world.dungeon_access = nw.remote_access.unwrap_or_default();
+        }
         if nw.regions_reset {
             // The join (0x0047040e..0x0047053d): every loaded region's 64 mission cells cleared
             // and every zone remeshed. The mission cells are the server's to resend (packet 12).
@@ -1991,6 +2003,20 @@ impl Controller {
         let mut out = ServerUpdate::default();
         let interacts = std::mem::take(&mut self.pending_interacts);
         self.world_tick(world, &mut nw.entities, &mut nw.states, dt, interacts, &mut out);
+        let changed = previous_gates ^ world.dungeon_access.opened;
+        if changed != 0 {
+            for (chapter, region) in cw_world::campaign::chapters(world.seeds.seed()).iter().enumerate() {
+                for (slot, site) in region.dungeons.iter().enumerate() {
+                    if changed & (1 << (chapter * 3 + slot)) == 0 { continue; }
+                    let [x, y] = site.zone;
+                    let open = world.dungeon_access.is_open(chapter, slot);
+                    if let Some(zone) = world.zone_mut(x, y) {
+                        cw_world::campaign_dungeon::set_boss_gate(zone, open);
+                        self.dirty_zones.insert((x, y));
+                    }
+                }
+            }
+        }
         // In singleplayer the tick runs the server passes, so a big creature's swing or a bomb
         // breaks blocks here rather than in a received list: their zones need a new mesh (and
         // light) all the same.

@@ -566,6 +566,9 @@ pub struct Zone {
     pub houses: Vec<crate::settlement::House>,
     /// Outdoor counter for a campaign town whose hub zone has no native innkeeper.
     pub campaign_inn: Option<[i32; 2]>,
+    /// Visited rooms inferred from a legacy encounter save.
+    pub campaign_visit_hint: u32,
+    pub campaign_site: Option<Box<crate::campaign_dungeon::SiteGeometry>>,
     /// `+0x75`: set when the saved ground items differ from the generated ones (and by play).
     pub dirty: bool,
     /// `+0x68`: the player-modified blocks restored from the save blob (and added by play).
@@ -595,6 +598,8 @@ impl Zone {
             markers: Vec::new(),
             houses: Vec::new(),
             campaign_inn: None,
+            campaign_visit_hint: 0,
+            campaign_site: None,
             dirty: false,
             modified: Vec::new(),
             gen_spawn_count: 0,
@@ -706,7 +711,12 @@ impl World {
     }
 
     /// Puts back a zone taken with [`World::remove_zone`].
-    pub fn insert_zone(&mut self, zone: Box<Zone>) {
+    pub fn insert_zone(&mut self, mut zone: Box<Zone>) {
+        // The geometry can finish on another thread while a party opens the door.
+        if let Some(site) = zone.campaign_site.as_ref() {
+            let (chapter, slot) = site.site;
+            crate::campaign_dungeon::set_boss_gate(&mut zone, self.dungeon_access.is_open(chapter, slot));
+        }
         self.zones.insert((zone.x as u32) << 16 | zone.y as u32, zone);
     }
 

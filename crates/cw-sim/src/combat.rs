@@ -39,6 +39,8 @@ pub struct CreatureState {
     pub threat: BTreeMap<i64, f32>,
     /// `+0x13ac`: hits landed by target id.
     pub hits_landed: BTreeMap<i64, f32>,
+    /// Players who damaged this dungeon resident during its current fight, including through a pet.
+    pub dungeon_attackers: BTreeSet<i64>,
     /// `+0x1190`: the guard that damage wears down.
     pub block: f32,
     /// `+0x11d0`: the last creature fought.
@@ -160,6 +162,19 @@ fn damageable(e: &EntityData) -> bool {
         0 | 1 | 3 | 5 => true,
         6 => !matches!(i32_at(&e.0, 0x54), 0x8c..=0x8e),
         _ => false,
+    }
+}
+
+/// Tamed pets and friendly summons carry their owner's entity ID.
+fn contributing_player(entities: &BTreeMap<i64, EntityData>, attacker: i64) -> Option<i64> {
+    let source = entities.get(&attacker)?;
+    match source.0[0x50] {
+        0 => Some(attacker),
+        3 | 5 => {
+            let owner = i64_at(&source.0, 0x188);
+            (owner != 0 && entities.get(&owner).is_some_and(|e| e.0[0x50] == 0)).then_some(owner)
+        }
+        _ => None,
     }
 }
 
@@ -494,6 +509,9 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
 pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, hit: &Hit, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
+    if world.guardian_is_sealed(aid) || world.guardian_is_sealed(tid) {
+        return;
+    }
     let damage = f32_at(h, 0x10);
     let slow = i32_at(h, 0x1c);
     let hit_type = h[0x45];
@@ -662,6 +680,11 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
                     let t = entities.get_mut(&tid).expect("target");
                     let hp = f32_at(&t.0, 0x15c) - damage;
                     wf32(&mut t.0, 0x15c, hp);
+                    if cw_world::campaign_dungeon::room_of(tid).is_some()
+                        && let Some(player) = contributing_player(entities, aid)
+                    {
+                        states.entry(tid).or_default().dungeon_attackers.insert(player);
+                    }
                 }
             }
             if f32_at(&entities[&tid].0, 0x15c) <= 0.0 {
@@ -682,7 +705,7 @@ fn ordinary_kill_xp(level: i32) -> f32 {
 const SIDE_KILL_XP: [i32; 6] = [1, 10, 5, 9, 9, 8];
 
 /// Leave room between recommendations for exploration. A clear at the advertised
-/// level budgets for the site's ordinary sentry kills and side activities in the next
+/// level budgets for the half-garrison kill threshold and side activities in the next
 /// destination biome. Rewards ride in the usual kill record so level-ups, XP
 /// display, character saves, party credit and the dragon's level lock still apply.
 fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32) -> i32 {
@@ -700,7 +723,7 @@ fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32
     let target = destination.dungeons.get(next % 4).map_or(destination.boss_level, |d| d.level);
     let level_gap: i32 = (level..target).map(xp_needed).sum();
     let sentries = if slot < 3 {
-        cw_world::campaign_dungeon::sentry_count(slot) as i32 * ordinary_kill_xp(level) as i32
+        cw_world::campaign_dungeon::sentry_count(chapter, slot).div_ceil(2) as i32 * ordinary_kill_xp(level) as i32
     } else { 0 };
     let reserve = (22 + 2 * milestone as i32) * SIDE_KILL_XP[next / 4];
     native.max(level_gap - sentries - reserve)
@@ -744,7 +767,7 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let mut xp = ordinary_kill_xp(i32_at(&t.0, 0x180) + i32::from(t.0[0x198]));
     // Campaign bosses use the ordinary boss reward across all six biomes. Stacking
     // an elite species' extra 20x on the 10x boss reward would skip several checkpoints.
-    if objective.is_none() && elite(&t) {
+    if objective.is_none() && cw_world::campaign_dungeon::guard_pack(tid).is_none() && elite(&t) {
         xp *= 20.0f32;
     }
     if tflags & 0x200 != 0 {
@@ -806,10 +829,18 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     // the kill.
     // Commit once, only if someone earned this kill. Everyone in the normal
     // participant list receives the same reward, regardless of creature iteration order.
+    let dungeon_resident = cw_world::campaign_dungeon::room_of(tid).is_some();
+    // Ordinary aggro can come from sight or an ally's alarm. It is enough for
+    // native XP rules, but a dungeon clear requires someone to actually fight.
+    let defeated_by_party = if dungeon_resident {
+        !tstate.dungeon_attackers.is_empty()
+    } else {
+        objective.is_some() && tstate.threat.keys().any(|id| entities.get(id).is_some_and(|e| e.0[0x50] == 0))
+    };
     let mut award = xp as i32;
     if let Some(objective) = objective
         && t.0[0x50] == 1
-        && tstate.threat.keys().any(|id| entities.get(id).is_some_and(|e| e.0[0x50] == 0))
+        && defeated_by_party
         && world.credit_campaign_kill(objective)
     {
         award = first_clear_xp(objective, award);
@@ -825,7 +856,8 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
             cs.threat.retain(|k, _| *k != tid && *k != pet);
         }
         let c = entities[&id].clone();
-        if t.0[0x50] == 1 && c.0[0x50] == 0 && tstate.threat.contains_key(&id) {
+        let participated = if dungeon_resident { tstate.dungeon_attackers.contains(&id) } else { tstate.threat.contains_key(&id) };
+        if t.0[0x50] == 1 && c.0[0x50] == 0 && participated {
             let mut k = [0u8; 0x18];
             w64(&mut k, 0, id);
             w64(&mut k, 8, tid);
@@ -854,13 +886,15 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
             }
         }
     }
-    // The spawn respawns in twenty minutes, on this day.
+    // Unassisted dungeon deaths leave the spawn eligible as soon as the corpse
+    // disappears. The day doubles as the persistent marker for a credited defeat.
     let day = world.day as u32;
-    if let Some(z) = world.zone_mut(zx, zy)
+    if (!dungeon_resident || defeated_by_party)
+        && let Some(z) = world.zone_mut(zx, zy)
         && sidx >= 0
         && (sidx as usize) < z.spawns.len()
     {
-        if cw_world::campaign_dungeon::room_of(tid).is_some() {
+        if dungeon_resident {
             z.dirty = true;
         }
         z.spawns[sidx as usize].f38[0] = 1_200_000;
@@ -910,7 +944,7 @@ mod campaign_xp_tests {
             let (chapter, site) = (step / 4, step % 4);
             let objective = if site == 3 { Objective::BiomeBoss(chapter) } else { Objective::Dungeon(chapter, site) };
             let regular = ordinary_kill_xp(pair[0]);
-            let sentries = if site < 3 { cw_world::campaign_dungeon::sentry_count(site) as i32 } else { 0 };
+            let sentries = if site < 3 { cw_world::campaign_dungeon::sentry_count(chapter, site).div_ceil(2) as i32 } else { 0 };
             let cleared_xp = sentries * regular as i32 + first_clear_xp(objective, (10.0 * regular) as i32);
             let gap: i32 = (pair[0]..pair[1]).map(xp_needed).sum();
             let side_work = (22 + 2 * step as i32) * SIDE_KILL_XP[(step + 1) / 4];
