@@ -206,12 +206,20 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         crate::client::local_speed(world, e, st, id, pet, phys, flags, dt_s, &mut max_speed);
     }
     // 0x0053f230: gliding.
+    let dragon = crate::dragon::is_dragon(e);
     if flags & 0x10 != 0 {
-        let level = if crate::dragon::is_dragon(e) { crate::dragon::GLIDING_LEVEL } else { skill(e, 3) };
+        let level = if dragon { crate::dragon::GLIDING_LEVEL } else { skill(e, 3) };
         let g = glide_factor(level);
         if g > 0.0 {
             if phys & 1 == 0 {
                 max_speed = g * max_speed;
+                if dragon {
+                    // Scale thrust and lateral steering with cruise speed so turning
+                    // the dragon takes the same time at its higher airspeed.
+                    max_speed *= crate::dragon::FLIGHT_SPEED_MULTIPLIER;
+                    delta[0] *= crate::dragon::FLIGHT_SPEED_MULTIPLIER;
+                    delta[1] *= crate::dragon::FLIGHT_SPEED_MULTIPLIER;
+                }
             }
         } else {
             flags &= 0xffef;
@@ -221,7 +229,7 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
     if flags & 1 != 0 && len_sq3(accel) > 0.0 {
         let y = climb_factor(skill(e, 2));
         if y > 0.0 {
-            if flags & 0x10 == 0 && phys & 4 != 0 && phys & 1 == 0 {
+            if !dragon && flags & 0x10 == 0 && phys & 4 != 0 && phys & 1 == 0 {
                 let s = st.stamina - ((1.0f32 - y) * 5e-4f32) * dt_f;
                 st.stamina = s;
                 if 0.0 > s {
@@ -265,7 +273,9 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
     }
     // 0x0053fab9: stamina.
     let glide = flags & 0x10;
-    if glide != 0 && phys & 1 == 0 {
+    if dragon {
+        crate::dragon::restore_stamina(st);
+    } else if glide != 0 && phys & 1 == 0 {
         if flags & 0x40 != 0 {
             st.stamina -= dt_f * 2e-4f32;
         }

@@ -824,8 +824,9 @@ mod tests {
 </root>"#;
         let db = crate::ui::textdb::TextDb::from_xml(xml.as_bytes()).unwrap();
         let mut world = cw_world::World::new(1234);
-        for rx in 0..4 {
-            for ry in 0..4 {
+        let (qx, qy) = world.climate_region_at(0x6000, 0x5000);
+        for rx in qx - 1..=qx + 1 {
+            for ry in qy - 1..=qy + 1 {
                 world.get_or_create_climate_point(rx, ry);
             }
         }

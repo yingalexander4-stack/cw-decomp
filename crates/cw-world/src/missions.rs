@@ -180,7 +180,10 @@ impl World {
                     let c = &self.regions[&key].cells[idx];
                     ((c.x / 65536) as i32, (c.y / 65536) as i32)
                 };
-                if self.nearest_climate_region(bx, by) != (rx, ry) {
+                let owner = self.nearest_climate_region(bx, by);
+                if (self.campaign_terrain && (bx >> 14, by >> 14) != (rx, ry))
+                    || (!self.campaign_terrain && owner != (rx, ry)) || owner == (-1, -1)
+                {
                     continue;
                 }
                 {
@@ -199,7 +202,7 @@ impl World {
                 let cell = self.regions[&key].cells[idx];
                 if cell.kind == 0 {
                     let (a, b, flag) = {
-                        let p = self.climate_point(rx, ry).expect("a created region has a climate point");
+                        let p = self.climate_point(owner.0, owner.1).expect("a created region has a climate point");
                         (p.a, p.b, p.flag)
                     };
                     let (mut lo_r, mut hi_r) = (1, 10);
@@ -217,7 +220,7 @@ impl World {
                     }
                     let level = self.rng.rand() % (hi_r - lo_r + 1) + lo_r;
                     let level = self.endgame_level_floor(bx, by).map_or(level, |floor| level.max(floor + 6));
-                    let kind = self.roll_monster_type(rx, ry, level);
+                    let kind = self.roll_monster_type(owner.0, owner.1, level);
                     let zy = cy * 8 + 2 + self.rng.rand() % 4;
                     let zx = cx * 8 + 2 + self.rng.rand() % 4;
                     let cell = &mut self.regions.get_mut(&key).expect("region").cells[idx];

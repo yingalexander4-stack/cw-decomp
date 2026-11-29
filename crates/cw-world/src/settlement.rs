@@ -1176,8 +1176,7 @@ impl World {
     /// Plot type 4 extra: an airship moored next to the tower when a neighbouring region's
     /// climate point lies above water.
     fn settlement_airship(&mut self, zone: &mut Zone, cell: &Cell, out: &mut SettlementExtras, p: &Plot, cx: i32, cy: i32) {
-        let rx = crate::climate::div_trunc(zone.x, 64);
-        let ry = crate::climate::div_trunc(zone.y, 64);
+        let (rx, ry) = self.climate_region_at(zone.x * 256, zone.y * 256);
         let mut any = false;
         for dx in -1..=1 {
             for dy in -1..=1 {
@@ -2034,8 +2033,7 @@ impl World {
         let shops: Vec<usize> = (0..out.houses.len()).filter(|&k| matches!(out.houses[k].class, 2..=5)).collect();
         // Region spots: the region's cells that are not towns/missions (or zone records with content).
         let mut region_spots: Vec<[i32; 2]> = Vec::new();
-        let rx = crate::climate::div_trunc(zone.x, 64);
-        let ry = crate::climate::div_trunc(zone.y, 64);
+        let (rx, ry) = self.climate_region_at(zone.x * 256, zone.y * 256);
         if let Some(region) = self.region(rx, ry) {
             for c in region.cells.iter() {
                 if c.kind == 1 || c.kind == 10 {

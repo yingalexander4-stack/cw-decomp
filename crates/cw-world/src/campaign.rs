@@ -214,53 +214,52 @@ const fn region(seed: i32, i: usize) -> [i32; 2] {
         [[0, 0], [1, 0], [1, 1], [2, 1], [2, 2], [3, 2]]
     };
     let [x, y] = orient(path[i], layout);
-    [512 + x, 512 + y]
+    [STARTER_BIOME + x, STARTER_BIOME + y]
+}
+
+/// Three settlement cells per biome, aligned so that the original starting inn stays in place.
+pub const BIOME_WIDTH: i32 = 6144;
+pub const STARTER_BIOME: i32 = (512 * 16384 + 9216 + 4096) / BIOME_WIDTH;
+pub const fn biome_region_at(x: i32, y: i32) -> [i32; 2] {
+    [(x + 4096).div_euclid(BIOME_WIDTH), (y + 4096).div_euclid(BIOME_WIDTH)]
+}
+pub const fn biome_grid_center(rx: i32, ry: i32) -> [i32; 2] {
+    [rx * BIOME_WIDTH - 1024, ry * BIOME_WIDTH - 1024]
+}
+pub const fn biome_center(seed: i32, i: usize) -> [i32; 2] {
+    let [rx, ry] = region(seed, i);
+    biome_grid_center(rx, ry)
 }
 
 pub fn chapter_for_region(seed: i32, rx: i32, ry: i32) -> Option<usize> {
-    if !(508..=516).contains(&rx) || !(508..=516).contains(&ry) {
+    if !(STARTER_BIOME - 4..=STARTER_BIOME + 4).contains(&rx) || !(STARTER_BIOME - 4..=STARTER_BIOME + 4).contains(&ry) {
         return None;
     }
     (0..6).find(|&i| region(seed, i) == [rx, ry])
 }
 
-// The climate point lies at the centre of its native home (town) cell. Half-zone
-// offsets keep encounter sites at cell corners, outside the native sites at cell centres.
-const fn chapter(seed: i32, i: usize) -> Chapter {
-    let [rx, ry] = region(seed, i);
-    let cx = rx * 16384 + 9216;
-    let cy = ry * 16384 + 9216;
-    let bits = mix((seed as u32).wrapping_add((i as u32 + 1).wrapping_mul(0x9e3779b9)));
+const fn assemble_chapter(
+    i: usize,
+    hub: [i32; 2],
+    arena: [i32; 2],
+    zones: [[i32; 2]; 3],
+) -> Chapter {
     let mut dungeons = [Dungeon {
         name: "",
         level: 0,
         slot: 0,
-        zone: [0, 0],
+        zone: [0; 2],
     }; 3];
-    let mut s = 0;
-    while s < 3 {
-        // Measured in half-zones relative to the climate point. Odd distances
-        // give a zone centre after any of the eight symmetries of the square.
-        let [x, y] = orient([[-7, 7], [9, -9], [23, 9]][s], bits);
-        let zone = if seed == SEED && i == 0 {
-            legacy_dungeon_zone(0, s)
-        } else {
-            [(cx + x * 128) >> 8, (cy + y * 128) >> 8]
+    let mut slot = 0;
+    while slot < 3 {
+        dungeons[slot] = Dungeon {
+            name: NAMES[i][slot],
+            level: LEVELS[i][slot],
+            slot,
+            zone: zones[slot],
         };
-        dungeons[s] = Dungeon {
-            name: NAMES[i][s],
-            level: LEVELS[i][s],
-            slot: s,
-            zone,
-        };
-        s += 1;
+        slot += 1;
     }
-    let [x, y] = orient([-9, -23], bits);
-    let (hub, arena) = if seed == SEED && i == 0 {
-        ([8397799, 8397748], [8397440, 8398720])
-    } else {
-        ([cx - 25, cy - 76], [cx + x * 128, cy + y * 128])
-    };
     Chapter {
         name: BIOMES[i],
         hub,
@@ -268,6 +267,35 @@ const fn chapter(seed: i32, i: usize) -> Chapter {
         boss_level: LEVELS[i][3],
         dungeons,
     }
+}
+
+const fn chapter(seed: i32, i: usize) -> Chapter {
+    let [cx, cy] = biome_center(seed, i);
+    let bits = mix((seed as u32).wrapping_add((i as u32 + 1).wrapping_mul(0x9e3779b9)));
+
+    // Three directions around the settlement. At least one coordinate is 7 or
+    // 9 half-zones from a native cell centre, keeping the entire building outside
+    // the zones reserved for native villages, dungeons, and mission locations.
+    // Vary each bearing slightly as well as rotating/reflecting the whole plan.
+    let short_x = 7 + 2 * ((bits >> 3) & 1) as i32;
+    let short_y = 7 + 2 * ((bits >> 4) & 1) as i32;
+    let long_x = 15 + 2 * ((bits >> 5) & 1) as i32;
+    let long_y = 15 + 2 * ((bits >> 6) & 1) as i32;
+    let offsets = [[-short_x, -long_y], [long_x, -short_y], [-short_y, long_y]];
+    let mut zones = [[0; 2]; 3];
+    let mut slot = 0;
+    while slot < 3 {
+        let [dx, dy] = orient(offsets[slot], bits);
+        zones[slot] = [(cx + dx * 128) >> 8, (cy + dy * 128) >> 8];
+        slot += 1;
+    }
+    let [dx, dy] = orient([9, 9], bits);
+    let hub = if seed == SEED && i == 0 {
+        legacy_hub(0)
+    } else {
+        [cx - 25, cy - 76]
+    };
+    assemble_chapter(i, hub, [cx + dx * 128, cy + dy * 128], zones)
 }
 
 pub const fn chapters(seed: i32) -> [Chapter; 6] {
@@ -281,6 +309,45 @@ pub const fn chapters(seed: i32) -> [Chapter; 6] {
     ]
 }
 
+/// The second campaign layout. Old saves index room flags by zone and character
+/// positions by world coordinates; keep this atlas only for their import.
+const fn previous_chapter(seed: i32, i: usize) -> Chapter {
+    let [rx, ry] = region(seed, i);
+    let [ox, oy] = region(seed, 0);
+    let cx = (512 + rx - ox) * 16384 + 9216;
+    let cy = (512 + ry - oy) * 16384 + 9216;
+    let bits = mix((seed as u32).wrapping_add((i as u32 + 1).wrapping_mul(0x9e3779b9)));
+    let mut zones = [[0; 2]; 3];
+    let mut slot = 0;
+    while slot < 3 {
+        let [dx, dy] = orient([[-7, 7], [9, -9], [23, 9]][slot], bits);
+        zones[slot] = if seed == SEED && i == 0 {
+            legacy_dungeon_zone(0, slot)
+        } else {
+            [(cx + dx * 128) >> 8, (cy + dy * 128) >> 8]
+        };
+        slot += 1;
+    }
+    let [dx, dy] = orient([-9, -23], bits);
+    let (hub, arena) = if seed == SEED && i == 0 {
+        (legacy_hub(0), legacy_arena(0))
+    } else {
+        ([cx - 25, cy - 76], [cx + dx * 128, cy + dy * 128])
+    };
+    assemble_chapter(i, hub, arena, zones)
+}
+
+pub const fn previous_chapters(seed: i32) -> [Chapter; 6] {
+    [
+        previous_chapter(seed, 0),
+        previous_chapter(seed, 1),
+        previous_chapter(seed, 2),
+        previous_chapter(seed, 3),
+        previous_chapter(seed, 4),
+        previous_chapter(seed, 5),
+    ]
+}
+
 /// The original playtest world's updated itinerary.
 pub const CHAPTERS: [Chapter; 6] = chapters(SEED);
 
@@ -289,8 +356,7 @@ pub const CHAPTERS: [Chapter; 6] = chapters(SEED);
 /// The Alpha's noise still warps every border, height, and climate blend.
 pub(crate) fn shape_climate(seed: i32, rx: i32, ry: i32, p: &mut crate::climate::ClimatePoint) {
     if let Some(i) = chapter_for_region(seed, rx, ry) {
-        p.x = rx * 16384 + 9216;
-        p.y = ry * 16384 + 9216;
+        [p.x, p.y] = biome_grid_center(rx, ry);
         // Keep the seed's original spawn climate.
         if i == 0 {
             return;
@@ -311,20 +377,20 @@ pub(crate) fn shape_climate(seed: i32, rx: i32, ry: i32, p: &mut crate::climate:
         } else {
             p.elevation.clamp(24, 100)
         };
-    } else if (507..=517).contains(&rx)
-        && (507..=517).contains(&ry)
+    } else if (STARTER_BIOME - 5..=STARTER_BIOME + 5).contains(&rx)
+        && (STARTER_BIOME - 5..=STARTER_BIOME + 5).contains(&ry)
         && (0..6).any(|i| {
             let [x, y] = region(seed, i);
             (x - rx).abs() <= 1 && (y - ry).abs() <= 1
         })
     {
-        p.x = p.x.clamp(rx * 16384 + 5120, rx * 16384 + 11264);
-        p.y = p.y.clamp(ry * 16384 + 5120, ry * 16384 + 11264);
+        [p.x, p.y] = biome_grid_center(rx, ry);
     }
 }
 
 pub fn dungeon_at(seed: i32, zx: i32, zy: i32) -> Option<(usize, usize)> {
-    let i = chapter_for_region(seed, zx >> 6, zy >> 6)?;
+    let [rx, ry] = biome_region_at(zx * 256 + 128, zy * 256 + 128);
+    let i = chapter_for_region(seed, rx, ry)?;
     chapter(seed, i)
         .dungeons
         .iter()
@@ -333,7 +399,8 @@ pub fn dungeon_at(seed: i32, zx: i32, zy: i32) -> Option<(usize, usize)> {
 }
 
 pub fn chapter_for_inn(seed: i32, pos: [i64; 3]) -> Option<usize> {
-    let i = chapter_for_region(seed, (pos[0] >> 30) as i32, (pos[1] >> 30) as i32)?;
+    let [rx, ry] = biome_region_at((pos[0] >> 16) as i32, (pos[1] >> 16) as i32);
+    let i = chapter_for_region(seed, rx, ry)?;
     let cell = [pos[0] >> 27, pos[1] >> 27];
     (chapter(seed, i).hub.map(|v| i64::from(v >> 11)) == cell).then_some(i)
 }
@@ -364,7 +431,7 @@ impl Shores {
     }
 
     pub(crate) fn height(&self, x: i32, y: i32, native: f32) -> f32 {
-        if [x >> 14, y >> 14] != self.region {
+        if biome_region_at(x, y) != self.region {
             return native;
         }
         let mut height = native;
@@ -432,13 +499,54 @@ mod tests {
             world.create_region(512, 512);
         }
         let original = original.region(512, 512).unwrap();
-        let campaign = campaign.region(512, 512).unwrap();
-        assert_eq!(original.zones, campaign.zones);
-        assert_eq!(original.cells, campaign.cells);
+        let terrain = campaign.region(512, 512).unwrap();
+        for cx in 0..8 {
+            for cy in 0..8 {
+                let (rx, ry) = campaign.nearest_climate_region(512 * 16384 + cx * 2048 + 1024, 512 * 16384 + cy * 2048 + 1024);
+                if chapter_for_region(SEED, rx, ry) != Some(0) { continue }
+                assert_eq!(original.cells[(cx * 8 + cy) as usize], terrain.cells[(cx * 8 + cy) as usize]);
+                for zx in cx * 8..cx * 8 + 8 {
+                    for zy in cy * 8..cy * 8 + 8 {
+                        let zi = (zx * 64 + zy) as usize;
+                        assert_eq!(original.zones[zi], terrain.zones[zi]);
+                    }
+                }
+            }
+        }
+        let campaign = terrain;
         assert_eq!(
             campaign.zones[((32796 & 63) * 64 + (32803 & 63)) as usize].kind,
             3
         );
+    }
+
+    #[test]
+    fn dungeon_sites_cover_three_different_sectors_of_each_biome() {
+        for seed in (-64..=64).chain([SEED, i32::MIN, i32::MAX]) {
+            for (i, ch) in chapters(seed).into_iter().enumerate() {
+                let [cx, cy] = biome_center(seed, i);
+                let vertices = ch.dungeons.map(|d| {
+                    let [x, y] = d.center();
+                    [x - cx, y - cy]
+                });
+                let mut orientation = 0;
+                let mut twice_area = 0;
+                for edge in 0..3 {
+                    let [x, y] = vertices[edge];
+                    let [u, v] = vertices[(edge + 1) % 3];
+                    let cross = x * v - y * u;
+                    if orientation == 0 {
+                        orientation = cross.signum();
+                    }
+                    // The settlement must be inside the marked triangle. No two
+                    // sites should be close enough to form a single destination.
+                    assert_eq!(cross.signum(), orientation);
+                    assert!((x - u).pow(2) + (y - v).pow(2) >= 2900 * 2900);
+                    twice_area += cross;
+                }
+                assert!(twice_area.abs() >= 10_000_000);
+            }
+        }
     }
 
     #[test]
@@ -451,8 +559,9 @@ mod tests {
             for (i, ch) in itinerary.iter().enumerate() {
                 let [x, y] = ch.hub;
                 let [rx, ry] = region(seed, i);
-                for nx in rx - 1..=rx + 1 {
-                    for ny in ry - 1..=ry + 1 {
+                let [storage_x, storage_y] = [x >> 14, y >> 14];
+                for nx in storage_x - 1..=storage_x + 1 {
+                    for ny in storage_y - 1..=storage_y + 1 {
                         world.create_region(nx, ny);
                     }
                 }
@@ -490,7 +599,12 @@ mod tests {
                 for [bx, by] in ch.dungeons.iter().map(|d| d.center()).chain([ch.arena]) {
                     let [zx, zy] = [bx >> 8, by >> 8];
                     assert!(used.insert([zx, zy]));
-                    assert_eq!(world.nearest_climate_region(bx, by), (rx, ry));
+                    for dx in [-127, 0, 127] {
+                        for dy in [-127, 0, 127] {
+                            assert_eq!(world.nearest_climate_region(bx + dx, by + dy), (rx, ry),
+                                       "seed {seed} {} footprint crosses its biome", ch.name);
+                        }
+                    }
                     let record = world.region(zx >> 6, zy >> 6).unwrap().zones
                         [((zx & 63) * 64 + (zy & 63)) as usize];
                     assert_eq!(

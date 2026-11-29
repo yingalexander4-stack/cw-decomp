@@ -1388,10 +1388,12 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     world.rng = rng;
     // Restore only the authored encounter records from the old site's save.
     // The new zone's own blob, if present, is applied after generation and wins.
-    if chapter > 0 && world.has_name && world.seeds.seed() == crate::campaign::SEED {
-        if let Some(blob) = world.saved_blob(&legacy_room_key(site))
-            && load_rooms(zone, &blob)
-        {
+    if world.has_name {
+        let snapshot = world.saved_blob(&relocated_room_key(site)).or_else(|| {
+            (world.seeds.seed() == crate::campaign::SEED)
+                .then(|| world.saved_blob(&legacy_room_key(site))).flatten()
+        });
+        if let Some(blob) = snapshot && load_rooms(zone, &blob) {
             zone.dirty = true;
         }
     }
@@ -1427,6 +1429,46 @@ pub(crate) fn migrate_rooms(db: &cw_formats::SaveDb) -> cw_formats::Result<()> {
             }
         }
         Ok(())
+    })
+}
+
+fn relocated_room_key(site: usize) -> String {
+    format!("expedition_rooms_v2_{site}")
+}
+
+/// Snapshot the tagged actor records before any newly generated zone can overwrite
+/// their old address. Keep unrelated Alpha terrain and resident records in place.
+pub(crate) fn relocate_rooms(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::Result<()> {
+    const DONE: &str = "expedition_compact_layout";
+    if db.get(DONE)?.is_some() {
+        return Ok(());
+    }
+    db.batch(|db| {
+        if seed == crate::campaign::SEED {
+            migrate_rooms(db)?;
+        }
+        for (chapter, ch) in crate::campaign::previous_chapters(seed).iter().enumerate() {
+            for (slot, dungeon) in ch.dungeons.iter().enumerate() {
+                let site = chapter * 3 + slot;
+                let [x, y] = dungeon.zone;
+                let Some(blob) = db.get(&crate::save::zone_key(x, y))? else { continue };
+                let len = (sentry_count(slot) + 1) * 8 + 2 + TRAILER_MAGIC.len();
+                let trailer = if blob.ends_with(TRAILER_MAGIC) && blob.len() >= len {
+                    let record = &blob[blob.len()-len..];
+                    let tag = &record[len-10..len-8];
+                    (tag == (site as u16).to_le_bytes()).then_some(record)
+                } else if seed == crate::campaign::SEED && blob.len() >= LEGACY_BYTES {
+                    let record = &blob[blob.len()-LEGACY_BYTES..];
+                    (record.starts_with(LEGACY_MAGIC) && record[8..10] == (site as u16).to_le_bytes()).then_some(record)
+                } else {
+                    None
+                };
+                if let Some(record) = trailer {
+                    db.put(&relocated_room_key(site), record)?;
+                }
+            }
+        }
+        db.put(DONE, &[1])
     })
 }
 
@@ -1528,6 +1570,37 @@ mod tests {
                 assert_eq!(boss_site(id), Some((chapter, slot)));
                 assert!(used.insert(id));
             }
+        }
+    }
+
+    #[test]
+    fn compact_layout_keeps_exact_partial_clears_when_an_old_site_moves() {
+        for seed in [crate::campaign::SEED, -9173] {
+            let (chapter, slot) = (4, 2);
+            let site = chapter * 3 + slot;
+            let previous = crate::campaign::previous_chapters(seed)[chapter].dungeons[slot];
+            let current = crate::campaign::chapters(seed)[chapter].dungeons[slot];
+            assert_ne!(previous.zone, current.zone);
+            let [x, y] = previous.zone;
+            let mut old = Zone::new(x, y);
+            for n in 0..=sentry_count(slot) {
+                let id = if n == sentry_count(slot) { boss_id(chapter, slot) } else { guard_id(chapter, slot, n / 2, n % 2) };
+                old.spawns.push(Spawn {
+                    f38: [0, if n < 13 { 4 } else { NEVER_KILLED }, 0, 0, id as u32, (id >> 32) as u32],
+                    ..Spawn::NEW
+                });
+            }
+            let db = cw_formats::SaveDb::in_memory().unwrap();
+            let key = crate::save::zone_key(x, y);
+            db.put(&key, &old.save_blob()).unwrap();
+            relocate_rooms(&db, seed).unwrap();
+            db.put(&key, &Zone::new(x,y).save_blob()).unwrap();
+            relocate_rooms(&db, seed).unwrap();
+            let mut restored = old.clone();
+            for actor in &mut restored.spawns { actor.f38[1] = NEVER_KILLED; }
+            assert!(load_rooms(&mut restored, &db.get(&relocated_room_key(site)).unwrap().unwrap()));
+            assert_eq!(restored.spawns, old.spawns);
+            assert_eq!(next_room(&restored), Some(6));
         }
     }
 

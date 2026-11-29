@@ -126,8 +126,8 @@ fn outlying_residents_use_endgame_stats_gear_and_native_factions() {
 fn residents_in_each_campaign_land_keep_their_native_levels() {
     let mut world = World::new(26879);
     let mut seen = [false; 6];
-    for rx in 503..522 {
-        for ry in 503..522 {
+    for rx in 1358..1376 {
+        for ry in 1358..1376 {
             let Some(chapter) = cw_world::campaign::chapter_for_region(26879, rx, ry) else {
                 continue;
             };

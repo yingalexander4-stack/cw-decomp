@@ -11,6 +11,7 @@ use crate::util::{
 
 pub const MAX_HP: f32 = 10_000.0;
 pub const GLIDING_LEVEL: i32 = 40;
+pub const FLIGHT_SPEED_MULTIPLIER: f32 = 2.0;
 pub const FIREBOLT: u8 = 0x26;
 pub const WINDUP_MS: i32 = 60;
 pub const SHOT_INTERVAL_MS: i32 = 250;
@@ -45,6 +46,12 @@ impl FlightPose {
 
 pub fn is_dragon(e: &EntityData) -> bool {
     i32_at(&e.0, 0x54) == cw_world::dragon::ENTITY
+}
+
+/// Keep both native meters at their full finite value for the HUD, saves and movement checks.
+pub fn restore_stamina(st: &mut CreatureState) {
+    st.stamina = 1.0;
+    st.riding.ride_stamina = 1.0;
 }
 
 pub fn wings_open(e: &EntityData) -> bool {
@@ -93,7 +100,13 @@ pub fn dash(e: &mut EntityData, st: &mut CreatureState) {
     wf32(&mut e.0, 0x20, (-heading[0]).atan2(heading[1]).to_degrees());
     let pitch = aim[2] / horizontal.hypot(aim[2]).max(0.001);
     // Redirect a dive as well as a climb. The glide physics damps the forward impulse.
-    set_vec3f(&mut e.0, 0x24, [heading[0] * 12.0, heading[1] * 12.0, 18.0 + 8.0 * pitch]);
+    let forward_speed = if flags & GLIDE_FLAG != 0 && crate::util::u32_at(&e.0, 0x4c) & 1 == 0 {
+        let velocity = vec3f_at(&e.0, 0x24);
+        velocity[0].hypot(velocity[1]).max(12.0)
+    } else {
+        12.0
+    };
+    set_vec3f(&mut e.0, 0x24, [heading[0] * forward_speed, heading[1] * forward_speed, 18.0 + 8.0 * pitch]);
     set_vec3f(&mut e.0, 0x3c, [heading[0] * DASH_IMPULSE, heading[1] * DASH_IMPULSE, 0.0]);
     st.cooldowns.insert(DASH, DASH_COOLDOWN);
 }
@@ -174,5 +187,88 @@ mod tests {
         assert!((muzzle[1] + t * breath.vel[1]).abs() < 0.001);
         assert!((muzzle[2] + t * breath.vel[2]).abs() < 0.001);
         assert_eq!((breath.kind, breath.sub, breath.radius), (wand.kind, wand.sub, wand.radius));
+    }
+}
+
+#[cfg(test)]
+mod poise_tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use cw_net::{EntityData, ServerUpdate, packet::Hit};
+    use crate::{
+        client::{fall_damage, glide},
+        combat::{CreatureState, apply_hit},
+        dragon::{self, FIREBOLT},
+        util::{f32_at, i32_at, set_vec3f, vec3f_at, w64, wf32, wi32},
+    };
+    use cw_world::World;
+
+    fn player(dragon: bool) -> EntityData {
+        let mut e = EntityData::new_creature();
+        e.0[0x50] = 0;
+        e.0[0x58] = FIREBOLT;
+        wi32(&mut e.0, 0x54, if dragon { cw_world::dragon::ENTITY } else { 0 });
+        let hp = crate::stats::max_hp(&e);
+        wf32(&mut e.0, 0x15c, hp);
+        set_vec3f(&mut e.0, 0x24, [20.0, 0.0, 0.0]);
+        e
+    }
+
+    #[test]
+    fn damage_applies_without_stun_or_displacement_in_solo_and_server_hits() {
+        let mut hit = Hit::default();
+        w64(&mut hit.0, 8, 1);
+        wf32(&mut hit.0, 0x10, 17.0);
+        wi32(&mut hit.0, 0x18, 1500);
+        set_vec3f(&mut hit.0, 0x38, [3.0, 4.0, 5.0]);
+        for is_dragon in [false, true] {
+            let mut world = World::new(1);
+            let mut entities = BTreeMap::from([(1, player(is_dragon))]);
+            let hp = f32_at(&entities[&1].0, 0x15c);
+            let mut states = BTreeMap::new();
+            let mut out = ServerUpdate::default();
+            let mut dirty = BTreeSet::new();
+            apply_hit(&mut world, &mut entities, &mut states, &hit, &mut out, &mut dirty, false);
+            assert_eq!(out.hits.len(), 1);
+            let relayed = &out.hits[0].0;
+            assert_eq!(f32_at(relayed, 0x10), 17.0);
+            assert_eq!(i32_at(relayed, 0x18), if is_dragon { 0 } else { 1500 });
+            assert_eq!(vec3f_at(relayed, 0x38), if is_dragon { [0.0; 3] } else { [3.0, 4.0, 5.0] });
+            world.local_player = Some(1);
+            apply_hit(&mut world, &mut entities, &mut states, &hit, &mut out, &mut dirty, false);
+            let e = &entities[&1];
+            assert_eq!(f32_at(&e.0, 0x15c), hp - 17.0);
+            assert_eq!(i32_at(&e.0, 0x11c) > 0, !is_dragon);
+            assert_eq!(vec3f_at(&e.0, 0x24), if is_dragon { [20.0, 0.0, 0.0] } else { [0.0; 3] });
+            assert_eq!(vec3f_at(&e.0, 0x3c), if is_dragon { [0.0; 3] } else { [3.0, 4.0, 5.0] });
+        }
+    }
+
+    #[test]
+    fn dragon_can_fly_after_a_wall_impact_and_still_takes_fall_damage() {
+        let mut world = World::new(1);
+        world.local_player = Some(1);
+        for is_dragon in [false, true] {
+            let mut e = player(is_dragon);
+            let st = CreatureState {
+                wall_normal: [-1.0, 0.0, 0.0],
+                ground_z: 30.0,
+                ..Default::default()
+            };
+            let mut out = ServerUpdate::default();
+            let mut flags = 0x10;
+            let mut vel = [20.0, 0.0, 0.0];
+            glide(&world, &mut e, &st, 1, 4, &mut flags, &mut vel, 0.02, &mut out);
+            assert_eq!(flags & 0x10 != 0, is_dragon);
+            assert_eq!(i32_at(&e.0, 0x11c) > 0, !is_dragon);
+            let hp = f32_at(&e.0, 0x15c);
+            wi32(&mut e.0, 0x11c, -3000);
+            fall_damage(&mut world, &mut e, &st, 1, 0, -18.0, &mut flags, &mut out);
+            assert!(f32_at(&e.0, 0x15c) < hp);
+            assert_eq!(i32_at(&e.0, 0x11c) > 0, !is_dragon);
+            if is_dragon {
+                assert!(dragon::can_dash(&e, &st));
+            }
+        }
     }
 }

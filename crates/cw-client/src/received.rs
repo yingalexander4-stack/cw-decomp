@@ -420,15 +420,15 @@ pub fn local_hits(t: &mut Target<'_>, hits: &[cw_net::packet::Hit], out: &mut Se
         let ty = h[0x45];
         let dmg = f32_at(h, 0x10);
         let dir = [f32_at(h, 0x38), f32_at(h, 0x3c), f32_at(h, 0x40)];
-        if ty != 3 && ty == 1 && dmg > 0.0 {
-            for (i, v) in dir.iter().enumerate() {
-                wf32(&mut e.0, 0x24 + i * 4, *v);
-            }
-            st.ai.hit_flash = 1.0;
-        }
+        let dragon = cw_sim::dragon::is_dragon(e);
         if ty == 1 {
-            for (i, v) in dir.iter().enumerate() {
-                wf32(&mut e.0, 0x24 + i * 4, *v);
+            if dmg > 0.0 {
+                st.ai.hit_flash = 1.0;
+            }
+            if !dragon {
+                for (i, v) in dir.iter().enumerate() {
+                    wf32(&mut e.0, 0x24 + i * 4, *v);
+                }
             }
             let g = cw_sim::combat_ai::block_strength(e);
             let x = dmg / g;
@@ -480,7 +480,7 @@ pub fn local_hits(t: &mut Target<'_>, hits: &[cw_net::packet::Hit], out: &mut Se
                 }
             }
             let stun = i32_at(h, 0x18);
-            if stun > 0 {
+            if !dragon && stun > 0 {
                 let cur = i32_at(&e.0, 0x11c);
                 e.0[0x11c..0x120].copy_from_slice(&stun.max(cur).to_le_bytes());
             }
@@ -593,6 +593,29 @@ mod tests {
         dirty.clear();
         mark_zones(&mut dirty, &[at(-5, 100)]);
         assert!(dirty.is_empty());
+    }
+
+    #[test]
+    fn dragon_preserves_momentum_on_received_hits() {
+        let (mut w, mut entities, mut states) = target_parts();
+        let e = entities.get_mut(&1).unwrap();
+        e.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        wf32(&mut e.0, 0x15c, cw_sim::dragon::MAX_HP);
+        wf32(&mut e.0, 0x24, 12.0);
+        let (mut proj, mut i8, mut dirty) = (Vec::new(), BTreeMap::new(), BTreeSet::new());
+        let mut t = Target { world: &mut w, entities: &mut entities, states: &mut states, projectiles: &mut proj, items8: &mut i8, dirty_zones: &mut dirty, local: 1, text: None };
+        let mut h = Hit::default();
+        h.0[8..16].copy_from_slice(&1i64.to_le_bytes());
+        wf32(&mut h.0, 0x10, 30.0);
+        h.0[0x18..0x1c].copy_from_slice(&500i32.to_le_bytes());
+        wf32(&mut h.0, 0x38, -8.0);
+        let mut guarded = h.clone();
+        guarded.0[0x45] = 1;
+        local_hits(&mut t, &[h, guarded], &mut ServerUpdate::default());
+        let e = &entities[&1];
+        assert_eq!(f32_at(&e.0, 0x15c), cw_sim::dragon::MAX_HP - 30.0);
+        assert!(i32_at(&e.0, 0x11c) <= 0);
+        assert_eq!(f32_at(&e.0, 0x24), 12.0);
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub struct WorldCs {
     pub requested_name: String,
     /// Stock servers use Alpha’s original geometry on every seed.
     pub requested_stock_terrain: bool,
-    pub first_frontier_visit: bool,
+    pub first_compact_visit: bool,
     pub loaded_stock_terrain: bool,
     /// `GC+0x800448` (`World+0x800164`), `GC+0x378`: the world `World::load 0x005a52e0` last
     /// loaded. `None` before the first load (the original's constructor loads nothing either;
@@ -668,10 +668,11 @@ pub fn unload_pass(world: &mut World, centres: &[(i32, i32)], switching: bool) -
             out.regions.push((rx, ry));
             out.saves.push(PendingSave::Region(rx, ry, region));
         }
-        if !within(5) && world.remove_region(rx, ry) {
+        if !world.campaign_terrain && !within(5) && world.remove_region(rx, ry) {
             out.points.push((rx, ry));
         }
     }
+    out.points.extend(world.trim_compact_climate(if switching { &[] } else { centres }));
     out
 }
 
@@ -724,7 +725,7 @@ impl Unloaded {
 pub fn zone_pass(shared: &ClientShared, st: &mut ZoneThread) -> bool {
     let (matches, centres, player_block, request) = {
         let cs = shared.lock_world_cs();
-        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain, cs.first_frontier_visit))
+        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain, cs.first_compact_visit))
     };
     let mut generated = false;
     if matches {
@@ -828,6 +829,45 @@ pub fn terrain_save_name(seed: i32, name: &str, stock_terrain: bool) -> String {
     }
 }
 
+/// The low eighteen bits in the per-world discovery record identify named dungeons.
+pub const COMPACT_LAYOUT_VISITED: u32 = 1 << 31;
+
+fn compact_arrival_chapter(world: &mut World, pos: [i64; 3]) -> Option<usize> {
+    use cw_world::campaign::{chapter_for_region, chapters, previous_chapters};
+    let seed = world.seeds.seed();
+    let progress = world.progress.chapter;
+    if seed == cw_world::campaign::SEED && world.saved_blob(cw_world::campaign_progress::LEGACY_KEY).is_some()
+        && let Some(chapter) = legacy_arrival_chapter(pos, progress)
+    {
+        return Some(chapter);
+    }
+    let [x, y, _] = pos.map(|v| (v >> 16) as i32);
+    let near = |p: [i32; 2], r| x.abs_diff(p[0]).max(y.abs_diff(p[1])) <= r;
+    let old = previous_chapters(seed);
+    let new = chapters(seed);
+    let home = progress.min(new.len() - 1);
+    for (a,b) in old.iter().zip(&new) {
+        if (a.hub != b.hub && near(a.hub, 384)) || (a.arena != b.arena && near(a.arena, 128))
+            || a.dungeons.iter().zip(&b.dungeons).any(|(d,e)| d.zone != e.zone && near(d.center(), 128))
+        {
+            return Some(home);
+        }
+    }
+    // A traveler midway through an earlier expedition may now be in endgame terrain.
+    let old_region = [x >> 14, y >> 14];
+    if progress < old.len() && old.iter().any(|ch| ch.hub.map(|v| v >> 14) == old_region) {
+        let (gx, gy) = world.climate_region_at(x, y);
+        for rx in gx - 1..=gx + 1 {
+            for ry in gy - 1..=gy + 1 {
+                world.get_or_create_climate_point(rx, ry);
+            }
+        }
+        let (rx, ry) = world.nearest_climate_region(x, y);
+        if chapter_for_region(seed, rx, ry).is_none() { return Some(home); }
+    }
+    None
+}
+
 /// Old expedition saves can put a traveler inside a replacement building or at a
 /// town thousands of blocks from its new location. Only relocate that first visit.
 fn legacy_arrival_chapter(pos: [i64; 3], progress: usize) -> Option<usize> {
@@ -846,8 +886,33 @@ fn legacy_arrival_chapter(pos: [i64; 3], progress: usize) -> Option<usize> {
     None
 }
 
+/// If a changed hillside encloses an existing character, find the closest clear
+/// two-block opening directly overhead. Preserve valid flight and swimming positions.
+fn restore_compact_position(world: &mut World, pos: [i64; 3]) -> [i64; 3] {
+    if let Some(chapter) = compact_arrival_chapter(world, pos) {
+        let [zx, zy] = cw_world::campaign::chapters(world.seeds.seed())[chapter].hub.map(|v| v >> 8);
+        world.generate_zone(zx, zy);
+        if let Some(landing) = cw_world::campaign::inn_arrival(world, chapter) {
+            return landing;
+        }
+    }
+    let [x, y, z] = pos.map(|v| (v >> 16) as i32);
+    if !(0..(1 << 24)).contains(&x) || !(0..(1 << 24)).contains(&y) { return pos; }
+    let (zx, zy) = (x >> 8, y >> 8);
+    world.generate_zone(zx, zy);
+    let Some(zone) = world.zone(zx, zy) else { return pos };
+    let solid = |h| !matches!(zone.block(x, y, h)[3] & 31, 0 | 2);
+    let column = zone.column(x, y);
+    if !solid(z) && !solid(z.saturating_add(1)) { return pos; }
+    let ceiling = column.height + column.blocks.len() as i32;
+    if let Some(height) = (z.max(column.height)..=ceiling).find(|&h| !solid(h) && !solid(h+1)) {
+        return [pos[0], pos[1], (i64::from(height) << 16) + 32768];
+    }
+    pos
+}
+
 /// The world switch of the zone thread (0x0046af68..0x0046b6a0).
-fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool, first_frontier_visit: bool) {
+fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool, first_compact_visit: bool) {
     // The old world's handed-off writes land before the database is opened again (the `time`
     // blob read below).
     shared.saves.flush();
@@ -856,13 +921,8 @@ fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str,
     let terrain_switch = shared.lock_world_cs().loaded.as_ref().is_some_and(|(s, n)| *s == seed && n == name);
     let spawn = [world.spawn[0], world.spawn[1], 0.0f32];
     let saved = shared.positions.lock().unwrap_or_else(|e| e.into_inner()).get(&(seed, name.as_bytes().to_vec())).copied();
-    let saved = if first_frontier_visit && !terrain_switch && !stock_terrain && seed == cw_world::campaign::SEED
-        && let Some(chapter) = saved.and_then(|p| legacy_arrival_chapter(p, world.progress.chapter))
-        && world.saved_blob(cw_world::campaign_progress::LEGACY_KEY).is_some()
-    {
-        let [zx, zy] = cw_world::campaign::CHAPTERS[chapter].hub.map(|v| v >> 8);
-        world.generate_zone(zx, zy);
-        cw_world::campaign::inn_arrival(&world, chapter).or(saved)
+    let saved = if first_compact_visit && !terrain_switch && !stock_terrain {
+        saved.map(|p| restore_compact_position(&mut world, p))
     } else {
         saved
     };
@@ -955,6 +1015,19 @@ impl Drop for Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_layout_moves_old_campaign_positions_and_keeps_the_starting_inn() {
+        for seed in [26879, -9173] {
+            let mut w = World::new(seed);
+            let old = cw_world::campaign::previous_chapters(seed);
+            let position = |[x, y]: [i32; 2]| [i64::from(x) << 16, i64::from(y) << 16, 20 << 16];
+            assert_eq!(compact_arrival_chapter(&mut w, position(old[0].hub)), None);
+            assert_eq!(compact_arrival_chapter(&mut w, position(old[5].hub)), Some(0));
+            w.progress.chapter = 3;
+            assert_eq!(compact_arrival_chapter(&mut w, position(old[3].dungeons[1].center())), Some(3));
+        }
+    }
 
     #[test]
     fn old_remote_inns_and_rebuilt_halls_restore_at_the_active_inn() {

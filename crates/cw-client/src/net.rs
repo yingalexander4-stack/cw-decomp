@@ -392,6 +392,9 @@ pub fn apply_join(world: &mut NetWorld, new_id: i64) {
     world.render_snapshots.clear();
     let mut st = CreatureState { inventory: old_state.inventory, ..CreatureState::default() };
     st.riding.ride_stamina = old_state.riding.ride_stamina;
+    if cw_sim::dragon::is_dragon(&entity) {
+        cw_sim::dragon::restore_stamina(&mut st);
+    }
     world.entities.insert(new_id, entity);
     world.states.insert(new_id, st);
     world.local_player = new_id;
@@ -1164,6 +1167,16 @@ mod tests {
         assert_eq!(w.entities.len(), 1);
         assert_eq!(w.entities[&4], me);
         assert!(w.regions_reset);
+
+        // Joining a server rebuilds the local actor's transient state. A dragon
+        // loaded from an older save can arrive with either meter depleted.
+        w.entities.get_mut(&4).unwrap().0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        let st = w.states.get_mut(&4).unwrap();
+        st.stamina = 0.0;
+        st.riding.ride_stamina = 0.0;
+        apply_join(&mut w, 5);
+        assert_eq!(w.states[&5].stamina, 1.0);
+        assert_eq!(w.states[&5].riding.ride_stamina, 1.0);
     }
 
     fn entity_update(eid: i64, prev: &EntityData, cur: &EntityData, full: bool) -> Vec<u8> {

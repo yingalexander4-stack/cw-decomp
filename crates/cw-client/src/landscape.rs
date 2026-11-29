@@ -58,7 +58,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use cw_render::map::{MapTiles, mesh_tile_voxels, point_dist_sq, warped_query};
+use cw_world::climate::warped_query;
+use cw_render::map::{MapTiles, mesh_tile_voxels, point_dist_sq};
 use cw_world::World;
 use cw_world::climate::ClimatePoint;
 use cw_world::zone::{Column, Zone};
@@ -280,20 +281,33 @@ impl ZoneTileBuild {
     }
 }
 
-/// The climate points `(rx + dx, ry + dy)`, `dx, dy` in -1..=1, that `buildLandscapeTile`
-/// reads, or `None` when it builds nothing (an unnamed world, a region out of range, a missing
-/// point).
-pub fn region_points(world: &World, rx: i32, ry: i32) -> Option<[[ClimatePoint; 3]; 3]> {
-    if !world.has_name || !(0..0x400).contains(&rx) || !(0..0x400).contains(&ry) {
+/// Physical bounds and coordinates for rasterizing one climate cell.
+pub struct RegionSamples {
+    neighbours: [[Option<ClimatePoint>; 5]; 5],
+    center: [i32; 2],
+    spacing: i32,
+    compact: bool,
+}
+
+/// Copy the points needed to build this landscape tile without holding the world lock.
+/// The central nine points must exist. Points from the next ring compete on the
+/// opposite side of a compact biome's border when the corresponding terrain is loaded.
+pub fn region_points(world: &World, rx: i32, ry: i32) -> Option<RegionSamples> {
+    if !world.has_name || !(0..world.climate_grid_len()).contains(&rx) || !(0..world.climate_grid_len()).contains(&ry) {
         return None;
     }
-    let mut out = [[None; 3]; 3];
-    for dx in -1..=1 {
-        for dy in -1..=1 {
-            out[(dx + 1) as usize][(dy + 1) as usize] = Some(*world.climate_point(rx + dx, ry + dy)?);
-        }
+    let neighbours: [[Option<ClimatePoint>; 5]; 5] = std::array::from_fn(|i| {
+        std::array::from_fn(|j| world.climate_point(rx + i as i32 - 2, ry + j as i32 - 2).copied())
+    });
+    if neighbours[1..4].iter().any(|row| row[1..4].contains(&None)) {
+        return None;
     }
-    Some(out.map(|r| r.map(|p| p.expect("filled above"))))
+    Some(RegionSamples {
+        neighbours,
+        center: world.climate_block_center(rx, ry),
+        spacing: world.climate_spacing(),
+        compact: world.campaign_terrain,
+    })
 }
 
 /// A way to run a unit of work with the world readable (the worker takes the read lock around
@@ -331,7 +345,7 @@ impl LandscapeBuilder {
 
     /// [`LandscapeBuilder::region_tile`] from the region's 3x3 climate points (all the world
     /// data it reads, [`region_points`]), so the world lock is held only to copy them.
-    pub fn region_tile_from(&mut self, points: Option<[[ClimatePoint; 3]; 3]>, tiles: &Mutex<MapTiles>, rx: i32, ry: i32) {
+    pub fn region_tile_from(&mut self, points: Option<RegionSamples>, tiles: &Mutex<MapTiles>, rx: i32, ry: i32) {
         // 0x0060257c..0x006027e0: no tile object: the `"land" rx "_" ry` blob, when the map
         // database has it, becomes the tile (+0x20 min zone, +0x28 visible, the model, +4..
         // the climate point), and the rebuild below runs whatever its +0x30. With a tile
@@ -353,24 +367,43 @@ impl LandscapeBuilder {
                 false
             }
         };
-        let Some(points) = points else { return };
+        let Some(RegionSamples { neighbours, center, spacing, compact }) = points else { return };
         if !loaded && tiles.lock().expect("map tiles").region_tile(rx, ry).is_some_and(|t| !t.dirty) {
             return;
         }
-        let own = points[1][1];
+        let own = neighbours[2][2].expect("region_points includes the central point");
         tiles.lock().expect("map tiles").ensure_region_tile(rx, ry, [own.x, own.y], own.elevation);
         // 0x00602b..: a zone belongs to the region whose climate point is nearest to the
         // warped zone corner; a neighbour wins when its distance is below the truncated own
         // distance.
+        let [x_min, y_min] = center.map(|c| c - spacing / 2);
         let owns = |zx: i32, zy: i32| {
-            let (qx, qy) = warped_query(zx << 8, zy << 8);
+            let (bx, by) = (zx << 8, zy << 8);
+            let (qx, qy) = warped_query(bx, by, spacing);
+            if compact {
+                // Use the same nine candidates and first-on-tie rule as the world.
+                let ox = (bx - x_min).div_euclid(spacing);
+                let oy = (by - y_min).div_euclid(spacing);
+                if ox.abs() > 1 || oy.abs() > 1 {
+                    return false;
+                }
+                let mut best = (i32::MAX, -1, -1);
+                for i in ox + 1..=ox + 3 {
+                    for j in oy + 1..=oy + 3 {
+                        if let Some(p) = neighbours[i as usize][j as usize] {
+                            best = best.min((point_dist_sq([p.x, p.y], qx, qy) as i32, i, j));
+                        }
+                    }
+                }
+                return (best.1, best.2) == (2, 2);
+            }
             let d = point_dist_sq([own.x, own.y], qx, qy);
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     if dx == 0 && dy == 0 {
                         continue;
                     }
-                    let p = points[(dx + 1) as usize][(dy + 1) as usize];
+                    let p = neighbours[(dx + 2) as usize][(dy + 2) as usize].expect("region_points includes all adjacent points");
                     if point_dist_sq([p.x, p.y], qx, qy) < (d as i32) as f32 {
                         return false;
                     }
@@ -380,8 +413,10 @@ impl LandscapeBuilder {
         };
         // First pass: bounding box, both ends inclusive.
         let mut bbox: Option<[i32; 4]> = None;
-        for zx in rx * 64 - 64..=(rx + 2) * 64 {
-            for zy in ry * 64 - 64..=(ry + 2) * 64 {
+        let start = [(x_min - spacing) >> 8, (y_min - spacing) >> 8];
+        let end = [(x_min + 2 * spacing) >> 8, (y_min + 2 * spacing) >> 8];
+        for zx in start[0]..=end[0] {
+            for zy in start[1]..=end[1] {
                 if !owns(zx, zy) {
                     continue;
                 }
@@ -397,8 +432,8 @@ impl LandscapeBuilder {
         {
             let t = tiles.lock().expect("map tiles");
             // Second pass: upper ends exclusive (as compiled).
-            for zx in rx * 64 - 64..(rx + 2) * 64 {
-                for zy in ry * 64 - 64..(ry + 2) * 64 {
+            for zx in start[0]..end[0] {
+                for zy in start[1]..end[1] {
                     if !owns(zx, zy) {
                         continue;
                     }
@@ -535,8 +570,10 @@ impl LandscapeBuilder {
                 read(&mut |w| self.load_region(w, tiles, rx, ry));
             }
         }
-        for rx in rcx - 3..=rcx + 3 {
-            for ry in rcy - 3..=rcy + 3 {
+        let mut climate = (rcx, rcy);
+        read(&mut |w| climate = w.climate_region_at(cx << 8, cy << 8));
+        for rx in climate.0 - 3..=climate.0 + 3 {
+            for ry in climate.1 - 3..=climate.1 + 3 {
                 // Only the climate points under the world lock; the tile outside it.
                 let mut points = None;
                 read(&mut |w| points = region_points(w, rx, ry));
@@ -576,7 +613,7 @@ impl LandscapeBuilder {
     /// a landscape tile's, visible byte included, as [`MapTiles::drop_region_tile`] keeps it,
     /// the state 0x006050b0 saved at its last rebuild).
     /// The original also saves and frees region records beyond 8 regions; they are kept here.
-    pub fn evict(&mut self, tiles: &Mutex<MapTiles>, centre: [i32; 2]) {
+    pub fn evict(&mut self, tiles: &Mutex<MapTiles>, centre: [i32; 2], climate: (i32, i32)) {
         let [cx, cy] = centre;
         let mut t = tiles.lock().expect("map tiles");
         for (zx, zy) in t.tiled_zones() {
@@ -584,7 +621,7 @@ impl LandscapeBuilder {
                 t.drop_zone_tile(zx, zy);
             }
         }
-        let (rcx, rcy) = (cx / 64, cy / 64);
+        let (rcx, rcy) = climate;
         for (rx, ry) in t.region_tile_keys() {
             if (rx - rcx).abs() > 8 || (ry - rcy).abs() > 8 {
                 t.drop_region_tile(rx, ry);
@@ -667,7 +704,8 @@ fn run(world: Arc<RwLock<World>>, gate: Arc<FrameGate>, tiles: Arc<Mutex<MapTile
             centre,
         );
         if last_evict.elapsed() > Duration::from_millis(1000) {
-            builder.evict(&tiles, centre);
+            let climate = world.read().unwrap_or_else(|e| e.into_inner()).climate_region_at(centre[0] << 8, centre[1] << 8);
+            builder.evict(&tiles, centre, climate);
             last_evict = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -766,7 +804,7 @@ mod tests {
         let tiles = Mutex::new(MapTiles::new());
         let mut b = LandscapeBuilder::new();
         b.iterate(&w, &tiles, [10, 20]);
-        b.evict(&tiles, [30, 20]);
+        b.evict(&tiles, [30, 20], w.climate_region_at(30 << 8, 20 << 8));
         assert!(tiles.lock().unwrap().entry(10, 20).unwrap().tile.is_none());
         tiles.lock().unwrap().take_mesh_events();
         b.zone_tile(&w, &tiles, 10, 20);
@@ -775,7 +813,7 @@ mod tests {
         assert_eq!(t.take_mesh_events().len(), 1);
     }
 
-    fn points_around(rx: i32, ry: i32) -> [[ClimatePoint; 3]; 3] {
+    fn points_around(rx: i32, ry: i32) -> RegionSamples {
         let p = |dx: i32, dy: i32| ClimatePoint {
             x: (rx + dx) * 0x4000 + 0x2000,
             y: (ry + dy) * 0x4000 + 0x2000,
@@ -785,11 +823,59 @@ mod tests {
             seed: 0,
             elevation: 7,
         };
-        [-1, 0, 1].map(|dx| [-1, 0, 1].map(|dy| p(dx, dy)))
+        RegionSamples {
+            neighbours: [-2, -1, 0, 1, 2].map(|dx| [-2, -1, 0, 1, 2].map(|dy| Some(p(dx, dy)))),
+            center: [rx, ry].map(|c| c * 16384 + 8192), spacing: 16384, compact: false,
+        }
     }
 
     fn saved(visible: bool) -> SavedLand {
         SavedLand { visible, min_zone: [1, 2], size: [1, 1, 1], voxels: vec![[255; 3]], point: [10 * 0x4000 + 0x2000; 2], elevation: 7 }
+    }
+
+    #[test]
+    fn compact_landscape_tiles_match_warped_terrain_and_discover_independently() {
+        let mut world = World::new(26879);
+        let chapter = cw_world::campaign::chapters(26879)[0];
+        let (rx, ry) = world.climate_region_at(chapter.hub[0], chapter.hub[1]);
+        assert!(rx > 1023 && ry > 1023);
+        for x in rx - 4..=rx + 4 {
+            for y in ry - 4..=ry + 4 {
+                world.get_or_create_climate_point(x, y);
+            }
+        }
+        let tiles = Mutex::new(MapTiles::new());
+        let mut builder = LandscapeBuilder::new();
+        for x in rx - 2..=rx + 2 {
+            for y in ry - 2..=ry + 2 {
+                builder.region_tile(&world, &tiles, x, y);
+            }
+        }
+        let mut t = tiles.lock().unwrap();
+        let [center_x, center_y] = world.climate_block_center(rx, ry).map(|b| b >> 8);
+        // Sample both sides of every border around the first climate point.
+        let zones = world.climate_spacing() >> 8;
+        for zx in center_x - zones..=center_x + zones {
+            for zy in center_y - zones..=center_y + zones {
+                let (x, y) = (zx << 8, zy << 8);
+                let (nx, ny) = world.nearest_climate_region(x, y);
+                assert_eq!(cw_render::map::nearest_region_key(&t, &world, x, y), Some((nx, ny)));
+                for tx in rx - 1..=rx + 1 {
+                    for ty in ry - 1..=ry + 1 {
+                        let r = t.region_tile(tx, ty).unwrap();
+                        let tile = r.tile.as_ref().unwrap();
+                        let (xx, yy) = (zx - r.min_zone[0], zy - r.min_zone[1]);
+                        let covered = (0..tile.size[0]).contains(&xx) && (0..tile.size[1]).contains(&yy)
+                            && tile.voxels[(yy * tile.size[0] + xx) as usize] != [0; 3];
+                        assert_eq!(covered, (tx, ty) == (nx, ny), "wrong region at zone {zx},{zy}");
+                    }
+                }
+            }
+        }
+        let own = *world.climate_point(rx, ry).unwrap();
+        assert_eq!(t.discover_region(&world, Some([own.x, own.y]), own.x, own.y, 3000), Some((rx, ry)));
+        assert!(t.region_tile(rx, ry).unwrap().visible);
+        assert!(!t.region_tile(rx + 1,ry).unwrap().visible);
     }
 
     #[test]
@@ -831,7 +917,7 @@ mod tests {
             let r = t.ensure_region_tile(10, 10, [10 * 0x4000 + 0x2000; 2], 7);
             r.visible = true;
         }
-        b.evict(&tiles, [30 * 64, 10 * 64]);
+        b.evict(&tiles, [30 * 64, 10 * 64], (30, 10));
         assert!(tiles.lock().unwrap().region_tile(10, 10).is_none());
         b.region_tile_from(Some(points_around(10, 10)), &tiles, 10, 10);
         assert!(tiles.lock().unwrap().region_tile(10, 10).unwrap().visible);

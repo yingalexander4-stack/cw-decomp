@@ -1194,6 +1194,9 @@ impl Controller {
         }
         let mut st = fresh_player_state();
         st.riding.ride_stamina = r.ride_stamina;
+        if cw_sim::dragon::is_dragon(&e) {
+            cw_sim::dragon::restore_stamina(&mut st);
+        }
         st.riding.render_pos = old_pos;
         st.inventory.pages = r.tabs.iter().map(|t| t.iter().map(|b| cw_world::inventory::Slot { count: i32::from_le_bytes(b[0..4].try_into().unwrap()), item: Item::from_bytes(&b[4..]) }).collect()).collect();
         st.inventory.gold = r.coins;
@@ -1434,8 +1437,9 @@ impl Controller {
             nw.stock_terrain = stock;
             drop(nw);
             let mut cs = self.shared.lock_world_cs();
-            cs.first_frontier_visit = !self.net.connected.load(Ordering::SeqCst)
-                && !self.discoveries.contains_key(&(seed, name.as_bytes().to_vec()));
+            cs.first_compact_visit = !self.net.connected.load(Ordering::SeqCst)
+                && self.discoveries.get(&(seed, name.as_bytes().to_vec())).copied().unwrap_or(0)
+                    & crate::threads::COMPACT_LAYOUT_VISITED == 0;
             cs.requested_stock_terrain = stock;
             cs.requested_seed = seed;
             cs.requested_name = name.to_string();
@@ -1571,7 +1575,7 @@ impl Controller {
             }
             let map_name = crate::threads::terrain_save_name(seed, &name, stock);
             if !stock && !name.is_empty() {
-                self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default();
+                *self.discoveries.entry((seed, name.as_bytes().to_vec())).or_default() |= crate::threads::COMPACT_LAYOUT_VISITED;
             }
             self.map_blobs.campaign = !stock;
             singleplayer::load_map(&self.game_dir, &map_name, &self.shared.tiles, &mut self.map_blobs);
@@ -2451,8 +2455,9 @@ impl Controller {
         self.shared.lock_tiles().mark_visited(zone.0, zone.1);
         // 0x0048d51c..0x0048d5e5 (`update`, every frame): the landscape tile of the region
         // under the player becomes visible on the far map (`MapTiles::discover_region`).
-        let point = self.shared.read_world().nearest_climate_point(bx, by).map(|c| [c.x, c.y]);
-        self.shared.lock_tiles().discover_region(point, bx, by, self.world_ms);
+        let world = self.shared.read_world();
+        let point = world.nearest_climate_point(bx, by).map(|c| [c.x, c.y]);
+        self.shared.lock_tiles().discover_region(&*world, point, bx, by, self.world_ms);
     }
 
     // -----------------------------------------------------------------------------------------
