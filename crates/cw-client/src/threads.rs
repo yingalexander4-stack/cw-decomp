@@ -114,8 +114,9 @@ pub struct WorldCs {
     /// `GC+0x800a50`, `GC+0x800a54`: the world `startWorld 0x0046f620` asked for.
     pub requested_seed: i32,
     pub requested_name: String,
-    /// A stock server on the expedition seed needs Alpha’s original geometry.
+    /// Stock servers use Alpha’s original geometry on every seed.
     pub requested_stock_terrain: bool,
+    pub first_frontier_visit: bool,
     pub loaded_stock_terrain: bool,
     /// `GC+0x800448` (`World+0x800164`), `GC+0x378`: the world `World::load 0x005a52e0` last
     /// loaded. `None` before the first load (the original's constructor loads nothing either;
@@ -413,8 +414,8 @@ pub const LOCAL_PLAYER_ID: i64 = 1;
 /// A fresh client world as `World::load(seed, name)` 0x005a52e0 leaves it: the shared model
 /// table, named when `name` is not empty; with a name, `Save/world_<name>.db` opened for the
 /// zone, region and time blobs (0x005a56e4). `world+0xb4`/`+0xb8` are the caller's to keep.
-pub fn client_world(seed: i32, name: &str, models: &Arc<Vec<cw_world::model::Model>>, game_dir: &std::path::Path) -> World {
-    let mut w = World::new(seed);
+pub fn client_world(seed: i32, name: &str, campaign: bool, models: &Arc<Vec<cw_world::model::Model>>, game_dir: &std::path::Path) -> World {
+    let mut w = World::with_campaign(seed, campaign);
     w.has_name = !name.is_empty();
     if w.has_name {
         let path = crate::persist::world_db_path(game_dir, name);
@@ -723,7 +724,7 @@ impl Unloaded {
 pub fn zone_pass(shared: &ClientShared, st: &mut ZoneThread) -> bool {
     let (matches, centres, player_block, request) = {
         let cs = shared.lock_world_cs();
-        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain))
+        (cs.matches(), cs.centres.clone(), cs.player_block, (cs.requested_seed, cs.requested_name.clone(), cs.requested_stock_terrain, cs.first_frontier_visit))
     };
     let mut generated = false;
     if matches {
@@ -751,7 +752,7 @@ pub fn zone_pass(shared: &ClientShared, st: &mut ZoneThread) -> bool {
         unloaded.save();
     }
     if !matches {
-        load_world(shared, st, request.0, &request.1, request.2);
+        load_world(shared, st, request.0, &request.1, request.2, request.3);
     }
     generated
 }
@@ -820,24 +821,51 @@ fn generate_one(shared: &ClientShared, st: &mut ZoneThread, x: i32, y: i32) {
 /// Stock and expedition servers can share a seed and display name while their
 /// voxel terrain and saved map tiles differ. Preserve Alpha's existing online cache.
 pub fn terrain_save_name(seed: i32, name: &str, stock_terrain: bool) -> String {
-    if seed == cw_world::campaign::SEED && name == "online_26879" && !stock_terrain {
+    if !stock_terrain && name == format!("online_{seed}") {
         format!("{name}/expedition")
     } else {
         name.to_owned()
     }
 }
 
+/// Old expedition saves can put a traveler inside a replacement building or at a
+/// town thousands of blocks from its new location. Only relocate that first visit.
+fn legacy_arrival_chapter(pos: [i64; 3], progress: usize) -> Option<usize> {
+    use cw_world::campaign::{CHAPTERS, legacy_arena, legacy_dungeon_zone, legacy_hub};
+    let [x, y, _] = pos.map(|v| (v >> 16) as i32);
+    let near = |p: [i32; 2], r: i32| x.abs_diff(p[0]).max(y.abs_diff(p[1])) <= r as u32;
+    for chapter in 0..CHAPTERS.len() {
+        let inside_old_site = (0..3).any(|slot| {
+            let center = legacy_dungeon_zone(chapter, slot).map(|z| z * 256 + 128);
+            near(center, if chapter == 0 { 120 } else { 512 })
+        });
+        if inside_old_site || (chapter > 0 && (near(legacy_hub(chapter), 1024) || near(legacy_arena(chapter), 512))) {
+            return Some(progress.min(CHAPTERS.len() - 1));
+        }
+    }
+    None
+}
+
 /// The world switch of the zone thread (0x0046af68..0x0046b6a0).
-fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool) {
+fn load_world(shared: &ClientShared, st: &mut ZoneThread, seed: i32, name: &str, stock_terrain: bool, first_frontier_visit: bool) {
     // The old world's handed-off writes land before the database is opened again (the `time`
     // blob read below).
     shared.saves.flush();
     let storage_name = terrain_save_name(seed, name, stock_terrain);
-    let mut world = client_world(seed, &storage_name, &shared.models, &shared.game_dir);
-    world.campaign_terrain = !stock_terrain;
+    let mut world = client_world(seed, &storage_name, !stock_terrain, &shared.models, &shared.game_dir);
     let terrain_switch = shared.lock_world_cs().loaded.as_ref().is_some_and(|(s, n)| *s == seed && n == name);
     let spawn = [world.spawn[0], world.spawn[1], 0.0f32];
     let saved = shared.positions.lock().unwrap_or_else(|e| e.into_inner()).get(&(seed, name.as_bytes().to_vec())).copied();
+    let saved = if first_frontier_visit && !terrain_switch && !stock_terrain && seed == cw_world::campaign::SEED
+        && let Some(chapter) = saved.and_then(|p| legacy_arrival_chapter(p, world.progress.chapter))
+        && world.saved_blob(cw_world::campaign_progress::LEGACY_KEY).is_some()
+    {
+        let [zx, zy] = cw_world::campaign::CHAPTERS[chapter].hub.map(|v| v >> 8);
+        world.generate_zone(zx, zy);
+        cw_world::campaign::inn_arrival(&world, chapter).or(saved)
+    } else {
+        saved
+    };
     st.generator = Some(world.generator_copy());
     {
         let mut w = shared.write_world();
@@ -927,6 +955,18 @@ impl Drop for Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_remote_inns_and_rebuilt_halls_restore_at_the_active_inn() {
+        use cw_world::campaign::{legacy_dungeon_zone, legacy_hub};
+        let position = |[x,y]: [i32; 2]| [i64::from(x) << 16, i64::from(y) << 16, 20 << 16];
+        assert_eq!(legacy_arrival_chapter(position(legacy_hub(1)), 2), Some(2));
+        assert_eq!(legacy_arrival_chapter(position(legacy_hub(5)), 6), Some(5));
+        let hall = legacy_dungeon_zone(0, 1).map(|v| v * 256 + 128);
+        assert_eq!(legacy_arrival_chapter(position(hall), 0), Some(0));
+        assert_eq!(legacy_arrival_chapter(position(legacy_hub(0)), 0), None);
+        assert_eq!(legacy_arrival_chapter(position([2000,3000]), 0), None);
+    }
 
     #[test]
     fn budget_matches_the_x87_product() {

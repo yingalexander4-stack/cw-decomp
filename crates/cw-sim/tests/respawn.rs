@@ -156,8 +156,9 @@ fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
         .filter(|k| k.0[..8] == id.to_le_bytes()).map(|k| i32_at(&k.0, 0x14)).collect::<Vec<_>>();
     let xp = player_awards(1);
     let gap: i32 = (5..8).map(cost).sum();
-    // Six level-5 sentries give 3 XP each. This interval leaves 24 local 1-XP kills.
-    let first_clear = gap - 6 * 3 - 24;
+    // The fortress has eight sentry rooms, two level-5 sentries per room.
+    // Each kill grants 3 XP and the interval leaves 24 XP for side activities.
+    let first_clear = gap - 8 * 2 * 3 - 24;
     assert_eq!(xp, vec![first_clear, (base * 10.0) as i32, ((base * 20.0) * 10.0) as i32]);
     assert_eq!(player_awards(2), vec![first_clear]);
     let mut earned: i32 = xp.iter().sum();

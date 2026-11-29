@@ -347,15 +347,16 @@ fn add_destinations(inp: &MapOverlayInputs, pan: [i64; 3], out: &mut MapOverlayF
     let mut pins = Vec::new();
     for dest in &inp.destinations {
         let relative = std::array::from_fn(|i| dest.position[i] - inp.player_pos[i] - pan[i]);
-        let pin = if let Some(label) = &dest.label {
-            let (pin, offscreen) = project_pin(inp, relative);
-            pins.push((dest.symbol, pin, label, offscreen));
-            pin
+        let (pin, offscreen) = if dest.edge_guidance {
+            project_pin(inp, relative)
         } else if let Some(pin) = project(inp, relative) {
-            pin
+            (pin, false)
         } else {
             continue;
         };
+        if let Some(label) = &dest.label {
+            pins.push((dest.symbol, pin, label, offscreen));
+        }
         occupied.push((pin[0], pin[1], icon_half, icon_half));
         out.quest_icons.push((dest.symbol, pin));
     }
@@ -411,9 +412,9 @@ mod tests {
         };
         inp.destinations = [3, 5, 8].into_iter().map(|level| Destination {
             position: [4096 << 16, 0, 0],
-            label: Some(format!("Dungeon (Lv. {level})")), symbol: Symbol::Swords,
+            label: Some(format!("Dungeon (Lv. {level})")), symbol: Symbol::Swords, edge_guidance: true,
         }).collect();
-        inp.destinations.push(Destination { position: [4096 << 16, 0, 0], label: None, symbol: Symbol::Cleared });
+        inp.destinations.push(Destination { position: [4096 << 16, 0, 0], label: Some("Old keep".into()), symbol: Symbol::Cleared, edge_guidance: false });
         let set_camera = |i: &mut MapOverlayInputs, yaw| {
             let view = cw_render::passes::full_map_view(i.player_pos, i.centre, [i.width, i.height], [135.0, yaw], i.zoom, 16);
             let m = cw_render::map::map_matrices(&view);
@@ -447,7 +448,8 @@ mod tests {
         assert_eq!(visible.quest_icons[0].1, [400.0, 300.0]);
         assert_eq!(visible.quest_icons.len(), 4);
         assert_eq!(visible.quest_icons[3], (Symbol::Cleared, [400.0, 300.0]));
-        assert_eq!(visible.labels.len(), 3);
+        assert_eq!(visible.labels.len(), 4);
+        assert_eq!(visible.labels[3].text, "Old keep");
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub struct World {
     pub seeds: Seeds,
     /// False for unmodified Alpha servers, which generate native terrain on the expedition seed.
     pub campaign_terrain: bool,
+    pub(crate) campaign_shores: crate::campaign::Shores,
     pub progress: crate::campaign_progress::Progress,
     pub(crate) progress_dirty: bool,
     /// `world+0x8000f0/+0x8000f4`, floats in blocks.
@@ -122,10 +123,16 @@ impl World {
     /// switch calls it on the zone thread (0x0046afab in 0x0046a8a0), whose generation reseeds
     /// per region and zone before drawing.
     pub fn new(seed: i32) -> Self {
+        Self::with_campaign(seed, true)
+    }
+
+    /// Select the terrain rules before initializing any seed-dependent state.
+    pub fn with_campaign(seed: i32, campaign_terrain: bool) -> Self {
         let (seeds, rng) = Seeds::from_seed_with_rng(seed);
         Self {
             seeds,
-            campaign_terrain: true,
+            campaign_terrain,
+            campaign_shores: crate::campaign::Shores::new(seed),
             progress: Default::default(),
             progress_dirty: false,
             spawn: DEFAULT_SPAWN,

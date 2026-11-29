@@ -117,11 +117,15 @@ impl CreatureState {
 
 /// `Server.exe 0x0040f710`: a creature of a peaceful type without the 0x1a00 appearance flags.
 pub fn friendly_type(e: &EntityData) -> bool {
-    if u16_at(&e.0, 0x6e) & 0x1a00 != 0 {
+    peaceful_species(i32_at(&e.0, 0x54), u16_at(&e.0, 0x6e))
+}
+
+pub(crate) fn peaceful_species(species: i32, appearance_flags: u16) -> bool {
+    if appearance_flags & 0x1a00 != 0 {
         return false;
     }
     matches!(
-        i32_at(&e.0, 0x54),
+        species,
         0x5c | 0x4a | 0x22 | 0x19 | 0x37 | 0x35 | 0x57 | 0x44 | 0x43 | 0x5d | 0x6a | 0x6b | 0x23 | 0x3a | 0x39 | 0x93 | 0x91 | 0x92 | 0x16 | 0x17 | 0x62 | 0x38 | 0x1e | 0x1f | 0x20 | 0x13 | 0x1a | 0x1b | 0x21 | 0x64 | 0x14 | 0x59
     )
 }
@@ -672,7 +676,7 @@ fn ordinary_kill_xp(level: i32) -> f32 {
 const SIDE_KILL_XP: [i32; 6] = [1, 10, 5, 9, 9, 8];
 
 /// Leave room between recommendations for exploration. A clear at the advertised
-/// level budgets for six ordinary sentry kills and side activities in the next
+/// level budgets for the site's ordinary sentry kills and side activities in the next
 /// destination biome. Rewards ride in the usual kill record so level-ups, XP
 /// display, character saves, party credit and the dragon's level lock still apply.
 fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32) -> i32 {
@@ -690,7 +694,7 @@ fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32
     let target = destination.dungeons.get(next % 4).map_or(destination.boss_level, |d| d.level);
     let level_gap: i32 = (level..target).map(xp_needed).sum();
     let sentries = if slot < 3 {
-        cw_world::campaign_dungeon::SENTRY_COUNT as i32 * ordinary_kill_xp(level) as i32
+        cw_world::campaign_dungeon::sentry_count(slot) as i32 * ordinary_kill_xp(level) as i32
     } else { 0 };
     let reserve = (22 + 2 * milestone as i32) * SIDE_KILL_XP[next / 4];
     native.max(level_gap - sentries - reserve)
@@ -900,7 +904,7 @@ mod campaign_xp_tests {
             let (chapter, site) = (step / 4, step % 4);
             let objective = if site == 3 { Objective::BiomeBoss(chapter) } else { Objective::Dungeon(chapter, site) };
             let regular = ordinary_kill_xp(pair[0]);
-            let sentries = if site < 3 { cw_world::campaign_dungeon::SENTRY_COUNT as i32 } else { 0 };
+            let sentries = if site < 3 { cw_world::campaign_dungeon::sentry_count(site) as i32 } else { 0 };
             let cleared_xp = sentries * regular as i32 + first_clear_xp(objective, (10.0 * regular) as i32);
             let gap: i32 = (pair[0]..pair[1]).map(xp_needed).sum();
             let side_work = (22 + 2 * step as i32) * SIDE_KILL_XP[(step + 1) / 4];

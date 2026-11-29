@@ -1,6 +1,8 @@
 //! Full-map destinations shared by the six chapters of the innkeeper's quest.
 
-use cw_world::campaign::{CHAPTERS, SEED};
+#[cfg(test)]
+use cw_world::campaign::SEED;
+use cw_world::campaign::{chapters, dungeon_at};
 use cw_world::campaign_encounter::BOSS_NAMES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,18 +43,38 @@ impl Symbol {
 #[derive(Clone, Debug)]
 pub struct Destination {
     pub position: [i64; 3],
-    /// Active destinations carry a label and edge guidance. A completed chapter leaves only its landscape icon.
+    /// True for objectives in the current briefing.
+    pub edge_guidance: bool,
     pub label: Option<String>,
     pub symbol: Symbol,
 }
 
-pub fn destinations(world: &cw_world::World) -> Vec<Destination> {
-    if world.seeds.seed() != SEED || !world.campaign_terrain {
+/// Replaced zone labels may also be present in saved native map tiles.
+pub fn replaces_zone_site(world: &cw_world::World, zx: i32, zy: i32) -> bool {
+    world.campaign_terrain && dungeon_at(world.seeds.seed(), zx, zy).is_some()
+}
+
+/// A site is reached at its gate or inside its footprint. Loading a neighbouring chunk,
+/// opening the map, or having another player visit does not discover it for this character.
+pub fn visit(world: &cw_world::World, pos: [i64; 3]) -> Option<(u32, &'static str)> {
+    if !world.campaign_terrain {
+        return None;
+    }
+    let [x, y, _] = pos.map(|v| (v >> 16) as i32);
+    let (chapter, slot) = dungeon_at(world.seeds.seed(), x >> 8, y >> 8)?;
+    let site = chapters(world.seeds.seed())[chapter].dungeons[slot];
+    cw_world::campaign_dungeon::contains(&site, chapter, slot, x, y)
+        .then_some((1 << (chapter * 3 + slot), site.name))
+}
+
+pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination> {
+    if !world.campaign_terrain {
         return Vec::new();
     }
+    let route = chapters(world.seeds.seed());
     let progress = world.progress;
-    let mut markers = Vec::with_capacity(3 * progress.chapter.min(CHAPTERS.len()) + 4);
-    let mut mark = |[x, y]: [i32; 2], label, symbol| {
+    let mut markers = Vec::with_capacity(3 * progress.chapter.min(route.len()) + 4);
+    let mut mark = |[x, y]: [i32; 2], label, symbol, edge_guidance| {
         // The checkpoint approach may be graded below a hillside or raised over
         // water. Match the loaded map surface, including a raised inn or boss pier.
         let z = world
@@ -60,7 +82,11 @@ pub fn destinations(world: &cw_world::World) -> Vec<Destination> {
             .map_or_else(
                 || world.base_height(x, y),
                 |column| {
-                    let depth = column.blocks.iter().rposition(|b| b[3] & 31 != 0).map_or(0, |i| i + 1);
+                    let depth = column
+                        .blocks
+                        .iter()
+                        .rposition(|b| b[3] & 31 != 0)
+                        .map_or(0, |i| i + 1);
                     (column.height + depth as i32) as f32
                 },
             )
@@ -69,39 +95,58 @@ pub fn destinations(world: &cw_world::World) -> Vec<Destination> {
             position: [i64::from(x) << 16, i64::from(y) << 16, (z * 65536.0) as i64],
             label,
             symbol,
+            edge_guidance,
         });
     };
-    for finished in CHAPTERS.iter().take(progress.chapter) {
-        for dungeon in &finished.dungeons {
-            mark(dungeon.entrance(), None, Symbol::Cleared);
-        }
-    }
-    let Some(chapter) = CHAPTERS.get(progress.chapter) else { return markers };
-    if progress.revealed {
+    for (c, chapter) in route.iter().enumerate() {
         for (i, dungeon) in chapter.dungeons.iter().enumerate() {
-            let cleared = progress.cleared & (1 << i) != 0;
-            let mut label = format!("{} (Lv. {})", dungeon.name, dungeon.level);
-            if cleared {
-                label.push_str(" - Cleared");
+            let known = discovered & (1 << (c * 3 + i)) != 0;
+            let active = c == progress.chapter && progress.revealed;
+            if !active && c >= progress.chapter && !known {
+                continue;
             }
+            let cleared =
+                c < progress.chapter || (c == progress.chapter && progress.cleared & (1 << i) != 0);
+            let label = (known || active).then(|| {
+                let title = if known {
+                    dungeon.name
+                } else {
+                    "Unexplored site"
+                };
+                let status = if cleared { " - Cleared" } else { "" };
+                format!("{title} (Lv. {}){status}", dungeon.level)
+            });
             mark(
                 dungeon.entrance(),
-                Some(label),
-                if cleared { Symbol::Cleared } else { Symbol::Swords },
+                label,
+                if cleared {
+                    Symbol::Cleared
+                } else {
+                    Symbol::Swords
+                },
+                active,
             );
         }
     }
+    let Some(chapter) = route.get(progress.chapter) else {
+        return markers;
+    };
     if progress.summoned {
         mark(
             chapter.arena,
-            Some(format!("{} (Lv. {})", BOSS_NAMES[progress.chapter], chapter.boss_level)),
+            Some(format!(
+                "{} (Lv. {})",
+                BOSS_NAMES[progress.chapter], chapter.boss_level
+            )),
             Symbol::Boss,
+            true,
         );
     } else if !progress.revealed || progress.cleared == 7 {
         mark(
             cw_world::campaign_encounter::hub_position(world, progress.chapter),
             Some(format!("{} innkeeper", chapter.name)),
             Symbol::Inn,
+            true,
         );
     }
     markers
@@ -112,9 +157,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_crossing_the_footprint_reveals_a_dungeon_name() {
+        for seed in [SEED, 7, -909] {
+            let mut world = cw_world::World::new(seed);
+            world.progress.revealed = true;
+            let sites = chapters(seed)[0].dungeons;
+            let site = sites[1];
+            let at = |[x, y]: [i32; 2]| [i64::from(x) << 16, i64::from(y) << 16, 0];
+            for (c, chapter) in chapters(seed).iter().enumerate() {
+                for (slot, dungeon) in chapter.dungeons.iter().enumerate() {
+                    let bit = 1 << (c * 3 + slot);
+                    assert_eq!(visit(&world, at(dungeon.entrance())), Some((bit, dungeon.name)));
+                    assert!(visit(&world, at(dungeon.zone.map(|z| z * 256 + 1))).is_none());
+                }
+            }
+            let pos = at(site.entrance());
+            let (mask, name) = visit(&world, pos).unwrap();
+            assert_eq!((mask, name), (2, site.name));
+            let markers = destinations(&world, mask);
+            for (i, d) in sites.iter().enumerate() {
+                let label = markers[i].label.as_deref().unwrap();
+                assert_eq!(label.contains(d.name), i == 1);
+                assert!(label.contains(&format!("Lv. {}", d.level)));
+            }
+            world.progress.revealed = false;
+            let markers = destinations(&world, mask);
+            assert!(markers.iter().any(
+                |m| !m.edge_guidance && m.label.as_ref().is_some_and(|s| s.contains(site.name))
+            ));
+            world.campaign_terrain = false;
+            assert!(visit(&world, pos).is_none());
+        }
+    }
+
+    #[test]
     fn swords_pin_to_the_graded_entrance_in_a_loaded_zone() {
         let mut world = cw_world::World::new(SEED);
-        let dungeon = CHAPTERS[0].dungeons[0];
+        let dungeon = chapters(SEED)[0].dungeons[0];
         let [x, y] = dungeon.entrance();
         let mut zone = cw_world::zone::Zone::new(dungeon.zone[0], dungeon.zone[1]);
         let column = zone.column_mut(x, y);
@@ -122,31 +201,48 @@ mod tests {
         column.blocks = vec![[80, 120, 100, 1], [0, 0, 0, 0]];
         world.insert_zone(Box::new(zone));
         world.progress.revealed = true;
-        assert_eq!(destinations(&world)[0].position[2], 24 << 16);
+        assert_eq!(destinations(&world, 0)[0].position[2], 24 << 16);
     }
 
     #[test]
     fn inn_briefing_and_returns_update_the_map_for_each_chapter() {
         let mut world = cw_world::World::new(SEED);
-        for (index, chapter) in CHAPTERS.iter().enumerate() {
+        let route = chapters(SEED);
+        for (index, chapter) in route.iter().enumerate() {
             world.progress = Default::default();
             world.progress.chapter = index;
-            let marks = destinations(&world);
+            let marks = destinations(&world, 0);
             let (history, marks) = marks.split_at(3 * index);
-            assert!(history.iter().all(|m| m.symbol == Symbol::Cleared && m.label.is_none()));
+            assert!(
+                history
+                    .iter()
+                    .all(|m| m.symbol == Symbol::Cleared && m.label.is_none())
+            );
             assert_eq!(marks.len(), 1);
             assert_eq!(marks[0].symbol, Symbol::Inn);
             assert_eq!(marks[0].position[0] >> 16, i64::from(chapter.hub[0]));
 
             world.progress.revealed = true;
             world.progress.cleared = 1;
-            let marks = destinations(&world);
+            let marks = destinations(&world, 0);
             let marks = &marks[index * 3..];
             assert_eq!(marks.len(), 3);
             for (i, mark) in marks.iter().enumerate() {
                 let d = &chapter.dungeons[i];
-                assert_eq!(mark.symbol, if i == 0 { Symbol::Cleared } else { Symbol::Swords });
-                assert!(mark.label.as_ref().unwrap().contains(&format!("Lv. {}", d.level)));
+                assert_eq!(
+                    mark.symbol,
+                    if i == 0 {
+                        Symbol::Cleared
+                    } else {
+                        Symbol::Swords
+                    }
+                );
+                assert!(
+                    mark.label
+                        .as_ref()
+                        .unwrap()
+                        .contains(&format!("Lv. {}", d.level))
+                );
                 assert_eq!(
                     [mark.position[0] >> 16, mark.position[1] >> 16],
                     d.entrance().map(i64::from)
@@ -154,19 +250,25 @@ mod tests {
             }
 
             world.progress.cleared = 7;
-            assert_eq!(destinations(&world).last().unwrap().symbol, Symbol::Inn);
+            assert_eq!(destinations(&world, 0).last().unwrap().symbol, Symbol::Inn);
             world.progress.summoned = true;
-            assert_eq!(destinations(&world).last().unwrap().symbol, Symbol::Boss);
+            assert_eq!(destinations(&world, 0).last().unwrap().symbol, Symbol::Boss);
         }
-        world.progress.chapter = CHAPTERS.len();
-        let history = destinations(&world);
+        world.progress.chapter = route.len();
+        let history = destinations(&world, 0);
         assert_eq!(history.len(), 18);
-        for (mark, dungeon) in history.iter().zip(CHAPTERS.iter().flat_map(|c| &c.dungeons)) {
-            assert_eq!([mark.position[0] >> 16, mark.position[1] >> 16], dungeon.entrance().map(i64::from));
+        for (mark, dungeon) in history.iter().zip(route.iter().flat_map(|c| &c.dungeons)) {
+            assert_eq!(
+                [mark.position[0] >> 16, mark.position[1] >> 16],
+                dungeon.entrance().map(i64::from)
+            );
             assert!(mark.symbol == Symbol::Cleared && mark.label.is_none());
         }
         world.campaign_terrain = false;
-        assert!(destinations(&world).is_empty());
-        assert!(destinations(&cw_world::World::new(7)).is_empty());
+        assert!(destinations(&world, 0).is_empty());
+        assert_eq!(
+            destinations(&cw_world::World::new(7), 0)[0].symbol,
+            Symbol::Inn
+        );
     }
 }

@@ -246,6 +246,11 @@ impl World {
 
     /// Attach a save database (`World::load` opens `Save/world_<name>.db`).
     pub fn attach_save(&mut self, db: SaveDb) {
+        if self.campaign_terrain && self.seeds.seed() == crate::campaign::SEED
+            && let Err(error) = crate::campaign_dungeon::migrate_rooms(&db)
+        {
+            eprintln!("Could not migrate dungeon room progress: {error}");
+        }
         self.save = Some(Arc::new(Mutex::new(db)));
         self.load_campaign_progress();
     }

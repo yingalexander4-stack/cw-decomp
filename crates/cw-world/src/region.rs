@@ -213,6 +213,20 @@ impl World {
         if self.regions.contains_key(&key) {
             return;
         }
+        // Earlier saves have indexed residents, missions and landmarks (including
+        // Kroion Castle) in the original starting region. Lay out its sites using
+        // those original climate points. The terrain itself uses the new borders.
+        if self.campaign_terrain && self.seeds.seed() == crate::campaign::SEED && (rx, ry) == (512, 512) {
+            let live_points = std::mem::take(&mut self.points);
+            self.campaign_terrain = false;
+            self.create_region(rx, ry);
+            self.campaign_terrain = true;
+            for (key, mut point) in std::mem::replace(&mut self.points, live_points) {
+                crate::campaign::shape_climate(self.seeds.seed(), (key / 1024) as i32, (key % 1024) as i32, &mut point);
+                self.points.entry(key).or_insert(point);
+            }
+            return;
+        }
         // Phase A: climate points of the 5x5 neighbourhood, then the region's own RNG stream.
         for dx in -2..=2 {
             for dy in -2..=2 {
@@ -471,10 +485,16 @@ impl World {
                     let cell = &mut region.cells[(cx * 8 + cy) as usize];
                     if let Ok(Some(blob)) = db.get(&crate::save::mission_key(rx * 8 + cx, ry * 8 + cy)) {
                         cell.mission.read_blob(&blob);
+                        if cell.mission.f34 != 0 && let Some(floor) = self.endgame_zone_floor(cell.mission.f4c) {
+                            cell.mission.f3c = cell.mission.f3c.max(floor);
+                        }
                         region.missions_active = true;
                     }
                     if let Ok(Some(blob)) = db.get(&crate::save::monster_key(rx * 8 + cx, ry * 8 + cy)) {
                         cell.monster.read_blob(&blob);
+                        if cell.monster.kind != 0 && let Some(floor) = self.endgame_zone_floor(cell.monster.zone) {
+                            cell.monster.level = cell.monster.level.max(floor + 6);
+                        }
                     }
                 }
             }

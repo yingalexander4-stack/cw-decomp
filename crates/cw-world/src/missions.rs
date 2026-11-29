@@ -81,6 +81,31 @@ fn region_key(rx: i32, ry: i32) -> u32 {
 }
 
 impl World {
+    /// Minimum level of a hostile outside the six quest lands. Use the same
+    /// warped climate boundary as the region title and climate generator. The
+    /// regional floor is independent of the visitor's level or campaign progress.
+    pub fn endgame_level_floor(&self, bx: i32, by: i32) -> Option<i32> {
+        if !self.campaign_terrain {
+            return None;
+        }
+        let (rx, ry) = self.nearest_climate_region(bx, by);
+        if rx < 0 || ry < 0 || crate::campaign::chapter_for_region(self.seeds.seed(), rx, ry).is_some() {
+            return None;
+        }
+        let region = (rx as u32).wrapping_mul(0x9e37_79b9)
+            ^ (ry as u32).wrapping_mul(0x85eb_ca6b)
+            ^ self.seeds.seed() as u32;
+        Some(72 + ((region ^ (region >> 16)) % 9) as i32)
+    }
+
+    pub(crate) fn endgame_zone_floor(&self, packed: i64) -> Option<i32> {
+        let (zx, zy) = (packed as i32, (packed >> 32) as i32);
+        if !(0..65536).contains(&zx) || !(0..65536).contains(&zy) {
+            return None;
+        }
+        self.endgame_level_floor(zx * 256 + 128, zy * 256 + 128)
+    }
+
     /// `Server.exe 0x00524500`: clears every region's `+0x15a18` flag, so the next player to
     /// arrive rolls its missions again. The day rollover calls it.
     pub fn clear_region_activation(&mut self) {
@@ -191,6 +216,7 @@ impl World {
                         (lo_r, hi_r) = (20, 30);
                     }
                     let level = self.rng.rand() % (hi_r - lo_r + 1) + lo_r;
+                    let level = self.endgame_level_floor(bx, by).map_or(level, |floor| level.max(floor + 6));
                     let kind = self.roll_monster_type(rx, ry, level);
                     let zy = cy * 8 + 2 + self.rng.rand() % 4;
                     let zx = cx * 8 + 2 + self.rng.rand() % 4;
@@ -354,10 +380,11 @@ impl World {
             }
         }
         let seed = self.rng.rand();
+        let mission_level = self.endgame_zone_floor(zone).map_or(hi, |floor| hi.max(floor));
         let cell = self.cell_mut(cx, cy).expect("cell");
         cell.mission.f30 = seed;
         cell.mission.b40 = cell.level_extra as u8;
-        cell.mission.f3c = hi;
+        cell.mission.f3c = mission_level;
         cell.mission.f34 = ty;
         cell.mission.f38 = creature_type;
         if let Some(c) = count {

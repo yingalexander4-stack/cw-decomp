@@ -123,18 +123,20 @@ impl World {
             p.flag = 0;
             if is_spawn {
                 p.elevation = rng.rand() % 0x32 + 0x14;
-                self.points.insert(key, p);
-                return Some(p);
-            }
-            p.elevation = (elev - 100).max(-100);
-            if rng.rand() % 2 == 0 {
-                p.a = unit(rng.rand(), 0.1, 0.9);
-                p.b = unit(rng.rand(), 0.1, 0.9);
             } else {
-                p.a = unit(rng.rand(), 0.4, 0.3);
-                // Double again, with the widened 0.4 (Server.exe 0x0050bcc2).
-                p.b = ((rng.rand() as f64 * 0.4) / 32767.0 + f64::from(0.4f32)) as f32;
+                p.elevation = (elev - 100).max(-100);
+                if rng.rand() % 2 == 0 {
+                    p.a = unit(rng.rand(), 0.1, 0.9);
+                    p.b = unit(rng.rand(), 0.1, 0.9);
+                } else {
+                    p.a = unit(rng.rand(), 0.4, 0.3);
+                    // Double again, with the widened 0.4 (Server.exe 0x0050bcc2).
+                    p.b = ((rng.rand() as f64 * 0.4) / 32767.0 + f64::from(0.4f32)) as f32;
+                }
             }
+        }
+        if self.campaign_terrain {
+            crate::campaign::shape_climate(self.seeds.seed(), rx, ry, &mut p);
         }
         self.points.insert(key, p);
         Some(p)

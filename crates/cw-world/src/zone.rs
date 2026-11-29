@@ -564,6 +564,8 @@ pub struct Zone {
     pub markers: Vec<Marker>,
     /// `+0x88`: the settlement houses (`cube::House*`), filled by generateSettlement.
     pub houses: Vec<crate::settlement::House>,
+    /// Outdoor counter for a campaign town whose hub zone has no native innkeeper.
+    pub campaign_inn: Option<[i32; 2]>,
     /// `+0x75`: set when the saved ground items differ from the generated ones (and by play).
     pub dirty: bool,
     /// `+0x68`: the player-modified blocks restored from the save blob (and added by play).
@@ -592,6 +594,7 @@ impl Zone {
             props: Vec::new(),
             markers: Vec::new(),
             houses: Vec::new(),
+            campaign_inn: None,
             dirty: false,
             modified: Vec::new(),
             gen_spawn_count: 0,

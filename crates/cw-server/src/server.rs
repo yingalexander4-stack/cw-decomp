@@ -449,14 +449,14 @@ pub fn spawn_creatures(server: &Server, world: &mut World, entities: &mut BTreeM
 
 /// [`spawn_creatures`] with `world.rng` as the tick's `rand()` stream.
 pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, zx: i32, zy: i32, verbose: bool) {
-    if world.campaign_terrain && world.seeds.seed() == cw_world::campaign::SEED {
+    if world.campaign_terrain {
         spawn_campaign_encounters(world, entities, states, (zx, zy), verbose);
     }
     let cell = world.cell(div8(zx), div8(zy)).copied();
     let n = world.zone(zx, zy).map_or(0, |z| z.spawns.len());
     let (day, time) = (world.day, world.time_of_day);
     let wave = cw_world::campaign::dungeon_at(world.seeds.seed(), zx, zy).and_then(|(chapter, _)| {
-        world.zone(zx, zy).map(|z| (chapter <= world.progress.chapter, cw_world::campaign_dungeon::unlocked_room(z)))
+        world.zone(zx, zy).map(|z| (chapter <= world.progress.chapter, cw_world::campaign_dungeon::next_room(z)))
     });
     for k in 0..n {
         let mut s = {
@@ -471,7 +471,7 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
         let id = s.id();
         if let Some((active_chapter, wave)) = wave
             && let Some(room) = cw_world::campaign_dungeon::room_of(id)
-            && (!active_chapter || room > wave)
+            && (!active_chapter || wave.is_some_and(|next| room != next || s.f38[1] != u32::MAX))
         {
             continue;
         }
@@ -536,6 +536,7 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
                 z.spawns[k] = s.clone();
             }
         }
+        cw_sim::creature::scale_endgame_resident(world, &mut s);
         register_spawn(world, entities, states, &s, (zx, zy), k as i32, verbose);
     }
 }
@@ -544,8 +545,8 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
 /// Negative indices keep their kill timers out of the native spawn table.
 fn spawn_campaign_encounters(world: &mut World, entities: &mut BTreeMap<i64, EntityData>,
     states: &mut BTreeMap<i64, CreatureState>, zone: (i32, i32), verbose: bool) {
-    use cw_world::{campaign::CHAPTERS, campaign_encounter::{boss_id, keeper_id, make_spawn}};
-    for (chapter, ch) in CHAPTERS.iter().enumerate() {
+    use cw_world::{campaign::chapters, campaign_encounter::{boss_id, keeper_id, make_spawn}};
+    for (chapter, ch) in chapters(world.seeds.seed()).iter().enumerate() {
         for (boss, id, xy, index) in [
             (false, keeper_id(chapter), ch.hub, -2),
             (true, boss_id(chapter), ch.arena, -3),

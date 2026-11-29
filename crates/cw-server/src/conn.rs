@@ -83,9 +83,7 @@ pub fn accept_loop(server: Arc<Server>, listener: TcpListener) {
         // The rest of Join, then Seed.
         let mut bytes = ServerPacket::Join { id: entity_id, entity: Box::new(entity) }.to_bytes();
         bytes.drain(..4);
-        if server.seed == cw_world::campaign::SEED {
-            ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() }.encode(&mut bytes);
-        }
+        ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() }.encode(&mut bytes);
         bytes.extend_from_slice(&ServerPacket::Seed(server.seed as u32).to_bytes());
         if !send_all(&conn.stream, &bytes) {
             drop_connection(&server, &conn, slot);
@@ -193,7 +191,7 @@ fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
         ClientPacket::ZoneDiscovered { x, y } => conn.pending.lock().unwrap().zones.push((x, y)),
         ClientPacket::RegionDiscovered { x, y } => conn.pending.lock().unwrap().regions.push((x, y)),
         ClientPacket::Interact(i) if i.requests_campaign() => {
-            conn.pending.lock().unwrap().campaign_subscribed = server.seed == cw_world::campaign::SEED;
+            conn.pending.lock().unwrap().campaign_subscribed = true;
         }
         ClientPacket::Interact(i) => server.interacts.lock().unwrap().push((conn.id, *i)),
         ClientPacket::Version(_) | ClientPacket::Ignored(_) => {}

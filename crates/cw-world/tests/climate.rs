@@ -10,7 +10,7 @@ const SEED: i32 = 26879;
 #[test]
 fn climate_points_match_the_original() {
     // `server_oracle.py points`: rx ry x y flag A B seed elevation (A and B as f32 bit patterns).
-    let mut world = World::new(SEED);
+    let mut world = World::with_campaign(SEED, false);
     let mut checked = 0;
     let mut bad = Vec::new();
     for r in rows(include_str!("golden/climatePoints.txt")) {
@@ -39,7 +39,7 @@ fn climate_points_match_the_original() {
 /// The oracle created the climate points of the 3x3 regions around every sample before
 /// sampling; do the same so the missing-point paths are exercised identically.
 fn world_with_points_for(samples: &[Vec<&str>]) -> World {
-    let mut world = World::new(SEED);
+    let mut world = World::with_campaign(SEED, false);
     let mut regions: Vec<(i32, i32)> = samples
         .iter()
         .flat_map(|r| {
