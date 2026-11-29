@@ -91,7 +91,7 @@ pub fn apply_incoming(world: &mut World, entities: &mut BTreeMap<i64, EntityData
         }
     }
     if !passives.is_empty() {
-        apply_passives(entities, states, passives);
+        apply_passives(world, entities, states, passives);
         if world.is_client {
             out.passives.clear();
         }
@@ -203,6 +203,15 @@ pub fn home_teleport(world: &World, e: &mut EntityData, windup: i32, dt: i32) ->
     let p = pos_at(&e.0);
     // 0x00537c3a / 0x00537c4c: `fixedToInt` 0x00405640 (`>> 16`).
     let (bx, by) = ((p[0] >> 16) as i32, (p[1] >> 16) as i32);
+    if world.campaign_terrain {
+        if let Some(point) = world.nearest_climate_point(bx, by)
+            && let Some(home) = world.cell_at_block(point.x, point.y)
+            && home.kind == 1
+        {
+            set_pos(&mut e.0, [home.x, home.y, 0]);
+        }
+        return true;
+    }
     let (rx, ry) = world.nearest_climate_region(bx, by);
     let Some(region) = world.region(rx, ry) else { return true };
     let mut pos = p;
@@ -273,7 +282,9 @@ pub fn local_speed(world: &World, e: &mut EntityData, st: &mut CreatureState, id
             }
             // 0x0053f19e: the local player's acceleration.
             let a = vec3f_at(&e.0, 0x30);
-            if a[0] * a[0] + a[1] * a[1] + a[2] * a[2] > 0.0f32 {
+            if crate::dragon::is_dragon(e) {
+                st.riding.ride_stamina = 1.0;
+            } else if a[0] * a[0] + a[1] * a[1] + a[2] * a[2] > 0.0f32 {
                 let d = dt_s * 0.002f32;
                 st.riding.ride_stamina = st.riding.ride_stamina - d;
             }
@@ -326,6 +337,9 @@ pub fn glide(world: &World, e: &mut EntityData, st: &CreatureState, id: i64, phy
         return;
     }
     let crash = |e: &mut EntityData, flags: &mut u16, out: &mut ServerUpdate| {
+        if crate::dragon::is_dragon(e) {
+            return;
+        }
         let s = stun_duration(e);
         w32(&mut e.0, 0x11c, s as u32);
         *flags &= !0x10;
@@ -397,11 +411,10 @@ pub fn fall_damage(world: &mut World, e: &mut EntityData, st: &CreatureState, id
     let hp = f32_at(&e.0, 0x15c) - dmg;
     wf32(&mut e.0, 0x15c, hp);
     // 0x005420eb: the stun is at least the stun duration (`cmp; jg` keeps a longer one).
-    let mut s = i32_at(&e.0, 0x11c);
-    if !(s > stun_duration(e)) {
-        s = stun_duration(e);
+    if !crate::dragon::is_dragon(e) {
+        let s = i32_at(&e.0, 0x11c).max(stun_duration(e));
+        w32(&mut e.0, 0x11c, s as u32);
     }
-    w32(&mut e.0, 0x11c, s as u32);
     // 0x0054211c: setFlag(1, 0) on the entity (and the movement's copy).
     *flags &= !1;
     let f = crate::util::u16_at(&e.0, 0x114) & !1;

@@ -52,6 +52,9 @@
 
 pub mod adaption;
 pub mod bubbles;
+pub mod campaign_map;
+mod main_quest;
+mod dragon_travel;
 pub mod character_sheet;
 pub mod character_style;
 pub mod chat;
@@ -225,6 +228,8 @@ pub struct GameView {
     pub world_pending: bool,
     /// `GC+0x8006e4`: the map is open.
     pub map_open: bool,
+    /// Current campaign seed and this character’s discovered dungeon mask, for a live dragon.
+    pub dragon_routes: Option<(i32, u32)>,
     /// Engine+0xe8: engine time in ms (caret blink, `/ 500` parity).
     pub engine_time_ms: i32,
     /// `GC+0x1a0`: the quit flag.
@@ -279,6 +284,7 @@ impl Default for GameView {
             load_distance: 0.0,
             world_pending: false,
             map_open: false,
+            dragon_routes: None,
             engine_time_ms: 0,
             quit: false,
             current_world: WorldEntry::default(),
@@ -336,6 +342,7 @@ pub enum UiAction {
     /// The start-screen camera of the system menu's "Start Menu" (0x0047e145):
     /// `GC+0x1bc = 0`, `GC+0x1c0 = 0` (distance), pitch `GC+0x1b0 = 120`, yaw `GC+0x1b8 = 0`.
     StartMenuCamera,
+    DragonTravel { chapter: usize, slot: usize },
     /// `connect(address)` 0x0046fc50 ("Connect", `/connect`).
     Connect { address: String },
     /// `disconnect` 0x004719f0 (`/disconnect`).
@@ -433,6 +440,7 @@ pub struct GameUi {
     pub start_menu: start_menu::MenuState,
     /// `SystemWidget+0x160`.
     pub system_menu_state: start_menu::MenuState,
+    travel_pressed: Option<dragon_travel::Target>,
     /// `CharacterStyleWidget` fields.
     pub char_style: character_style::CharacterStyle,
     /// `OptionsWidget` fields.
@@ -553,6 +561,8 @@ pub struct FrameInputs<'a> {
     /// The client world (`GC+0x2e4`), for the station test and the map's region names;
     /// `None` without one.
     pub world: Option<&'a cw_world::World>,
+    /// Current expedition and this character's own site discoveries.
+    pub expedition: Option<(cw_world::campaign_progress::Progress, u32)>,
     /// An override of `World::itemName` 0x00598a50; `None` uses [`crate::names::item_name`]
     /// over [`GameUi::text`].
     pub item_name: Option<&'a dyn Fn(&[u8]) -> String>,
@@ -588,6 +598,7 @@ impl<'a> FrameInputs<'a> {
             world_name: "",
             rng,
             world: None,
+            expedition: None,
             item_name: None,
             station_ok: None,
             hud: None,
@@ -671,6 +682,15 @@ impl GameUi {
                 let p = self.m.options_panel;
                 self.set_visible(p, false);
             }
+        }
+    }
+
+    pub(crate) fn resize_travel_panel(&mut self, screen_width: i32) {
+        let mut size = dragon_travel::SIZE;
+        size.x = size.x.min((screen_width as f32 - 16.).max(1.));
+        let panel = self.m.dragon_travel_panel.and_then(|p| self.gui.nodes[p].widget);
+        for widget in [panel, self.m.dragon_travel].into_iter().flatten() {
+            self.gui.set_size(widget, size, true);
         }
     }
 
@@ -764,6 +784,7 @@ impl GameUi {
             move |c: &target::QuestCell| crate::names::objective_text(t.as_deref(), &c.objective_cell())
         };
         flow::frame_rules(self, game, &mut out.actions);
+        main_quest::update(self, inp, &mut out);
         out.previews = previews::frame(&mut self.gui, &self.m, &mut self.previews, game, inp.dt_ms, inp.client);
         if self.visible(self.m.start_menu_node) {
             let w = self.m.start_menu;
@@ -775,11 +796,25 @@ impl GameUi {
             let w = self.m.system;
             let width = w.map_or(0.0, |w| self.gui.width(w));
             let c = self.local_cursor(w);
-            out.system_menu = start_menu::system_menu_update(&mut self.system_menu_state, c, width);
+            out.system_menu = start_menu::system_items(&mut self.system_menu_state, c, width, dragon_travel::available(game));
+        }
+        if self.visible(self.m.dragon_travel_panel) {
+            if let Some((seed,mask)) = game.dragon_routes.filter(|_| dragon_travel::available(game)) {
+                let w = self.m.dragon_travel;
+                out.dragon_travel = dragon_travel::rows(seed, mask, self.local_cursor(w), self.widget_size(w).x,
+                    &|text, size| self.fonts.measure(text, size, 2.));
+            } else {
+                dragon_travel::close(self);
+            }
         }
         if self.visible(self.m.char_create_root) {
             let c = self.local_cursor(self.m.char_style);
-            self.char_style.palette_hover(c, game);
+            let dragon = self.char_style.race == cw_world::dragon::RACE;
+            for &(widget, arrow) in &self.m.style_arrows {
+                self.gui.nodes[self.gui.widgets[widget].node].visible =
+                    !dragon || matches!(arrow, character_style::Arrow::RacePrev | character_style::Arrow::RaceNext);
+            }
+            if !dragon { self.char_style.palette_hover(c, game); }
             out.style_rows = self.char_style.rows();
         }
         if self.visible(self.m.options_panel) {
@@ -1077,6 +1112,10 @@ impl GameUi {
         flag_800704: bool,
     ) -> Vec<UiAction> {
         let mut out = Vec::new();
+        if self.visible(self.m.dragon_travel_panel) {
+            if button == 0 { self.travel_pressed = dragon_travel::pointer(self); }
+            return out;
+        }
         previews::on_mouse_down(&self.gui, &mut self.previews);
         flow::start_menu_click(self, game, button, &mut out);
         if button == 1 && !over_widget {
@@ -1109,6 +1148,9 @@ impl GameUi {
     /// them (0x0047df01..0x0047e008, `crate::map_screen::on_release`), run by the controller.
     pub fn on_mouse_up(&mut self, game: &mut GameView, button: i32, map_release: &mut dyn FnMut(&mut GameView)) -> Vec<UiAction> {
         let mut out = Vec::new();
+        if self.visible(self.m.dragon_travel_panel) {
+            return dragon_travel::release(self, game, button);
+        }
         let (c, size) = (self.local_cursor(self.m.enchant), self.widget_size(self.m.enchant));
         enchant::on_mouse_up(&mut self.gui, &self.m, &mut self.enchant, c, size);
         let (c, size) = (self.local_cursor(self.m.adaption), self.widget_size(self.m.adaption));
@@ -1154,6 +1196,8 @@ pub struct FrameOutput {
     pub start_menu: Vec<start_menu::MenuItem>,
     /// The system menu items (when its panel is visible).
     pub system_menu: Vec<start_menu::MenuItem>,
+    pub main_quest: Vec<start_menu::MenuItem>,
+    pub dragon_travel: Vec<start_menu::MenuItem>,
     /// The character style rows (in the creation screen).
     pub style_rows: Vec<character_style::StyleRow>,
     /// The options values (when the panel is visible).

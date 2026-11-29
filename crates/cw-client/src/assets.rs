@@ -173,8 +173,15 @@ pub fn gui_frame(c: &Controller, s: &mut AssetState) -> Vec<GuiCommand> {
     }
     if ui.visible(ui.m.system_panel) && let Some(wd) = ui.m.system {
         let mut st = ui.system_menu_state;
-        let items = start_menu::system_menu_update(&mut st, ui.local_cursor(Some(wd)), ui.gui.width(wd));
+        let items = start_menu::system_items(&mut st, ui.local_cursor(Some(wd)), ui.gui.width(wd),
+            c.game.dragon_routes.is_some() && cw_sim::dragon::is_dragon(&c.game.player));
         view.widget_texts.insert(wd, menu_texts(&items));
+    }
+    if ui.visible(ui.m.dragon_travel_panel) && let Some(wd) = ui.m.dragon_travel {
+        view.widget_texts.insert(wd, menu_texts(&c.ui_out.dragon_travel));
+    }
+    if ui.visible(ui.m.main_quest_panel) && let Some(wd) = ui.m.main_quest {
+        view.widget_texts.insert(wd, menu_texts(&c.ui_out.main_quest));
     }
     crate::ui::present::widget_texts(&c.ui, &c.game, &c.ui_out, &mut view.widget_texts);
     crate::ui::present_panels::widget_rects(&c.ui, &c.ui_out, &mut view.widget_rects);
@@ -260,6 +267,10 @@ pub fn upload(ctx: &GpuContext<'_>, res: &mut Resources, u: FrameUpload) {
 pub const SUN_TEXTURE: TextureRef = 1;
 /// Texture handle of the blob-shadow texture `GC+0x8006dc`.
 pub const SHADOW_TEXTURE: TextureRef = 2;
+/// Campaign markers are embedded so they work over unexplored terrain and without a PLX entry.
+pub const CHECKPOINT_TEXTURE: TextureRef = 3;
+pub const INN_TEXTURE: TextureRef = 4;
+pub const CAMPAIGN_BOSS_TEXTURE: TextureRef = 5;
 
 /// `GC+0x800718`: the prop model table (`std::vector<Sprite*>` resized to 64 at 0x0046254c,
 /// slots filled from the model vector `GC+0x300` at 0x00462563..0x00462bf9). Index = the
@@ -376,6 +387,16 @@ fn queue_world_assets(s: &mut AssetState, c: &Controller) {
     };
     s.pending_textures.push((SUN_TEXTURE, 256, 256, sun_texture_rgba(), clamp));
     s.pending_textures.push((SHADOW_TEXTURE, 256, 256, shadow_texture_rgba(), clamp));
+    let pixels = TextureSampling { min: TextureFilter::Point, mag: TextureFilter::Point, ..clamp };
+    for (texture, bytes) in [
+        (CHECKPOINT_TEXTURE, include_bytes!("../assets/castle-swords.png").as_slice()),
+        (INN_TEXTURE, include_bytes!("../assets/campaign-inn.png").as_slice()),
+        (CAMPAIGN_BOSS_TEXTURE, include_bytes!("../assets/campaign-boss.png").as_slice()),
+    ] {
+        let icon = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .expect("embedded campaign map icon").into_rgba8();
+        s.pending_textures.push((texture, icon.width(), icon.height(), icon.into_raw(), pixels));
+    }
     if let Some(m) = c.models.models.get(CLOUD_MODEL as usize) {
         s.pending_meshes.push((CLOUD_MODEL, cw_render::mesh::build_world_model_mesh(m, CLOUD_TINT)));
     }

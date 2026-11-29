@@ -50,6 +50,7 @@ pub mod vk {
     pub const G: u8 = 0x47;
     pub const I: u8 = 0x49;
     pub const M: u8 = 0x4d;
+    pub const J: u8 = 0x4a;
     pub const O: u8 = 0x4f;
     pub const V: u8 = 0x56;
     pub const X: u8 = 0x58;
@@ -233,6 +234,8 @@ pub enum KeyAction {
     ToggleQuickItems,
     /// Esc (0x0047e770): close the map (`+0x8006e4 = 0`) and toggle the system menu `+0x8008f2`.
     ToggleSystemMenu,
+    /// J opens the campaign dragon’s dungeon board.
+    DragonTravel,
     /// B and I (0x0047e7c3): `toggleInventory` 0x00488c00.
     ToggleInventory,
     /// C (0x0047e805): `toggleCharacter` 0x00488bd0.
@@ -259,7 +262,7 @@ pub enum KeyAction {
 
 /// The VK table, in key order (`0x0047e95c` indexed by `vk - 9`; every other key in 9..0x70 is
 /// the default target 0x0047e90c, no action).
-pub const VK_BINDINGS: [(u8, KeyAction); 12] = [
+pub const VK_BINDINGS: [(u8, KeyAction); 13] = [
     (vk::TAB, KeyAction::ToggleQuickItems),
     (vk::ESCAPE, KeyAction::ToggleSystemMenu),
     (vk::B, KeyAction::ToggleInventory),
@@ -267,6 +270,7 @@ pub const VK_BINDINGS: [(u8, KeyAction); 12] = [
     (vk::F, KeyAction::ToggleLamp),
     (vk::G, KeyAction::UseSpecialItem),
     (vk::I, KeyAction::ToggleInventory),
+    (vk::J, KeyAction::DragonTravel),
     (vk::M, KeyAction::ToggleMap),
     (vk::O, KeyAction::TogglePanelO),
     (vk::V, KeyAction::ToggleV),
@@ -373,6 +377,8 @@ pub struct EdgeLatches {
     pub key_0x18: bool,
     /// `0x0076b160` the lock-on byte `+0x16` (`applyMovementInput` 0x004a8cae).
     pub lock_on: bool,
+    /// The dragon's wing dash activates on a fresh press.
+    pub wing_dash: bool,
     /// `0x0076b161` Space (`applyMovementInput` 0x004a8dd6; written, never read).
     pub space: bool,
 }
@@ -445,7 +451,7 @@ mod tests {
     #[test]
     fn vk_table_matches_jump_table() {
         // Byte table 0x0047e95c (index vk - 9) into the targets at 0x0047e92c.
-        let expect: [(u8, KeyAction); 12] = [
+        let expect: [(u8, KeyAction); 13] = [
             (0x09, KeyAction::ToggleQuickItems),
             (0x1b, KeyAction::ToggleSystemMenu),
             (0x42, KeyAction::ToggleInventory),
@@ -453,6 +459,7 @@ mod tests {
             (0x46, KeyAction::ToggleLamp),
             (0x47, KeyAction::UseSpecialItem),
             (0x49, KeyAction::ToggleInventory),
+            (0x4a, KeyAction::DragonTravel),
             (0x4d, KeyAction::ToggleMap),
             (0x4f, KeyAction::TogglePanelO),
             (0x56, KeyAction::ToggleV),

@@ -493,6 +493,8 @@ pub fn race_name(entity_type: i32) -> Option<&'static str> {
         9 | 10 => "Dwarf",
         11 | 12 => "Orc",
         15 | 16 => "Undead",
+        cw_world::appearance::SPIKE_ENTITY => "Spike Creature",
+        cw_world::dragon::ENTITY => "Dragon",
         _ => return None,
     })
 }
@@ -538,6 +540,10 @@ pub fn character_preview_content(entry: Option<&CharacterEntry>, width: f32) -> 
         }
         Some(c) => {
             label(&mut out, &c.name, Vec2::new(200.0, 30.0), 14.0, NAME_COLOR, 0x10, 180.0);
+            if c.entity_type == cw_world::dragon::ENTITY {
+                label(&mut out, "Dragon", Vec2::new(200.0, 55.0), 12.0, WHITE, 0, -1.0);
+                return out;
+            }
             let mut s = format!("LVL {} ", c.level);
             if let Some(r) = race_name(c.entity_type) {
                 s.push_str(r);
@@ -1149,6 +1155,7 @@ fn pose_draw(c: &mut PreviewCreature, viewport: IVec2, at: Vec2, frame_ms: i32, 
         render_rot: [0.0, 0.0, c.pose.yaw],
         origin: [pos[0].wrapping_neg(), pos[1].wrapping_neg()],
         step_z: 0.0,
+        dragon_flight: Default::default(),
         walk: cw_render::pose::WalkCycle { blend: c.pose.blend, phase: c.pose.anim_time },
         mounted: false,
         pet: None,

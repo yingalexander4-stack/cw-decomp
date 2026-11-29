@@ -29,6 +29,8 @@ struct WorldPsIn {
     @location(3) texcoord2: vec3<f32>,
     // cameraPosition - worldPos
     @location(4) texcoord3: vec3<f32>,
+    @location(5) finish_uv: vec2<f32>,
+    @location(6) @interpolate(flat) finish: u32,
 }
 
 // 3t^2 - 2t^3, the compiler's `dp2add r, t^2, -t, 3t^2`.

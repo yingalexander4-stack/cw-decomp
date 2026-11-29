@@ -58,6 +58,13 @@ fn a_client_joins_and_receives_frames() {
         let entity = read_exact(&mut stream, 0x1168);
         assert_eq!(&entity[0x54..0x58], &0x2cu32.to_le_bytes(), "player type");
         assert_eq!(&entity[0x15c..0x160], &100.0f32.to_le_bytes(), "max HP at level 1");
+        // Before the seed the port advertises the terrain with an ordinary system chat frame.
+        assert_eq!(u32_of(&mut stream), 10);
+        assert_eq!(read_exact(&mut stream, 8), 0i64.to_le_bytes());
+        let len = u32_of(&mut stream) as usize;
+        let banner = read_exact(&mut stream, len * 2);
+        assert!(banner.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .eq(cw_net::packet::CAMPAIGN_BANNER.encode_utf16()));
         assert_eq!(u32_of(&mut stream), 0x0f);
         assert_eq!(u32_of(&mut stream), 26879);
         // First frame: no other entities, so UpdateFinished, CurrentTime, ServerUpdate.

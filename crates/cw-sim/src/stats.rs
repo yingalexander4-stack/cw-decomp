@@ -6,6 +6,11 @@ use cw_net::entity::ITEM_SIZE;
 
 use crate::util::{f32_at};
 
+/// Experience needed to go from this level to the next (Alpha's level-up and HUD curve).
+pub fn xp_needed(level: i32) -> i32 {
+    (cw_world::generate::level_curve(level as f32) * 1000.0 + 50.0) as i32
+}
+
 /// `pow` as MSVCR110's `_libm_sse2_pow_precise` computes it (Server.exe imports it at thunk
 /// `0x0054ab14`; every `pow` of the game goes there): [`cw_math::pow`], bit-exact unless the
 /// `native-libm` feature of cw-math is on.
@@ -60,6 +65,7 @@ pub fn item_hp_bonus(item: &[u8]) -> f32 {
 /// specialisation multipliers, then the bonuses of the armour in slots 6, 7, 2, 3, 4, 5 when
 /// each holds the item type it expects.
 pub fn max_hp(e: &EntityData) -> f32 {
+    if crate::dragon::is_dragon(e) { return crate::dragon::MAX_HP; }
     let b = &e.0;
     let level = i32::from_le_bytes(b[0x180..0x184].try_into().unwrap()) as f32;
     let t = (1.0f32 - 1.0f32 / ((level - 1.0f32) * 0.05f32 + 1.0f32)) * 3.0f32;

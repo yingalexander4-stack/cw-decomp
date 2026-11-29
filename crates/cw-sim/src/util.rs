@@ -431,7 +431,14 @@ pub(crate) fn alert_allies(entities: &BTreeMap<i64, EntityData>, states: &mut BT
     out.damage.push(damage_record(target, attacker, threat));
     let Some(att) = entities.get(&attacker) else { return };
     let tpos = entities.get(&target).map(pos_of).unwrap_or([0; 3]);
+    let pack = cw_world::campaign_dungeon::guard_pack(target);
+    let household = cw_world::campaign_dungeon::guardian_room_site(target);
     for (id, c) in entities {
+        if cw_world::campaign_dungeon::guard_pack(*id) != pack
+            || cw_world::campaign_dungeon::guardian_room_site(*id) != household
+        {
+            continue;
+        }
         if *id == attacker || *id == target || !is_hostile(c, att) {
             continue;
         }
@@ -444,6 +451,41 @@ pub(crate) fn alert_allies(entities: &BTreeMap<i64, EntityData>, states: &mut BT
                 *t = 0.5;
                 out.damage.push(damage_record(*id, attacker, 0.5));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod patrol_tests {
+    use super::*;
+    use cw_world::campaign_dungeon::{guard_count, guard_id, guard_pack};
+
+    #[test]
+    fn striking_a_patrol_alerts_its_group_even_when_another_group_is_close() {
+        let site = (0, 1, 0);
+        let (chapter, slot, room) = site;
+        assert!(guard_count(chapter, slot, room) >= 8);
+        let player = 1;
+        let mut actors = BTreeMap::from([(player, EntityData::default())]);
+        let mut guards = Vec::new();
+        for index in 0..guard_count(chapter, slot, room) {
+            let id = guard_id(chapter, slot, room, index);
+            let mut guard = EntityData::default();
+            guard.0[0x50] = 1;
+            actors.insert(id, guard);
+            guards.push(id);
+        }
+        let outsider = 111;
+        let mut wandering_monster = EntityData::default();
+        wandering_monster.0[0x50] = 1;
+        actors.insert(outsider, wandering_monster);
+        let target = guards[0];
+        let mut states = BTreeMap::new();
+        alert_allies(&actors, &mut states, player, target, &mut ServerUpdate::default());
+        assert!(!states.contains_key(&outsider));
+        for id in guards.into_iter().skip(1) {
+            let alerted = states.get(&id).is_some_and(|cs| cs.threat.contains_key(&player));
+            assert_eq!(alerted, guard_pack(id) == guard_pack(target));
         }
     }
 }

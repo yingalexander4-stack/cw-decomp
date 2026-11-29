@@ -419,6 +419,7 @@ pub fn system_menu_click(ui: &mut GameUi, game: &mut GameView, button: i32, out:
     ui.set_visible(m.system_panel, false);
     ui.system_menu = false;
     match ui.system_menu_state.hovered {
+        3 => super::dragon_travel::show(ui, game),
         0 => ui.set_visible(m.options_panel, true),
         1 => {
             out.push(UiAction::SaveCharacter { index: game.selected_character });
@@ -509,6 +510,7 @@ pub fn toggle_system(ui: &mut GameUi) {
 /// skill levels (`creature+0x1138..`) and specialization (`+0x141`) into the skill widget and
 /// hides the crafting and craft-preview panels.
 pub fn toggle_skills(ui: &mut GameUi, game: &GameView) {
+    if cw_sim::dragon::is_dragon(&game.player) { return; }
     ui.skills_open = !ui.skills_open;
     if ui.skills_open {
         ui.skills.load_from(&game.player);
@@ -535,12 +537,20 @@ pub fn on_key_down(ui: &mut GameUi, game: &mut GameView, vk: u8) -> bool {
     if ui.chat.input_active {
         return false;
     }
+    if ui.visible(m.dragon_travel_panel) {
+        if matches!(vk, 0x1b | 0x4a) { super::dragon_travel::close(ui); }
+        return true;
+    }
     match vk {
+        0x4a if super::dragon_travel::available(game) => super::dragon_travel::show(ui, game),
         0x0d => ui.chat.input_active = true,
         0x09 => ui.flag_800a40 = !ui.flag_800a40,
         0x1b => {
             game.map_open = false;
             ui.system_menu = !ui.system_menu;
+            if super::dragon_travel::available(game) {
+                ui.set_visible(m.system_panel, ui.system_menu);
+            }
         }
         0x42 | 0x49 => toggle_inventory(ui),
         0x43 => toggle_crafting(ui, game),
@@ -570,6 +580,7 @@ pub fn is_cursor_free(ui: &GameUi, game: &GameView) -> bool {
         || ui.flag_8008f0
         || ui.skills_open
         || ui.visible(m.system_panel)
+        || ui.visible(m.dragon_travel_panel)
         || ui.system_menu
         || ui.visible(m.inventory_panel)
         || ui.visible(m.shop_panel)
@@ -775,6 +786,49 @@ mod tests {
             assert_eq!(t.shape.source.flags, cw_ui::font::align::H_CENTER);
             assert_eq!(t.shape.source.font_file, "resource1.dat");
         }
+    }
+
+    #[test]
+    fn dragon_travel_opens_from_escape_and_j_and_requires_a_matching_click() {
+        let (mut ui, mut game) = setup();
+        let m = ui.m.clone();
+        ui.set_visible(m.start_root, false);
+        ui.set_visible(m.gui_root, true);
+        game.dragon_routes = Some((26879, 0));
+        assert!(!on_key_down(&mut ui, &mut game, 0x4a));
+        assert!(!ui.visible(m.dragon_travel_panel));
+        game.player.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        game.player.0[0x15c..0x160].copy_from_slice(&10000f32.to_le_bytes());
+        assert!(on_key_down(&mut ui, &mut game, 0x1b));
+        assert!(ui.visible(m.system_panel));
+        ui.system_menu_state.hovered = 3;
+        let mut out = Vec::new();
+        system_menu_click(&mut ui, &mut game, 0, &mut out);
+        assert!(out.is_empty() && ui.visible(m.dragon_travel_panel));
+        assert!(!ui.visible(m.system_panel) && is_cursor_free(&ui, &game));
+        let widget = m.dragon_travel.unwrap();
+        let screen = ui.gui.widget_world(widget);
+        let rows = super::super::dragon_travel::rows(26879, 0, glam::Vec2::ZERO, ui.gui.width(widget), &|_, _| 0.);
+        ui.gui.cursor = screen.transform_point2(rows[2].pos);
+        ui.on_mouse_down(&mut game, 0, true, None);
+        ui.gui.cursor = screen.transform_point2(rows[3].pos);
+        assert!(ui.on_mouse_up(&mut game, 0, &mut |_| panic!("map received a travel click")).is_empty());
+        assert!(ui.visible(m.dragon_travel_panel));
+        ui.on_mouse_down(&mut game, 0, true, None);
+        assert_eq!(ui.on_mouse_up(&mut game, 0, &mut |_| panic!("map received a travel click")),
+            vec![UiAction::DragonTravel { chapter: 0, slot: 1 }]);
+        assert!(!ui.visible(m.dragon_travel_panel));
+        assert!(on_key_down(&mut ui, &mut game, 0x4a));
+        assert!(ui.visible(m.dragon_travel_panel));
+        ui.gui.cursor = screen.transform_point2(rows[5].pos);
+        ui.on_mouse_down(&mut game, 0, true, None);
+        assert_eq!(ui.on_mouse_up(&mut game, 0, &mut |_| panic!("map received an inn click")),
+            vec![UiAction::DragonTravel { chapter: 0, slot: usize::from(cw_net::packet::DRAGON_INN_SLOT) }]);
+        assert!(on_key_down(&mut ui, &mut game, 0x4a));
+        assert!(on_key_down(&mut ui, &mut game, 0x1b));
+        assert!(!ui.visible(m.dragon_travel_panel) && !ui.system_menu);
+        game.dragon_routes=None;
+        assert!(!on_key_down(&mut ui, &mut game, 0x4a));
     }
 
     #[test]

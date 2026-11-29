@@ -9,6 +9,8 @@
 // The comparisons mirror the original's branch conditions, including their NaN behaviour.
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::manual_clamp)]
 
+pub(crate) mod construction;
+
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use cw_math::value_noise_2d as noise;
@@ -277,6 +279,19 @@ impl World {
     /// `generateTree(x, y, z, radius, height, kind, zone)`, `Server.exe 0x00513760`.
     #[allow(clippy::too_many_arguments)]
     pub fn generate_tree(&mut self, zone: &mut Zone, x: i32, y: i32, z: i32, radius: i32, height: i32, kind: i32) {
+        let first_prop = zone.props.len();
+        let Some(stand) = zone.site_trees.as_mut() else {
+            self.paint_tree(zone, x, y, z, radius, height, kind);
+            return;
+        };
+        stand.drawing = Some(Default::default());
+        let soil_kind = zone.block(x, y, z - 1)[3] & 31;
+        self.paint_tree(zone, x, y, z, radius, height, kind);
+        zone.site_trees.as_mut().unwrap().finish_tree([x, y, z], soil_kind, first_prop..zone.props.len());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_tree(&mut self, zone: &mut Zone, x: i32, y: i32, z: i32, radius: i32, height: i32, kind: i32) {
         let (bx, by) = (x, y);
         let mut r = radius;
         let mut h = height;
@@ -929,5 +944,49 @@ impl World {
                 push_prop(zone, Prop { kind: 0x3c, x: xx, y: yy, z: top64, f2c: rgb, flags: 2, ..Prop::NEW });
             }
         }
+    }
+}
+
+
+impl Zone {
+    /// The native giant trunk alone is painted with unflagged wood (0x07).
+    /// Branches and ordinary trees use 0x27, including where their crowns
+    /// overlap the landmark. The kind-6 trunk is centered in the zone and
+    /// the Alpha brush extends at most one voxel beyond its base radius of 20.
+    pub fn is_giant_trunk(&self, x: i32, y: i32, block: Block) -> bool {
+        block[3] == 0x07 && self.giant_tree
+            && (x - (self.x * 256 + 128)).abs() <= 21
+            && (y - (self.y * 256 + 128)).abs() <= 21
+    }
+}
+
+#[cfg(test)]
+mod giant_trunk_tests {
+    use super::*;
+
+    #[test]
+    fn a_native_giant_preserves_its_wood_and_only_identifies_the_trunk() {
+        // Narrok Tree is a native landmark on the playable campaign map.
+        let mut world = World::new(26879);
+        let (zx, zy) = (32804, 32811);
+        world.generate_zone(zx, zy);
+        let zone = world.zone(zx, zy).unwrap();
+        let [cx, cy] = [zx * 256 + 128, zy * 256 + 128];
+        let mut giant_wood = 0;
+        let mut other_wood = 0;
+        for (i, c) in zone.columns.iter().enumerate() {
+            let (x, y) = (zx * 256 + (i % 256) as i32, zy * 256 + (i / 256) as i32);
+            for &b in &c.blocks {
+                let bark = zone.is_giant_trunk(x, y, b);
+                match b[3] {
+                    0x07 => { assert!(bark); giant_wood += 1; }
+                    0x27 => { assert!(!bark); other_wood += 1; }
+                    _ => assert!(!bark),
+                }
+            }
+        }
+        assert!(giant_wood > 10_000 && other_wood > 10_000);
+        assert!(!zone.is_giant_trunk(cx - 80, cy, [160, 110, 60, 0x07]));
+        assert!(!Zone::new(zx, zy).is_giant_trunk(cx, cy, [160, 110, 60, 0x07]));
     }
 }

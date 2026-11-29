@@ -84,6 +84,7 @@ pub const CREATURE_TYPE_KEYS: &[(i32, &str)] = &[
     (0x52, "Minotaur"),
     (0x55, "Imp"),
     (0x65, "Dragon"),
+    (cw_world::dragon::ENTITY, "Dragon"),
     (0x75, "Lich"),
     (0x09, "DwarfMale"),
     (0x0a, "DwarfFemale"),

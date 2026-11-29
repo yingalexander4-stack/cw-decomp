@@ -153,6 +153,7 @@ pub fn skill_windup(e: &EntityData, guard: f32, haste: bool, mode: i32) -> i32 {
     let m = if mode < 0 { i32::from(e.0[0x58]) } else { mode };
     let s = |b: f32| scaled(e, guard, haste, b);
     match m {
+        0x26 if crate::dragon::is_dragon(e) => crate::dragon::WINDUP_MS,
         0 | 8 | 0xb | 0x1c | 0x32 | 0x37 | 0x3c | 0x3d | 0x3e | 0x60 | 0x62 | 0x68 => 0,
         1 | 9 => s(300.0),
         2..=5 | 0xa | 0xe | 0x11..=0x15 => s(100.0),
@@ -186,6 +187,7 @@ pub fn skill_duration(e: &EntityData, guard: f32, haste: bool, mode: i32) -> i32
     let m = if mode < 0 { i32::from(e.0[0x58]) } else { mode };
     let s = |b: f32| scaled(e, guard, haste, b);
     match m {
+        0x26 if crate::dragon::is_dragon(e) => crate::dragon::SHOT_INTERVAL_MS - crate::dragon::WINDUP_MS,
         0 | 0x31 => 0,
         1 | 2 | 9 | 0xd | 0xe | 0xf | 0x43 => s(200.0),
         3 | 4 | 0x3e | 0x25 | 0x2b => s(100.0),
@@ -217,6 +219,7 @@ pub fn skill_total_time(e: &EntityData, guard: f32, haste: bool) -> i32 {
     let b = skill_duration(e, guard, haste, m);
     let s = |v: f32| scaled(e, guard, haste, v);
     let c = match m {
+        0x26 if crate::dragon::is_dragon(e) => 0,
         0 | 0x32 | 0x60 => 100,
         3 | 4 | 5 | 0x3e | 0x39 | 0x3a => s(300.0),
         7 | 0xe | 0x12 | 0x41 | 0x42 => s(200.0),
@@ -275,6 +278,7 @@ pub fn skill_cooldown(e: &EntityData, mode: i32, level: i32) -> i32 {
         0x30 => (20000.0f32 - f() * 12000.0f32) as i32,
         0x31 | 0x32 => (16000.0f32 - f() * 10000.0f32) as i32,
         0x36 | 0x60 => (20000.0f32 - f() * 14000.0f32) as i32,
+        m if m == i32::from(crate::dragon::DASH) => crate::dragon::DASH_COOLDOWN,
         0x48 => 15000,
         0x56 => (60000.0f32 - f() * 40000.0f32) as i32,
         0x61 | 100 | 0x65 | 0x66 => (60000.0f32 - f() * 30000.0f32) as i32,

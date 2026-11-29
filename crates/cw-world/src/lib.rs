@@ -6,6 +6,12 @@
 //! `tools/oracle/server_oracle.py` live in `tests/golden/`.
 
 pub mod appearance;
+pub mod dragon;
+pub mod campaign;
+pub mod campaign_dungeon;
+pub mod dungeon_access;
+pub mod campaign_encounter;
+pub mod campaign_progress;
 pub mod climate;
 pub mod color;
 pub mod creatures;
@@ -18,6 +24,7 @@ pub mod height;
 pub mod inventory;
 pub mod missions;
 pub mod model;
+pub mod names;
 pub mod persistence;
 pub mod postpass;
 pub mod region;

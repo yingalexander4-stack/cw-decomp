@@ -41,6 +41,16 @@ pub struct PlayerInfo {
 #[derive(Debug, Clone)]
 pub struct World {
     pub seeds: Seeds,
+    /// False for unmodified Alpha servers, which generate native terrain on the expedition seed.
+    pub campaign_terrain: bool,
+    pub(crate) frontier_towns: [Option<crate::campaign::FrontierTown>; 5],
+    pub(crate) campaign_shores: crate::campaign::Shores,
+    pub progress: crate::campaign_progress::Progress,
+    pub(crate) progress_dirty: bool,
+    pub dungeon_access: crate::dungeon_access::DungeonAccess,
+    pub(crate) dungeon_access_dirty: bool,
+    /// Future expeditions a living dragon is visiting. Never serialized.
+    pub(crate) dragon_dungeons: std::collections::BTreeMap<(usize, usize), crate::dungeon_access::DragonDungeon>,
     /// `world+0x8000f0/+0x8000f4`, floats in blocks.
     pub spawn: [f32; 2],
     /// `world+0xa4 != 0`: the world has a name, so regions get a home cell and the save
@@ -50,7 +60,7 @@ pub struct World {
     /// `World::load` leaves the caller's; every later `srand`/`rand` of the original's
     /// generator maps onto this one stream.
     pub rng: MsvcRand,
-    /// `world+0x4000bc`: one climate point per region, keyed by `rx * 1024 + ry`.
+    /// `world+0x4000bc`: climate samples, keyed by logical coordinates at the active climate-grid stride.
     pub(crate) points: HashMap<u32, ClimatePoint>,
     /// `world+0xbc`: regions, keyed by `rx * 1024 + ry`.
     pub(crate) regions: HashMap<u32, Box<Region>>,
@@ -118,9 +128,36 @@ impl World {
     /// switch calls it on the zone thread (0x0046afab in 0x0046a8a0), whose generation reseeds
     /// per region and zone before drawing.
     pub fn new(seed: i32) -> Self {
+        Self::with_campaign(seed, true)
+    }
+
+    /// Select the terrain rules before initializing any seed-dependent state.
+    pub fn with_campaign(seed: i32, campaign_terrain: bool) -> Self {
+        let mut w = Self::without_frontiers(seed, campaign_terrain);
+        if campaign_terrain {
+            w.install_frontiers(crate::campaign::frontier_towns(seed));
+            w.campaign_shores.landing_banks = crate::campaign::landing_banks(seed);
+        }
+        w
+    }
+
+    pub(crate) fn install_frontiers(&mut self, towns: [Option<crate::campaign::FrontierTown>; 5]) {
+        self.frontier_towns = towns;
+        self.campaign_shores.frontier_harbour = towns[3].map(|t| t.center);
+    }
+
+    pub(crate) fn without_frontiers(seed: i32, campaign_terrain: bool) -> Self {
         let (seeds, rng) = Seeds::from_seed_with_rng(seed);
         Self {
             seeds,
+            campaign_terrain,
+            frontier_towns: [None; 5],
+            campaign_shores: crate::campaign::Shores::new(seed),
+            progress: Default::default(),
+            progress_dirty: false,
+            dungeon_access: Default::default(),
+            dungeon_access_dirty: false,
+            dragon_dungeons: Default::default(),
             spawn: DEFAULT_SPAWN,
             has_name: true,
             rng,
@@ -172,6 +209,9 @@ impl World {
                 mine.missions_active = r.missions_active;
             }
         }
+        self.progress = from.progress;
+        self.dungeon_access = from.dungeon_access;
+        self.campaign_terrain = from.campaign_terrain;
         self.players = from.players.clone();
         self.creature_ids = from.creature_ids.clone();
         self.day = from.day;

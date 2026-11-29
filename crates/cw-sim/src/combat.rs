@@ -19,7 +19,7 @@ use cw_world::world::PET_TYPES;
 use cw_world::zone::Spawn;
 
 use crate::interact::{K, static_record};
-use crate::stats::{item_power, max_hp, pow};
+use crate::stats::{item_power, max_hp, pow, xp_needed};
 use crate::util::{alert_allies, elite, f32_at, i32_at, i64_at, is_ranged, passive_record, pos_of, u16_at, w32, w64, wf32};
 
 fn equipment(e: &EntityData, slot: usize) -> &[u8] {
@@ -39,6 +39,8 @@ pub struct CreatureState {
     pub threat: BTreeMap<i64, f32>,
     /// `+0x13ac`: hits landed by target id.
     pub hits_landed: BTreeMap<i64, f32>,
+    /// Players who damaged this dungeon resident during its current fight, including through a pet.
+    pub dungeon_attackers: BTreeSet<i64>,
     /// `+0x1190`: the guard that damage wears down.
     pub block: f32,
     /// `+0x11d0`: the last creature fought.
@@ -53,6 +55,7 @@ pub struct CreatureState {
     pub boss: u8,
     /// `+0x13c4`: milliseconds since the behaviour last ran.
     pub idle_ms: i32,
+    pub dragon_flight: crate::dragon::FlightPose,
     /// `+0x139c`: skill cooldowns by mode.
     pub cooldowns: BTreeMap<u8, i32>,
     /// `+0x13bc`: the z the creature last stood on, in blocks.
@@ -116,11 +119,15 @@ impl CreatureState {
 
 /// `Server.exe 0x0040f710`: a creature of a peaceful type without the 0x1a00 appearance flags.
 pub fn friendly_type(e: &EntityData) -> bool {
-    if u16_at(&e.0, 0x6e) & 0x1a00 != 0 {
+    peaceful_species(i32_at(&e.0, 0x54), u16_at(&e.0, 0x6e))
+}
+
+pub(crate) fn peaceful_species(species: i32, appearance_flags: u16) -> bool {
+    if appearance_flags & 0x1a00 != 0 {
         return false;
     }
     matches!(
-        i32_at(&e.0, 0x54),
+        species,
         0x5c | 0x4a | 0x22 | 0x19 | 0x37 | 0x35 | 0x57 | 0x44 | 0x43 | 0x5d | 0x6a | 0x6b | 0x23 | 0x3a | 0x39 | 0x93 | 0x91 | 0x92 | 0x16 | 0x17 | 0x62 | 0x38 | 0x1e | 0x1f | 0x20 | 0x13 | 0x1a | 0x1b | 0x21 | 0x64 | 0x14 | 0x59
     )
 }
@@ -158,6 +165,19 @@ fn damageable(e: &EntityData) -> bool {
     }
 }
 
+/// Tamed pets and friendly summons carry their owner's entity ID.
+fn contributing_player(entities: &BTreeMap<i64, EntityData>, attacker: i64) -> Option<i64> {
+    let source = entities.get(&attacker)?;
+    match source.0[0x50] {
+        0 => Some(attacker),
+        3 | 5 => {
+            let owner = i64_at(&source.0, 0x188);
+            (owner != 0 && entities.get(&owner).is_some_and(|e| e.0[0x50] == 0)).then_some(owner)
+        }
+        _ => None,
+    }
+}
+
 fn sound(pos: [i64; 3], kind: u32) -> Sound {
     let mut b = [0u8; 0x18];
     for (i, p) in pos.iter().enumerate() {
@@ -191,10 +211,13 @@ pub fn add_buff(state: &mut CreatureState, buff: &Buff) {
 
 /// The client's Passive packets (`World::tick` 0x00532be0): each becomes a buff of its target.
 /// They are not relayed.
-pub fn apply_passives(entities: &BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, passives: &[Passive]) {
+pub fn apply_passives(world: &World, entities: &BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, passives: &[Passive]) {
     for p in passives {
         let target = i64_at(&p.0, 8);
-        if entities.contains_key(&target) {
+        if entities.contains_key(&target)
+            && !world.guardian_is_sealed(target)
+            && !world.guardian_is_sealed(i64_at(&p.0, 0))
+        {
             let buff: Buff = p.0[0x10..0x28].try_into().unwrap();
             add_buff(states.entry(target).or_default(), &buff);
         }
@@ -214,14 +237,17 @@ pub fn tick_buffs(states: &mut BTreeMap<i64, CreatureState>, dt: i32) {
 
 /// `Server.exe 0x00412550`: XP over the level's cost raises the level, refilling HP.
 pub fn level_up(e: &mut EntityData) {
-    let cost = |level: i32| ((1.0f32 - 1.0f32 / ((level as f32 - 1.0f32) * 0.05f32 + 1.0f32)) * 1000.0f32 + 50.0f32) as i32;
-    let mut level = i32_at(&e.0, 0x180);
-    let mut xp = i32_at(&e.0, 0x184);
-    if level <= 0 || xp < cost(level) {
+    if crate::dragon::is_dragon(e) {
+        w32(&mut e.0, 0x184, 0);
         return;
     }
-    while xp >= cost(level) {
-        xp -= cost(level);
+    let mut level = i32_at(&e.0, 0x180);
+    let mut xp = i32_at(&e.0, 0x184);
+    if level <= 0 || xp < xp_needed(level) {
+        return;
+    }
+    while xp >= xp_needed(level) {
+        xp -= xp_needed(level);
         level += 1;
         w32(&mut e.0, 0x180, level as u32);
         w32(&mut e.0, 0x184, xp as u32);
@@ -259,6 +285,26 @@ fn drop_scattered(world: &mut World, item: Item, base: [i64; 3], scale: f32, dir
     let rot = world.rng.rand() as f32 * 360.0f32 / 32767.0f32;
     if let Some(z) = world.drop_item(item, pos, rot, scale) {
         dirty.insert(z);
+    }
+}
+
+fn drop_coins(world: &mut World, base: [i64; 3], level: i32, power: i32, boss: bool, dirty: &mut std::collections::BTreeSet<(i32, i32)>) {
+    // Coins: `itemPower(level, power) * 10`, scaled by `1 + rand * 2 / 32767`, tenfold
+    // for a boss, split into copper, silver and gold.
+    let base_amount = item_power(level as f32, power) * 10.0f32;
+    let mut amount = (world.rng.rand() as f32 * 2.0f32 / 32767.0f32 + 1.0f32) * base_amount;
+    if boss {
+        amount *= 10.0f32;
+    }
+    let amount = amount as i32;
+    let copper = amount % 100;
+    let silver = (amount / 100) % 100;
+    let gold = amount / 100 / 100;
+    for (count, material) in [(copper, 0xau8), (silver, 0xc), (gold, 0xb)] {
+        if count != 0 {
+            let item = Item { item_type: 0xc, material, level: count as u16, ..Item::NEW };
+            drop_scattered(world, item, base, 0.75, dirty);
+        }
     }
 }
 
@@ -419,23 +465,7 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
             }
         }
         if flags & 0x18 == 0 {
-            // Coins: `itemPower(level, power) * 10`, scaled by `1 + rand * 2 / 32767`, tenfold
-            // for a boss, split into copper, silver and gold.
-            let base_amount = item_power(level as f32, power) * 10.0f32;
-            let mut amount = (world.rng.rand() as f32 * 2.0f32 / 32767.0f32 + 1.0f32) * base_amount;
-            if flags & 0x200 != 0 {
-                amount *= 10.0f32;
-            }
-            let amount = amount as i32;
-            let copper = amount % 100;
-            let silver = (amount / 100) % 100;
-            let gold = amount / 100 / 100;
-            for (count, material) in [(copper, 0xau8), (silver, 0xc), (gold, 0xb)] {
-                if count != 0 {
-                    let item = Item { item_type: 0xc, material, level: count as u16, ..Item::NEW };
-                    drop_scattered(world, item, base, 0.75, dirty);
-                }
-            }
+            drop_coins(world, base, level, power, flags & 0x200 != 0, dirty);
         } else {
             let r = world.rng.rand() % 1000 + power * 20;
             let mut rarity = if r < 700 {
@@ -486,8 +516,25 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
 pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, hit: &Hit, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
+    if cw_world::campaign_dungeon::pottery::site(tid).is_some() && contributing_player(entities, aid).is_none() {
+        return;
+    }
+    if world.has_dragon_dungeons() {
+        let is_dragon = |id| {
+            contributing_player(entities, id)
+                .and_then(|owner| entities.get(&owner))
+                .is_some_and(crate::dragon::is_dragon)
+        };
+        if world.is_dragon_dungeon_actor(tid) && !is_dragon(aid)
+            || world.is_dragon_dungeon_actor(aid) && !is_dragon(tid)
+        {
+            return;
+        }
+    }
+    if world.guardian_is_sealed(aid) || world.guardian_is_sealed(tid) {
+        return;
+    }
     let damage = f32_at(h, 0x10);
-    let stun = i32_at(h, 0x18);
     let slow = i32_at(h, 0x1c);
     let hit_type = h[0x45];
     let Some(t0) = entities.get(&tid) else { return };
@@ -496,10 +543,17 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     if !(f32_at(&t0.0, 0x15c) > 0.0) {
         return;
     }
+    let dragon = crate::dragon::is_dragon(t0);
+    let stun = if dragon { 0 } else { i32_at(h, 0x18) };
     // 0x004ceb1d: a hit on a player is relayed for its client only in a world without a local
     // player (`world+0xb8 == NULL`, a server); the client's singleplayer world applies it here.
     if world.local_player.is_none() && t0.0[0x50] == 0 {
-        out.hits.push(hit.clone());
+        let mut relayed = hit.clone();
+        if dragon {
+            relayed.0[0x18..0x1c].fill(0);
+            relayed.0[0x38..0x44].fill(0);
+        }
+        out.hits.push(relayed);
         return;
     }
     let attacker = entities.get(&aid).cloned();
@@ -511,7 +565,7 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
         if st.block < 0.0 {
             st.block = 0.0;
         }
-        if t.0[0x58] == 0x54 {
+        if !dragon && t.0[0x58] == 0x54 {
             t.0[0x58] = 0;
             w32(&mut t.0, 0x11c, 3000);
         }
@@ -546,7 +600,7 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     }
     {
         let t = entities.get_mut(&tid).expect("target");
-        if damage >= 0.0 {
+        if damage >= 0.0 && !dragon {
             let mut dir = [f32_at(h, 0x38), f32_at(h, 0x3c), f32_at(h, 0x40)];
             if i32_at(&t.0, 0x11c) > 0 && stun < 1 {
                 dir = dir.map(|v| v * 0.1f32);
@@ -648,6 +702,11 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
                     let t = entities.get_mut(&tid).expect("target");
                     let hp = f32_at(&t.0, 0x15c) - damage;
                     wf32(&mut t.0, 0x15c, hp);
+                    if cw_world::campaign_dungeon::room_of(tid).is_some()
+                        && let Some(player) = contributing_player(entities, aid)
+                    {
+                        states.entry(tid).or_default().dungeon_attackers.insert(player);
+                    }
                 }
             }
             if f32_at(&entities[&tid].0, 0x15c) <= 0.0 {
@@ -655,6 +714,41 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
             }
         }
     }
+}
+
+/// XP from an ordinary hostile creature before boss, elite and no-XP modifiers.
+fn ordinary_kill_xp(level: i32) -> f32 {
+    (level_curve(level as f32) * 20.0).max(1.0)
+}
+
+// Typical ordinary kills near each expedition hub. The starter area's median is 1;
+// the later hubs use rounded sample means so their mix of low- and high-level
+// hostiles is reflected in the allowance. Bosses and elites are excluded.
+const SIDE_KILL_XP: [i32; 6] = [1, 10, 5, 9, 9, 8];
+
+/// Leave room between recommendations for exploration. A clear at the advertised
+/// level budgets for the half-garrison kill threshold and side activities in the next
+/// destination biome. Rewards ride in the usual kill record so level-ups, XP
+/// display, character saves, party credit and the dragon's level lock still apply.
+fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32) -> i32 {
+    use cw_world::campaign::CHAPTERS;
+    use cw_world::campaign_progress::Objective;
+
+    let (chapter, slot) = match objective {
+        Objective::Dungeon(chapter, slot) => (chapter, slot),
+        Objective::BiomeBoss(chapter) => (chapter, 3),
+    };
+    let milestone = chapter * 4 + slot;
+    let next = milestone + 1;
+    let Some(destination) = CHAPTERS.get(next / 4) else { return native };
+    let level = CHAPTERS[chapter].dungeons.get(slot).map_or(CHAPTERS[chapter].boss_level, |d| d.level);
+    let target = destination.dungeons.get(next % 4).map_or(destination.boss_level, |d| d.level);
+    let level_gap: i32 = (level..target).map(xp_needed).sum();
+    let sentries = if slot < 3 {
+        cw_world::campaign_dungeon::sentry_count(chapter, slot).div_ceil(2) as i32 * ordinary_kill_xp(level) as i32
+    } else { 0 };
+    let reserve = (22 + 2 * milestone as i32) * SIDE_KILL_XP[next / 4];
+    native.max(level_gap - sentries - reserve)
 }
 
 /// The death of `tid` inside `applyHit` (0x004cf0a3 onward).
@@ -669,6 +763,23 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let tpos = pos_of(&t);
     out.sounds.push(sound(tpos, 0x1b));
     let (zx, zy, sidx) = (i32_at(&t.0, 0x1a0), i32_at(&t.0, 0x1a4), i32_at(&t.0, 0x1a8));
+    if cw_world::campaign_dungeon::pottery::site(tid).is_some() {
+        let [x, y, z] = tpos;
+        out.particles.push(crate::combat_ai::particle([x, y, z + 32768], [0., 0., 4.], [0.68, 0.38, 0.22, 1.], 0.16, 9, 0, 3.));
+        if world.is_dragon_dungeon_actor(tid) {
+            world.defeat_dragon_dungeon_actor(tid);
+        } else {
+            if let Some(zone) = world.zone_mut(zx, zy)
+                && let Some(spawn) = zone.spawns.get_mut(sidx as usize)
+                && spawn.id() == tid
+            {
+                spawn.f38[1] = 0;
+                zone.dirty = true;
+            }
+            drop_coins(world, tpos, i32_at(&t.0, 0x180), i32::from(t.0[0x198]), false, dirty);
+        }
+        return;
+    }
     // The kind-5 static the creature owns closes.
     let owned = world.zone(zx, zy).and_then(|z| z.statics.iter().position(|s| s.kind == 5 && s.tail[2] as i32 == sidx && s.b30 != 0));
     if let Some(k) = owned {
@@ -682,20 +793,21 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
         out.statics.push(rec);
     }
     let tstate = states.entry(tid).or_default().clone();
-    drop_loot(world, &t, &tstate, dirty, verbose);
+    let practice = world.is_dragon_dungeon_actor(tid);
+    if !practice { drop_loot(world, &t, &tstate, dirty, verbose); }
     if tstate.pet != 0
         && let Some(p) = entities.get_mut(&tstate.pet)
     {
         wf32(&mut p.0, 0x15c, 0.0);
     }
+    let objective = cw_world::campaign_progress::Objective::for_creature(world.seeds.seed(), tid);
     // XP: the level curve at level plus power, times twenty, at least one; elites twenty
     // times that, bosses ten times; nothing for flag 0x800.
     let tflags = u16_at(&t.0, 0x6e);
-    let mut xp = level_curve((i32_at(&t.0, 0x180) + i32::from(t.0[0x198])) as f32) * 20.0f32;
-    if xp < 1.0 {
-        xp = 1.0;
-    }
-    if elite(&t) {
+    let mut xp = ordinary_kill_xp(i32_at(&t.0, 0x180) + i32::from(t.0[0x198]));
+    // Campaign bosses use the ordinary boss reward across all six biomes. Stacking
+    // an elite species' extra 20x on the 10x boss reward would skip several checkpoints.
+    if objective.is_none() && cw_world::campaign_dungeon::room_of(tid).is_none() && elite(&t) {
         xp *= 20.0f32;
     }
     if tflags & 0x200 != 0 {
@@ -709,7 +821,8 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let mut completed = false;
     let mut mission_level: i32 = 0;
     let mut mission_b40: u8 = 0;
-    if let Some(cell) = world.cell(cx, cy).copied()
+    if !practice && objective.is_none()
+        && let Some(cell) = world.cell(cx, cy).copied()
         && cell.mission.b41 != 2
         && (tflags & 0x2000 != 0 || (cell.mission.f34 == 5 && tstate.boss != 0))
     {
@@ -754,6 +867,25 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     }
     // Every creature forgets the dead one and its pet; the players that fought a monster get
     // the kill.
+    // Commit once, only if someone earned this kill. Everyone in the normal
+    // participant list receives the same reward, regardless of creature iteration order.
+    let dungeon_resident = cw_world::campaign_dungeon::room_of(tid).is_some();
+    // Ordinary aggro can come from sight or an ally's alarm. It is enough for
+    // native XP rules, but a dungeon clear requires someone to actually fight.
+    let defeated_by_party = if dungeon_resident {
+        !tstate.dungeon_attackers.is_empty()
+    } else {
+        objective.is_some() && tstate.threat.keys().any(|id| entities.get(id).is_some_and(|e| e.0[0x50] == 0))
+    };
+    let mut award = xp as i32;
+    if !practice && let Some(objective) = objective
+        && t.0[0x50] == 1
+        && defeated_by_party
+        && world.credit_campaign_kill(objective)
+    {
+        award = first_clear_xp(objective, award);
+    }
+    if practice { award = 0; }
     let ids: Vec<i64> = entities.keys().copied().collect();
     let pet = tstate.pet;
     for id in ids {
@@ -765,12 +897,13 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
             cs.threat.retain(|k, _| *k != tid && *k != pet);
         }
         let c = entities[&id].clone();
-        if t.0[0x50] == 1 && c.0[0x50] == 0 && tstate.threat.contains_key(&id) {
+        let participated = if dungeon_resident { tstate.dungeon_attackers.contains(&id) } else { tstate.threat.contains_key(&id) };
+        if t.0[0x50] == 1 && c.0[0x50] == 0 && participated {
             let mut k = [0u8; 0x18];
             w64(&mut k, 0, id);
             w64(&mut k, 8, tid);
             w32(&mut k, 0x10, i32_at(&t.0, 0x54) as u32);
-            w32(&mut k, 0x14, xp as i32 as u32);
+            w32(&mut k, 0x14, award as u32);
             out.kills.push(Kill(k));
             // `World::grantXp(kill)` 0x004d61c0: the local player's share (a client world only)
             // and the killer's pet.
@@ -794,12 +927,21 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
             }
         }
     }
-    // The spawn respawns in twenty minutes, on this day.
+    // Unassisted dungeon deaths leave the spawn eligible as soon as the corpse
+    // disappears. The day doubles as the persistent marker for a credited defeat.
+    if practice {
+        if defeated_by_party { world.defeat_dragon_dungeon_actor(tid); }
+        return;
+    }
     let day = world.day as u32;
-    if let Some(z) = world.zone_mut(zx, zy)
+    if (!dungeon_resident || defeated_by_party)
+        && let Some(z) = world.zone_mut(zx, zy)
         && sidx >= 0
         && (sidx as usize) < z.spawns.len()
     {
+        if dungeon_resident {
+            z.dirty = true;
+        }
         z.spawns[sidx as usize].f38[0] = 1_200_000;
         z.spawns[sidx as usize].f38[1] = day;
     }
@@ -829,5 +971,30 @@ pub(crate) fn grant_xp(entities: &mut BTreeMap<i64, EntityData>, states: &mut BT
             let item = k.0[o..o + 0x118].to_vec();
             states.entry(killer).or_default().extra.pet_item.copy_from_slice(&item);
         }
+    }
+}
+
+#[cfg(test)]
+mod campaign_xp_tests {
+    use super::*;
+    use cw_world::campaign::CHAPTERS;
+    use cw_world::campaign_progress::Objective;
+
+    #[test]
+    fn each_recommended_level_leaves_a_gradually_increasing_side_activity_budget() {
+        let levels: Vec<i32> = CHAPTERS.iter().flat_map(|c| {
+            c.dungeons.iter().map(|site| site.level).chain(std::iter::once(c.boss_level))
+        }).collect();
+        for (step, pair) in levels.windows(2).enumerate() {
+            let (chapter, site) = (step / 4, step % 4);
+            let objective = if site == 3 { Objective::BiomeBoss(chapter) } else { Objective::Dungeon(chapter, site) };
+            let regular = ordinary_kill_xp(pair[0]);
+            let sentries = if site < 3 { cw_world::campaign_dungeon::sentry_count(chapter, site).div_ceil(2) as i32 } else { 0 };
+            let cleared_xp = sentries * regular as i32 + first_clear_xp(objective, (10.0 * regular) as i32);
+            let gap: i32 = (pair[0]..pair[1]).map(xp_needed).sum();
+            let side_work = (22 + 2 * step as i32) * SIDE_KILL_XP[(step + 1) / 4];
+            assert_eq!(gap - cleared_xp, side_work, "interval {} to {}", pair[0], pair[1]);
+        }
+        assert_eq!(first_clear_xp(Objective::BiomeBoss(5), 151), 151);
     }
 }

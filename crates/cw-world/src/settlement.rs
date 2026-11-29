@@ -14,6 +14,10 @@
 //! Negated float comparisons are kept where the original's NaN behaviour depends on them.
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::type_complexity)]
 
+mod finishes;
+pub use finishes::house_at_column;
+use finishes::{HouseFinishes, NativePalette};
+
 use cw_math::MsvcRand;
 use cw_math::value_noise_2d as noise;
 
@@ -137,6 +141,8 @@ pub struct House {
     pub size: [i32; 3],
     /// `+0x70`
     pub cells: Vec<HouseCell>,
+    /// Render-only provenance from successful native wall and floor stamps.
+    finishes: Option<Box<HouseFinishes>>,
 }
 
 impl House {
@@ -154,6 +160,7 @@ impl House {
             class: 0,
             size: [sx, sy, sz],
             cells: vec![HouseCell::default(); (sx * sy * sz) as usize],
+            finishes: None,
         }
     }
 
@@ -561,6 +568,7 @@ impl World {
     pub fn generate_settlement_ext(&mut self, zone: &mut Zone, cell: &Cell, out: &mut SettlementExtras) {
         let models = std::sync::Arc::clone(&self.models);
         let models: &[Model] = &models;
+        let finishes = NativePalette::for_settlement(models, cell);
         let n: i32 = if cell.kind == 5 { 4 } else { 5 };
         let species: [i32; 5] = [0x22, 0x1e, 0x13, 0x1a, 0x21];
         let s = 0x100 / n;
@@ -637,6 +645,37 @@ impl World {
                     }
                 } else {
                     p.kind = 0;
+                }
+            }
+        }
+
+        // Frontier cities reserve an inn, shops and homes even where a single
+        // marsh voxel would disqualify every native 51-block plot. The existing
+        // house builder grades each selected building separately. Keep the
+        // flattest plots close to this quarter's centre and leave their verges.
+        if zone.record.kind == 1
+            && self
+                .frontier_towns
+                .iter()
+                .flatten()
+                .any(|t| t.cell.x == cell.x && t.cell.y == cell.y)
+        {
+            let available = plots.iter().filter(|p| p.kind == 2).count();
+            if available < 8 {
+                let mut lots: Vec<_> = plots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.kind == 0)
+                    .map(|(i, p)| {
+                        let px = i as i32 % n - n / 2;
+                        let py = i as i32 / n - n / 2;
+                        let cost = (p.max - p.min) * 4 + px * px + py * py;
+                        (cost, i)
+                    })
+                    .collect();
+                lots.sort_unstable();
+                for (_, i) in lots.into_iter().take(8 - available) {
+                    plots[i].kind = 2;
                 }
             }
         }
@@ -795,7 +834,7 @@ impl World {
                 }
                 // climateA / climateB of (cx, cy) are computed here with the results discarded.
                 if p.kind == 2 {
-                    self.settlement_house(zone, cell, models, out, &p, i, j, n);
+                    self.settlement_house(zone, cell, models, &finishes, out, &p, i, j, n);
                 } else if 0.2 < p.f18 {
                     for a in [0, s] {
                         for b in [0, s] {
@@ -1176,8 +1215,7 @@ impl World {
     /// Plot type 4 extra: an airship moored next to the tower when a neighbouring region's
     /// climate point lies above water.
     fn settlement_airship(&mut self, zone: &mut Zone, cell: &Cell, out: &mut SettlementExtras, p: &Plot, cx: i32, cy: i32) {
-        let rx = crate::climate::div_trunc(zone.x, 64);
-        let ry = crate::climate::div_trunc(zone.y, 64);
+        let (rx, ry) = self.climate_region_at(zone.x * 256, zone.y * 256);
         let mut any = false;
         for dx in -1..=1 {
             for dy in -1..=1 {
@@ -1247,6 +1285,7 @@ impl World {
                 }
             }
         }
+        zone.native_plazas.push([x, y, *g]);
         for px in x - 8..=x + 8 {
             let dx = (f64::from(x) + 0.5) - f64::from(px);
             for py in y - 8..=y + 8 {
@@ -1304,6 +1343,7 @@ impl World {
         zone: &mut Zone,
         cell: &Cell,
         models: &[Model],
+        finishes: &Option<std::sync::Arc<NativePalette>>,
         out: &mut SettlementExtras,
         p: &Plot,
         i: i32,
@@ -1431,6 +1471,8 @@ impl World {
         }
         hs.pos = [px0 + 7, py0 + 7, max_h + off - 6];
         let [hx, hy, hz] = hs.pos;
+        hs.finishes = finishes.as_ref().map(|palette| Box::new(HouseFinishes::new(&hs, palette.clone())));
+        let mut painted = Vec::new();
 
         // Paving bounds.
         let bx0 = hx - 2;
@@ -1496,10 +1538,10 @@ impl World {
                                         pm[5]
                                     };
                                     let pos = dpos(m, x, y, hz + z * 7);
-                                    self.settlement_place(zone, m, pos, rot, 6, 1, false, zero);
+                                    hs.stamp_wall_or_floor(self, zone, m, pos, rot, 1, &mut painted);
                                 } else {
                                     let pos = dpos(pm[6], x, y, hz + z * 7);
-                                    self.settlement_place(zone, pm[6], pos, rot, 6, floors, false, zero);
+                                    hs.stamp_wall_or_floor(self, zone, pm[6], pos, rot, floors, &mut painted);
                                     if c.door != 0 {
                                         let [w0, d0, _] = msize(pm[0]);
                                         let zz = z * 7 + hz - 4;
@@ -1514,7 +1556,7 @@ impl World {
                                 }
                             } else if nb.t != 1 {
                                 let pos = dpos(pm[4], x, y, hz + z * 7);
-                                self.settlement_place(zone, pm[4], pos, rot, 6, 1, false, zero);
+                                hs.stamp_wall_or_floor(self, zone, pm[4], pos, rot, 1, &mut painted);
                             }
                         }
                     } else if c.t == 2 {
@@ -1596,7 +1638,7 @@ impl World {
                         };
                         let [w, d, hgt] = msize(pm[slot]);
                         let pos = [x * 13 + hx + (7 - w / 2), y * 13 + ((hy + 7) - d / 2), zz + hz + (1 - hgt)];
-                        self.settlement_place(zone, pm[slot], pos, i32::from(c.rot), 6, 1, false, zero);
+                        hs.stamp_wall_or_floor(self, zone, pm[slot], pos, i32::from(c.rot), 1, &mut painted);
                     } else if c.t == 3 && hs.cell(x, y, z - 1).t == 1 {
                         let [w, d, hgt] = msize(pm[2]);
                         let pos = [x * 13 + hx + (7 - w / 2), y * 13 + ((hy + 7) - d / 2), zz + hz + (1 - hgt)];
@@ -1617,7 +1659,7 @@ impl World {
                     for ((nx, ny), rot) in [((x, y - 1), 0), ((x - 1, y), 1), ((x, y + 1), 2), ((x + 1, y), 3)] {
                         if hs.cell(nx, ny, z).t == 1 {
                             let pos = dpos(pm[7], x, y, hz + z * 7);
-                            self.settlement_place(zone, pm[7], pos, rot, 6, 1, false, zero);
+                            hs.stamp_wall_or_floor(self, zone, pm[7], pos, rot, 1, &mut painted);
                         }
                     }
                 }
@@ -2034,8 +2076,7 @@ impl World {
         let shops: Vec<usize> = (0..out.houses.len()).filter(|&k| matches!(out.houses[k].class, 2..=5)).collect();
         // Region spots: the region's cells that are not towns/missions (or zone records with content).
         let mut region_spots: Vec<[i32; 2]> = Vec::new();
-        let rx = crate::climate::div_trunc(zone.x, 64);
-        let ry = crate::climate::div_trunc(zone.y, 64);
+        let (rx, ry) = self.climate_region_at(zone.x * 256, zone.y * 256);
         if let Some(region) = self.region(rx, ry) {
             for c in region.cells.iter() {
                 if c.kind == 1 || c.kind == 10 {

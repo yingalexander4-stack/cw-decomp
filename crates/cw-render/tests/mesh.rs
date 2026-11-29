@@ -106,6 +106,85 @@ fn three_blocks_face_counts() {
 }
 
 #[test]
+fn architectural_finishes_share_a_course_across_adjacent_chunks() {
+    use cw_world::surface::Finish;
+    let mut zone = flat_zone(ZX, ZY);
+    // A lower strip of ground gives the right chunk a different slab origin.
+    for x in X0 + 40..X0 + 45 {
+        for y in BY..BY + 5 {
+            zone.column_mut(x, y).height = -4;
+        }
+    }
+    for (i, finish) in [Finish::Ashlar, Finish::Sandstone, Finish::Planks, Finish::Iron, Finish::Obsidian].into_iter().enumerate() {
+        let block = finish.apply([189, 155, 110, 0x81]);
+        assert_eq!(block[3] & !31, 0x80);
+        for x in X0 + 31..=X0 + 32 {
+            put(&mut zone, x, BY + 2 * i as i32, 5, block);
+        }
+        for kind in [0, 2, 3, 7, 8, 13] {
+            let special = [18, 24, 73, kind | 0x40];
+            assert_eq!(finish.apply(special), special);
+            assert_eq!(Finish::face_slot(special), 0);
+        }
+    }
+    let mut world = World::new(1234);
+    world.insert_zone(zone);
+    let builds = [CX, CX + 1].map(|cx| build_chunk_mesh(&mut world, cx, CY, false).unwrap());
+    assert_ne!(builds[0].min_z.rem_euclid(4), builds[1].min_z.rem_euclid(4));
+    for build in builds {
+        let mut counts = [0; 5];
+        for slab in &build.buffers {
+            for quad in slab.vertices.chunks_exact(4) {
+                let code = quad[0].pos[3];
+                let slot = (code >> 3) & 7;
+                if slot == 0 {
+                    assert_eq!(code, quad[0].face());
+                    continue;
+                }
+                assert!(quad.iter().all(|v| v.pos[3] == code && v.face() < 6));
+                assert_eq!(i32::from(code >> 6), slab.base_z.rem_euclid(4));
+                counts[usize::from(slot - 1)] += 1;
+            }
+        }
+        // A joined pair crosses the seam. Five external faces remain on each side.
+        assert_eq!(counts, [5; 5]);
+    }
+}
+
+#[test]
+fn a_town_plaza_textures_only_its_stone_rim() {
+    let rock = [112, 113, 117, 6];
+    let mut world = three_block_world(|zone| {
+        zone.native_plazas.push([BX, BY, 5]);
+        for x in [BX + 4, BX + 8, BX + 10] {
+            put(zone, x, BY, 5, rock);
+        }
+        put(zone, BX + 8, BY, 9, rock);
+    });
+    let textured = build_chunk_mesh(&mut world, CX, CY, false).unwrap();
+    world.zone_mut(ZX, ZY).unwrap().native_plazas.clear();
+    let original = build_chunk_mesh(&mut world, CX, CY, false).unwrap();
+    let a = &textured.buffers[0];
+    let b = &original.buffers[0];
+    assert_eq!(a.indices, b.indices);
+    assert_eq!(a.indices2, b.indices2);
+    assert_eq!(a.vertices.len(), b.vertices.len());
+    let mut tagged = 0;
+    for (decorated, plain) in a.vertices.iter().zip(&b.vertices) {
+        assert_eq!(&decorated.pos[..3], &plain.pos[..3]);
+        assert_eq!(decorated.face(), plain.face());
+        assert_eq!(decorated.rgba(), plain.rgba());
+        if decorated.pos[3] != plain.pos[3] {
+            assert_eq!((decorated.pos[3] >> 3) & 7, 7);
+            assert!([18, 19].contains(&decorated.pos[0]));
+            assert!([5, 6].contains(&decorated.pos[2]));
+            tagged += 1;
+        }
+    }
+    assert_eq!(tagged, 24);
+}
+
+#[test]
 fn three_blocks_light_values() {
     let mut world = three_block_world(|_| {});
     let build = build_chunk_mesh(&mut world, CX, CY, false).unwrap();

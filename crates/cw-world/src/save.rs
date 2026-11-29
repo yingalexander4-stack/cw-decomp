@@ -193,6 +193,10 @@ pub fn ground_items_equal(a: &[GroundItem], b: &[GroundItem]) -> bool {
         })
 }
 
+fn native_spawn(id: i64) -> bool {
+    crate::campaign_dungeon::actor_site(id).is_none()
+}
+
 impl Zone {
     /// `Zone::serialize(writer)`, `Server.exe 0x0041faa0`: the `zone<zx>_<zy>` blob. The ground
     /// items are only written for a dirty zone (`+0x75`); an untouched zone writes a zero
@@ -222,8 +226,9 @@ impl Zone {
         for m in &self.modified {
             w.bytes(&m.to_bytes());
         }
-        w.u32(self.spawns.len() as u32);
-        for s in &self.spawns {
+        let native = self.spawns.iter().filter(|s| native_spawn(s.id()));
+        w.u32(native.clone().count() as u32);
+        for s in native {
             w.u32(s.f38[0]);
             w.u32(s.f38[1]);
         }
@@ -231,7 +236,10 @@ impl Zone {
         for s in &self.statics {
             w.u8(s.b30);
         }
-        w.into_bytes()
+        let mut bytes = w.into_bytes();
+        crate::campaign_dungeon::treasure::save_site(self, &mut bytes);
+        crate::campaign_dungeon::save_rooms(self, &mut bytes);
+        bytes
     }
 }
 
@@ -243,7 +251,15 @@ impl World {
 
     /// Attach a save database (`World::load` opens `Save/world_<name>.db`).
     pub fn attach_save(&mut self, db: SaveDb) {
+        if self.campaign_terrain
+            && let Err(error) = crate::campaign_dungeon::relocate_rooms(&db, self.seeds.seed())
+                .and_then(|()| crate::campaign_dungeon::relocate_landmark_rooms(&db, self.seeds.seed()))
+                .and_then(|()| crate::campaign_dungeon::relocate_surveyed_rooms(&db, self.seeds.seed()))
+        {
+            eprintln!("Could not migrate dungeon room progress: {error}");
+        }
         self.save = Some(Arc::new(Mutex::new(db)));
+        self.load_campaign_progress();
     }
 
     /// `World::load`'s read of the `time` blob: the day into `+0x800160`, the time of day into
@@ -380,7 +396,15 @@ impl World {
     /// unexpired modified blocks and drops the props they left floating, then restores the
     /// spawn words and static bytes when the counts still match.
     pub fn apply_zone_blob(&mut self, zone: &mut Zone, blob: &[u8]) {
-        let parsed = ZoneBlob::parse(blob, Some(zone.spawns.len()), Some(zone.statics.len()));
+        crate::campaign_dungeon::load_rooms(zone, blob);
+        let native_count = zone.spawns.iter().filter(|s| native_spawn(s.id())).count();
+        let permanent = (native_count != zone.spawns.len()).then(|| {
+            zone.spawns.iter().take(zone.gen_spawn_count).filter(|s| native_spawn(s.id())).count()
+        });
+        // Furniture is appended after the Alpha residents. Older checkpoint saves
+        // still carry valid flags for that prefix (including doors and chests).
+        let native_statics = zone.campaign_site.as_ref().map(|site| site.native_statics);
+        let parsed = ZoneBlob::parse_with_permanent(blob, Some(native_count), Some(zone.statics.len()), permanent, native_statics);
         let expired = |time: i32| !(time >= self.day - 3 || time < 0);
 
         // Ground items.
@@ -410,7 +434,7 @@ impl World {
 
         // Spawn words +0x38/+0x3c and static bytes +0x30, only when the counts still matched.
         if let Some(words) = parsed.spawn_words {
-            for (s, (a, b)) in zone.spawns.iter_mut().zip(words) {
+            for (s, (a, b)) in zone.spawns.iter_mut().filter(|s| native_spawn(s.id())).zip(words) {
                 if let Some(v) = a {
                     s.f38[0] = v;
                 }
@@ -426,6 +450,7 @@ impl World {
                 }
             }
         }
+        crate::campaign_dungeon::treasure::load_site(zone, blob, self.seeds.seed());
     }
 }
 
@@ -449,6 +474,10 @@ pub struct ZoneBlob {
 
 impl ZoneBlob {
     pub fn parse(blob: &[u8], spawn_count: Option<usize>, static_count: Option<usize>) -> ZoneBlob {
+        Self::parse_with_permanent(blob, spawn_count, static_count, None, None)
+    }
+
+    fn parse_with_permanent(blob: &[u8], spawn_count: Option<usize>, static_count: Option<usize>, permanent: Option<usize>, native_statics: Option<usize>) -> ZoneBlob {
         let mut r = BlobReader::new(blob);
         r.read_version();
         let n = r.i32().unwrap_or(0).max(0) as usize;
@@ -491,12 +520,31 @@ impl ZoneBlob {
         let n = r.i32().unwrap_or(0);
         let spawn_words = if n >= 0 && spawn_count.is_none_or(|c| c == n as usize) {
             Some((0..n).map(|_| (r.u32(), r.u32())).collect())
+        } else if let Some(fixed) = permanent
+            && n >= 0 && (fixed..=fixed + 5).contains(&(n as usize))
+        {
+            // Checkpoint zones keep their original ordered residents. Alpha may
+            // omit the wandering party, or generate a leader with up to four followers.
+            // Restore the stable prefix and consume the entire saved party before
+            // reading statics. The freshly generated party keeps its own timers.
+            let saved = (0..fixed).map(|_| (r.u32(), r.u32())).collect();
+            r.take((n as usize - fixed) * 8);
+            Some(saved)
         } else {
+            if native_statics.is_some() && n > 0 {
+                r.take(n as usize * 8);
+            }
             None
         };
         let n = r.i32().unwrap_or(0);
         let static_bytes = if n > 0 && static_count.is_none_or(|c| c == n as usize) {
             Some((0..n).map(|_| r.u8()).collect())
+        } else if let Some(prefix) = native_statics
+            && n > 0 && n as usize >= prefix
+        {
+            // An older authored layout may have fewer furnishings. Only its
+            // native, positionally stable prefix can be matched in that case.
+            Some((0..prefix).map(|_| r.u8()).collect())
         } else {
             None
         };

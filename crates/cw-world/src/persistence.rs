@@ -94,10 +94,25 @@ impl World {
     /// `World::removeRegion(rx, ry)`, `Server.exe 0x004d78e0`: frees the region's climate point
     /// (`world+0x4000bc + (rx * 1024 + ry) * 4`), not the region. Returns whether it existed.
     pub fn remove_region(&mut self, rx: i32, ry: i32) -> bool {
-        if !(0..0x400).contains(&rx) || !(0..0x400).contains(&ry) {
-            return false;
-        }
-        self.points.remove(&((rx as u32) * 1024 + ry as u32)).is_some()
+        self.climate_key(rx, ry).is_some_and(|key| self.points.remove(&key).is_some())
+    }
+
+    /// Compact climate points have their own lattice. Evict distant samples by their
+    /// physical position; multiple climate neighbourhoods can share one terrain region.
+    pub fn trim_compact_climate(&mut self, player_zones: &[(i32, i32)]) -> Vec<(i32, i32)> {
+        if !self.campaign_terrain { return Vec::new() }
+        let mut removed = Vec::new();
+        let width = self.climate_grid_len();
+        self.points.retain(|&key, point| {
+            let (rx, ry) = (point.x >> 14, point.y >> 14);
+            let keep = player_zones.iter().any(|&(zx, zy)| {
+                (rx - (zx >> 6)).abs() <= 4 && (ry - (zy >> 6)).abs() <= 4
+            });
+            if !keep { removed.push(((key as i32) / width, (key as i32) % width)); }
+            keep
+        });
+        removed.sort_unstable();
+        removed
     }
 
     /// [`World::unload_region`] without the save: the region taken out, for the caller to save
@@ -152,10 +167,11 @@ impl World {
                 report.regions.push((rx, ry));
             }
             // 0x0054991a..0x00549966: removeRegion beyond four regions (or with no players).
-            if !within(5) && self.remove_region(rx, ry) {
+            if !self.campaign_terrain && !within(5) && self.remove_region(rx, ry) {
                 report.points.push((rx, ry));
             }
         }
+        report.points.extend(self.trim_compact_climate(players));
         report
     }
 

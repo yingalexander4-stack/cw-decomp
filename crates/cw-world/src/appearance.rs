@@ -16,6 +16,8 @@ const fn h(bits: u32) -> f32 {
     f32::from_bits(bits)
 }
 
+pub(crate) const HUMANOID_SIZE: [f32; 3] = [h(0x3f75c290), h(0x3f75c290), h(0x400a3d71)];
+
 /// The creature appearance block (0xac bytes at `cube::Spawn+0x74`), the cuwo `AppearanceData`
 /// layout. Constructor `FUN_00406970` (`Server.exe 0x00406970`) is [`Appearance::NEW`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -295,6 +297,22 @@ pub struct AppearanceInfo {
     pub hair: [u8; 3],
 }
 
+/// Race indices are part of the character save format. Append new races after the original eight.
+pub const SPIKE_RACE: i32 = 8;
+pub const SPIKE_ENTITY: i32 = 0x4c;
+
+/// Spike Creature and Dragon each share one model across both gender choices.
+pub fn player_entity_type(race: i32, gender: i32) -> Option<i32> {
+    if race == crate::dragon::RACE {
+        return Some(crate::dragon::ENTITY);
+    }
+    if race == SPIKE_RACE {
+        return Some(SPIKE_ENTITY);
+    }
+    let base = [2, 0, 9, 11, 4, 7, 15, 13].get(race as usize)?;
+    Some(base + gender)
+}
+
 /// `initAppearance(&entityType, &appearance, info)` with a record (`Cube.exe 0x0043f7c0`, the
 /// client's copy of `Server.exe 0x0040a840`, called when a character is loaded): the entity
 /// type is rewritten from the race and gender (0x0043f82f..: race 0 → 2, 1 → 0, 2 → 9, 3 → 0xb,
@@ -302,20 +320,8 @@ pub struct AppearanceInfo {
 /// same switch with the record's hair colour and variants. Cases of non-player types still
 /// draw from `rng` as in the generator path.
 pub fn init_appearance_with_info(rng: &mut cw_math::rand::MsvcRand, entity_type: &mut i32, appearance: &mut Appearance, info: &AppearanceInfo) {
-    let g = i32::from(info.gender & 1);
-    let base = match info.race {
-        0 => Some(2),
-        1 => Some(0),
-        2 => Some(9),
-        3 => Some(0xb),
-        4 => Some(4),
-        5 => Some(7),
-        6 => Some(0xf),
-        7 => Some(0xd),
-        _ => None,
-    };
-    if let Some(b) = base {
-        *entity_type = b + g;
+    if let Some(ty) = player_entity_type(info.race, i32::from(info.gender & 1)) {
+        *entity_type = ty;
     }
     init_appearance_body(rng, entity_type, appearance, info.hair, info.variant_a, info.variant_b);
 }
@@ -325,13 +331,17 @@ pub fn init_appearance_with_info(rng: &mut cw_math::rand::MsvcRand, entity_type:
 pub fn init_appearance_body(rng: &mut cw_math::rand::MsvcRand, entity_type: &mut i32, appearance: &mut Appearance, hair: [u8; 3], v1: i32, v2: i32) {
     {
         let a = appearance;
-        a.scale = [h(0x3f75c290), h(0x3f75c290), h(0x400a3d71)];
+        a.scale = HUMANOID_SIZE;
 
         // Case bodies end in one of these tails of the original:
         //   `return`        : nothing more;
         //   `break`         : flags |= 0x20 (0x0040af34);
         //   explicit `flags |= X` before returning.
         match *entity_type {
+            crate::dragon::ENTITY => {
+                *a = crate::dragon::appearance();
+                return;
+            }
             0x00 => {
                 a.hair_color = hair;
                 a.head_model = (v1 % 4 + 0x4d4) as u16;

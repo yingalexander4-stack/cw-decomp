@@ -39,6 +39,11 @@ pub fn set_flag(e: &mut EntityData, mask: u16, on: bool) {
 /// dead (HP <= 0), which skips the rest of its update (0x0053789b).
 #[allow(clippy::too_many_lines)]
 pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, projectiles: &mut Vec<crate::projectile::Projectile>, dirty: &mut BTreeSet<(i32, i32)>, id: i64, dt: i32, out: &mut ServerUpdate) -> bool {
+    // The vault inhabitants already exist at their posts. Hold their complete
+    // behavior and physics until the door opens, including wander and flight AI.
+    if world.guardian_is_sealed(id) {
+        return false;
+    }
     let dt_f = dt as f32;
     let (hostile, stun) = {
         let e = entities.get_mut(&id).expect("creature");
@@ -49,6 +54,10 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
         }
         if !(f32_at(&e.0, 0x15c) > 0.0) {
             return false;
+        }
+        // Old network snapshots can carry the dragon's former stun timer.
+        if crate::dragon::is_dragon(e) && i32_at(&e.0, 0x11c) > -3000 {
+            w32(&mut e.0, 0x11c, (-3000i32) as u32);
         }
         (e.0[0x50], i32_at(&e.0, 0x11c))
     };
@@ -70,6 +79,9 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     }
     let e = entities.get_mut(&id).expect("creature");
     let st = states.entry(id).or_default();
+    if crate::dragon::is_dragon(e) {
+        st.dragon_flight.advance(crate::dragon::wings_open(e), dt);
+    }
     // 0x0053793b: a type-0x90 creature (a placed consumable) wastes away; 0x00537944 and
     // 0x00537987: in the client's world (`world+0xb4`) the decay and the path below are
     // skipped (to 0x00537ac7).
@@ -226,7 +238,7 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     wf32(&mut e.0, 0x164, bp);
     // 0x0053e64f: a mode clears flag 0x10; any acceleration clears flag 0x400 and stands a
     // sitting or lying creature up.
-    if e.0[0x58] != 0 {
+    if e.0[0x58] != 0 && !crate::dragon::casting(e) {
         set_flag(e, 0x10, false);
     }
     let a = [f32_at(&e.0, 0x30), f32_at(&e.0, 0x34), f32_at(&e.0, 0x38)];
@@ -267,6 +279,7 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     if !world.is_client && e.0[0x50] == 1 && f32_at(&e.0, 0x15c) > 0.0 && st.threat.is_empty() {
         let max = max_hp(e);
         wf32(&mut e.0, 0x15c, max);
+        st.dungeon_attackers.clear();
     }
     true
 }

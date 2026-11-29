@@ -344,6 +344,7 @@ pub fn base_damage(e: &EntityData) -> f32 {
 
 /// `Server.exe 0x00411ad0` (`magicPower`): [`power_sum`] without the per-mode factor.
 pub fn magic_power(e: &EntityData) -> f32 {
+    if crate::dragon::is_dragon(e) { return crate::dragon::wand_power(e); }
     power_sum(e)
 }
 
@@ -1199,6 +1200,10 @@ pub fn clear_block(world: &mut World, bx: i32, by: i32, bz: i32) {
         return;
     }
     let Some(zone) = world.zone_mut(bx / 256, by / 256) else { return };
+    // A bomb against the guardian vault must respect the same lock as the doorway.
+    if zone.campaign_site.as_ref().is_some_and(|site| site.protects_block(bx, by, bz)) {
+        return;
+    }
     let col = zone.column_mut(bx, by);
     let h = col.height;
     if h <= bz && bz < col.blocks.len() as i32 + h {
@@ -1266,6 +1271,9 @@ fn hit_creatures(cx: &mut Cx, center: [i64; 3], r: f32, has_charge: bool, reset_
     // Performance note: the id snapshot and entity clones keep the borrows simple.
     let ids: Vec<i64> = cx.entities.keys().copied().collect();
     for oid in ids {
+        if cx.world.guardian_is_sealed(oid) {
+            continue;
+        }
         let Some(other) = cx.entities.get(&oid).cloned() else { continue };
         if 0.0 >= f32_at(&other.0, 0x15c) {
             continue;
@@ -1664,6 +1672,9 @@ fn case_beam(cx: &mut Cx) {
         loop {
             let ids: Vec<i64> = cx.entities.keys().copied().collect();
             for oid in ids {
+                if cx.world.guardian_is_sealed(oid) {
+                    continue;
+                }
                 let Some(other) = cx.entities.get(&oid).cloned() else { continue };
                 if oid == id {
                     continue;
@@ -1907,12 +1918,18 @@ fn case_ranged(cx: &mut Cx) {
         return;
     }
     let mut sh = Projectile::new();
+    let (origin, ray) = if crate::dragon::casting(cx.e()) {
+        let flight = cx.states.get(&cx.id).map_or(Default::default(), |st| st.dragon_flight);
+        crate::dragon::breath_ray(cx.world, cx.e(), ray, flight)
+    } else {
+        (cx.pos(), ray)
+    };
     let spd = if cx.e().0[WEAPON + 1] == 0xc { 100.0f32 } else { 50.0f32 };
     sh.vel = scale3(normalized(ray), spd);
     sh.age = 0;
     let charged = cx.f(0x134);
     sh.radius = charged * 4.0f32 + 0.5f32;
-    sh.pos = cx.pos();
+    sh.pos = origin;
     sh.knockback = charged;
     sh.f50 = charged + 0.5f32;
     if cx.i(0x54) == 0x65 {

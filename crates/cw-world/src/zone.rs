@@ -564,6 +564,19 @@ pub struct Zone {
     pub markers: Vec<Marker>,
     /// `+0x88`: the settlement houses (`cube::House*`), filled by generateSettlement.
     pub houses: Vec<crate::settlement::House>,
+    /// The native cell actually planted its kind-6 landmark in this zone.
+    /// Regenerated with the terrain; the original block bytes stay untouched.
+    pub(crate) giant_tree: bool,
+    /// Original dungeon wall palette and town plaza rims used only by the terrain renderer.
+    pub native_masonry: Option<crate::dungeon::DungeonMasonry>,
+    pub native_plazas: Vec<[i32; 3]>,
+    /// Present only while generating terrain reserved for an expedition landmark.
+    pub(crate) site_trees: Option<Box<crate::tree::construction::Stand>>,
+    /// Outdoor counter for a campaign town whose hub zone has no native innkeeper.
+    pub campaign_inn: Option<[i32; 2]>,
+    /// Visited rooms inferred from a legacy encounter save.
+    pub campaign_visit_hint: u32,
+    pub campaign_site: Option<Box<crate::campaign_dungeon::SiteGeometry>>,
     /// `+0x75`: set when the saved ground items differ from the generated ones (and by play).
     pub dirty: bool,
     /// `+0x68`: the player-modified blocks restored from the save blob (and added by play).
@@ -592,6 +605,13 @@ impl Zone {
             props: Vec::new(),
             markers: Vec::new(),
             houses: Vec::new(),
+            native_masonry: None,
+            native_plazas: Vec::new(),
+            giant_tree: false,
+            site_trees: None,
+            campaign_inn: None,
+            campaign_visit_hint: 0,
+            campaign_site: None,
             dirty: false,
             modified: Vec::new(),
             gen_spawn_count: 0,
@@ -703,7 +723,12 @@ impl World {
     }
 
     /// Puts back a zone taken with [`World::remove_zone`].
-    pub fn insert_zone(&mut self, zone: Box<Zone>) {
+    pub fn insert_zone(&mut self, mut zone: Box<Zone>) {
+        // The geometry can finish on another thread while a party opens the door.
+        if let Some(site) = zone.campaign_site.as_ref() {
+            let (chapter, slot) = site.site;
+            crate::campaign_dungeon::set_boss_gate(&mut zone, self.visible_dungeon_access().is_open(chapter, slot));
+        }
         self.zones.insert((zone.x as u32) << 16 | zone.y as u32, zone);
     }
 
@@ -755,7 +780,14 @@ pub fn set_block(world: &World, zone: &mut Zone, bx: i32, by: i32, h: i32, mut b
     if h < 1 && block[3] & 0x5f == 0 {
         block = WATER_BLOCK;
     }
-    zone.column_mut(bx, by).set_raw(h - base, block);
+    let index = ((bx & 255) + ((by & 255) << 8)) as u16;
+    let col = &mut zone.columns[usize::from(index)];
+    let paint = zone.site_trees.as_mut().and_then(|stand| stand.drawing.as_mut())
+        .map(|draw| (draw, base + col.blocks.len() as i32, col.block_at(h - base)));
+    col.set_raw(h - base, block);
+    if let Some((draw, top, before)) = paint {
+        draw.voxel(index, top, h, before, col.block_at(h - col.height));
+    }
     let mut hh = h + 1;
     while hh < base {
         let tc = world.terrain_color(bx, by, hh);

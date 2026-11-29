@@ -80,7 +80,7 @@ fn hit_record(attacker: i64, target: i64, damage: f32, pos: [i64; 3], dir: [f32;
 
 /// A particle record (0x48 bytes): position +0, velocity +0x18, colour +0x24, scale +0x34,
 /// count +0x38, kind +0x3c, spread +0x40; +0x44 is left uninitialised by the original (0 here).
-fn particle(pos: [i64; 3], vel: [f32; 3], color: [f32; 4], scale: f32, count: i32, kind: i32, spread: f32) -> Particle {
+pub(crate) fn particle(pos: [i64; 3], vel: [f32; 3], color: [f32; 4], scale: f32, count: i32, kind: i32, spread: f32) -> Particle {
     let mut p = [0u8; 0x48];
     for (i, v) in pos.iter().enumerate() {
         w64(&mut p, i * 8, *v);
@@ -127,6 +127,7 @@ pub fn recovery_time(e: &EntityData, guard: f32, haste: bool, mode: i32) -> i32 
     let m = if mode < 0 { i32::from(e.0[0x58]) } else { mode };
     let s = |b: f32| scaled(e, guard, haste, b);
     match m {
+        0x26 if crate::dragon::is_dragon(e) => 0,
         0 | 0x32 | 0x60 => 100,
         3 | 4 | 5 | 0x3e => s(300.0),
         7 | 0xe | 0x12 => s(200.0),
@@ -150,6 +151,7 @@ pub fn recovery_time(e: &EntityData, guard: f32, haste: bool, mode: i32) -> i32 
 /// is 0x65), mana for it, and no cooldown running (`creature+0x139c`); mode 0x1c also needs some
 /// mana.
 pub fn can_use(e: &EntityData, st: &CreatureState, mode: i32) -> bool {
+    if mode == i32::from(crate::dragon::DASH) { return crate::dragon::can_dash(e, st); }
     if i32_at(&e.0, 0x11c) < 1 || mode == 0x65 {
         let cost = mana_cost(e, st, mode, -1);
         let mp = f32_at(&e.0, 0x160);
@@ -169,6 +171,7 @@ pub fn can_use(e: &EntityData, st: &CreatureState, mode: i32) -> bool {
 /// `Server.exe 0x00410010`: the basic attack of the creature's weapon, alternating the two
 /// swings of a combo while the previous one ended less than 200 ms ago.
 pub fn basic_mode(e: &EntityData, guard: f32, haste: bool) -> u8 {
+    if crate::dragon::is_dragon(e) { return crate::dragon::FIREBOLT; }
     let class = e.0[0x130];
     let ty = i32_at(&e.0, 0x54);
     let wt = e.0[WEAPON];
@@ -572,11 +575,11 @@ fn clear_path(path: &mut path::PathState, st: &mut CreatureState) {
 
 /// The creature with the most threat, `Server.exe 0x0040fc30`: the last key (map order) whose
 /// value is at least the best so far, starting from 0 and skipping key 0; 0 for none.
-fn max_threat(st: &CreatureState) -> i64 {
+fn max_threat(world: &World, st: &CreatureState) -> i64 {
     let mut best = 0.0f32;
     let mut id = 0i64;
     for (k, v) in &st.threat {
-        if *k != 0 && best <= *v {
+        if *k != 0 && best <= *v && !world.guardian_is_sealed(*k) {
             id = *k;
             best = *v;
         }
@@ -618,6 +621,7 @@ fn feeding(o: &EntityData, me: &EntityData) -> bool {
 /// guard or charge attack by weapon, or the special. The aim (entity+0x150) points at the
 /// target. A creature fed by its target is tamed (buff 8 for 20 s) after five feeding modes.
 pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, ai: &mut CreatureAi, path: &mut path::PathState, id: i64, elapsed: i32, cs: &mut CombatState, out: &mut ServerUpdate) -> bool {
+    if world.guardian_is_sealed(id) { return false; }
     // 0x00402f91: aiming clears; a stale mode ends.
     {
         let e = ent(entities, id);
@@ -676,7 +680,7 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         }
     }
     // 0x00403062: the target with the most threat.
-    let top = max_threat(states.entry(id).or_default());
+    let top = max_threat(world, states.entry(id).or_default());
     let mut target: Option<i64> = entities.contains_key(&top).then_some(top);
     let hostile = me.0[0x50];
     let parent = i64_at(&me.0, 0x188);
@@ -689,7 +693,7 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         let mut best = 0.0f32;
         if let Some(os) = states.get(&parent) {
             for (k, v) in &os.hits_landed {
-                if *v > best && entities.contains_key(k) {
+                if *v > best && entities.contains_key(k) && !world.guardian_is_sealed(*k) {
                     target = Some(*k);
                     best = *v;
                 }
@@ -718,15 +722,25 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         if (hostile != 5 || parent == 0) && cs.search_ms <= 0 {
             // 0x00403343: the nearest enemy in range and in sight.
             let my_pos = pos_at(&me.0);
+            let expedition_guard = cw_world::campaign_dungeon::guard_pack(id).is_some();
+            let practice = world.is_dragon_dungeon_actor(id);
             let mut best = cs.range * cs.range;
             // Performance note for a future optimizer: every creature of the world is tested,
             // with a line-of-sight sweep for each candidate closer than the best so far.
             let ids: Vec<i64> = entities.keys().copied().collect();
             for k in ids {
-                if k == id {
+                if k == id || world.guardian_is_sealed(k) {
                     continue;
                 }
                 let o = &entities[&k];
+                // Keep the posted garrison on duty when local wildlife or a
+                // different patrol passes. Direct attacks still cause retaliation.
+                if practice && (o.0[0x50] != 0 || !crate::dragon::is_dragon(o)) {
+                    continue;
+                }
+                if expedition_guard && o.0[0x50] != 0 {
+                    continue;
+                }
                 if 0.0 >= f32_at(&o.0, 0x15c) || o.0[0x50] == 5 {
                     continue;
                 }
@@ -751,7 +765,7 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
                 if !path::line_of_sight(world, my_pos, pos_at(&o.0), true, 200.0) {
                     continue;
                 }
-                if friendly_type(&me) && !feeding(o, &me) {
+                if !expedition_guard && friendly_type(&me) && !feeding(o, &me) {
                     continue;
                 }
                 found = Some(k);
@@ -1418,6 +1432,9 @@ fn dodge(world: &mut World, e: &mut EntityData, t_pos: [i64; 3], my_pos: [i64; 3
 /// stun (0 with a type-1 buff), and the Hit is recorded and applied with
 /// [`crate::combat::apply_hit`].
 pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, target: i64, attacker: Option<i64>, damage: f32, critical: bool, strong: bool, stun_factor: f32, _p7: u32, dir: [f32; 3], out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool, magic: bool, hit_kind: i32, _p13: u32, show: bool) -> bool {
+    if world.guardian_is_sealed(target) || attacker.is_some_and(|id| world.guardian_is_sealed(id)) {
+        return false;
+    }
     let Some(t0) = entities.get(&target) else { return false };
     // 0x004cfd9f: a dead target takes nothing; 0x004cfdbf (`Cube.exe 0x00596d9f`): in the
     // client's world (`world+0xb4`) neither does the local player (`world+0xb8`), whose hits
@@ -1428,6 +1445,8 @@ pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     if world.is_client && world.local_player == Some(target) {
         return false;
     }
+    let dragon = crate::dragon::is_dragon(t0);
+    let dir = if dragon { [0.0; 3] } else { dir };
     let t_pos = pos_at(&t0.0);
     let att = attacker.and_then(|a| entities.get(&a).cloned());
     let aid = attacker.unwrap_or(0);
@@ -1747,7 +1766,7 @@ pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     }
     if let Some(a) = &att {
         let a_now = entities.get(&aid).cloned().unwrap_or_else(|| a.clone());
-        if i32_at(&t.0, 0x11c) < -3000 && t.0[0x50] != 6 {
+        if !dragon && i32_at(&t.0, 0x11c) < -3000 && t.0[0x50] != 6 {
             // 0x004d1432: the stun roll.
             let am = a_now.0[0x58];
             if matches!(am, 0x3a | 0xc | 0x44 | 0x5d | 0x45) {

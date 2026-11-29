@@ -9,6 +9,40 @@ use crate::world::World;
 /// are flags (0x80 marks a block a later pass wrote and protects it from plain overwrites).
 pub type Block = [u8; 4];
 
+/// Opaque expedition building materials. Their low five bits travel with the
+/// voxel through generation, edits, and chunk rebuilds just like native stone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Finish {
+    Ashlar = 24,
+    Sandstone = 25,
+    Planks = 26,
+    Iron = 27,
+    Obsidian = 28,
+}
+
+impl Finish {
+    /// Preserve the native flags and leave special blocks such as lamps alone.
+    pub fn apply(self, mut block: Block) -> Block {
+        if matches!(block[3] & 31, 1 | 6 | 24..=28) {
+            block[3] = (block[3] & !31) | self as u8;
+        }
+        block
+    }
+
+    pub const fn slot(self) -> u8 {
+        self as u8 - Self::Ashlar as u8 + 1
+    }
+
+    /// Material slot carried by an explicitly finished expedition voxel.
+    pub fn face_slot(block: Block) -> u8 {
+        match block[3] & 31 {
+            kind @ 24..=28 => kind - 23,
+            _ => 0,
+        }
+    }
+}
+
 #[inline]
 #[allow(clippy::manual_clamp)] // compare-and-branch order of the original
 fn clamp01(v: f32) -> f32 {

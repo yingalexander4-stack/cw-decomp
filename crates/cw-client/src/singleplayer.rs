@@ -69,7 +69,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -371,7 +371,53 @@ pub fn land_key(rx: i32, ry: i32) -> String {
 /// of the world's cells and the header, per region, as last loaded or saved.
 #[derive(Clone, Debug, Default)]
 pub struct MapBlobs {
+    pub campaign: bool,
+    rebuilt_zones: BTreeSet<(i32, i32)>,
+    rebuilt_regions: BTreeSet<(i32, i32)>,
     pub regions: BTreeMap<(i32, i32), RegBlob>,
+}
+
+impl MapBlobs {
+    fn terrain_prefix(&self) -> &'static str {
+        if self.campaign { "exp3_" } else { "" }
+    }
+
+    pub fn select_world(&mut self, seed: i32, campaign: bool) {
+        self.campaign = campaign;
+        self.rebuilt_zones.clear();
+        self.rebuilt_regions.clear();
+        if !campaign { return; }
+        let mut rebuild = |[x, y]: [i32; 2], radius: i32| {
+            for zx in x - radius..=x + radius {
+                for zy in y - radius..=y + radius {
+                    self.rebuilt_zones.insert((zx, zy));
+                    self.rebuilt_regions.insert((zx >> 6, zy >> 6));
+                }
+            }
+        };
+        for (i, chapter) in cw_world::campaign::chapters(seed).iter().enumerate() {
+            let old_hub = cw_world::campaign::regional_hub(seed, i);
+            if chapter.hub != old_hub {
+                for hub in [chapter.hub, old_hub] {
+                    rebuild(hub.map(|v| v >> 8), 2);
+                }
+            }
+            for d in chapter.dungeons {
+                rebuild(cw_world::campaign::regional_dungeon_zone(seed, i, d.slot), 1);
+                rebuild(d.zone, 1);
+            }
+        }
+    }
+
+    fn zone_tile_key(&self, zx: i32, zy: i32) -> String {
+        let prefix = if self.rebuilt_zones.contains(&(zx, zy)) { "exp7_" } else { self.terrain_prefix() };
+        format!("{prefix}{}", tile_key(zx, zy))
+    }
+
+    fn region_prefix(&self, rx: i32, ry: i32) -> &'static str {
+        if self.rebuilt_regions.contains(&(rx, ry)) { "exp7_" } else { self.terrain_prefix() }
+    }
+
 }
 
 /// Writes the map cache of the loaded world to `Save/map_<name>.db` (`WorldMap::clear`
@@ -421,7 +467,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
                         blob.cells[k] = cell_bytes(c);
                     }
                 }
-                db.put(&region_key(rx, ry), &blob.to_bytes()).map_err(|e| e.to_string())?;
+                db.put(&format!("{}{}", blobs.region_prefix(rx, ry), region_key(rx, ry)), &blob.to_bytes()).map_err(|e| e.to_string())?;
                 blobs.regions.insert((rx, ry), blob);
             }
         }
@@ -429,7 +475,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
             let Some(e) = t.entry(zx, zy) else { continue };
             let Some(tile) = &e.tile else { continue };
             let b = TileBlob { header: MAP_HEADER, base_z: e.base_z, size: tile.size, voxels: tile.voxels.clone(), posts: e.posts.clone() };
-            db.put(&tile_key(zx, zy), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&blobs.zone_tile_key(zx, zy), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         let land_point = |p: [i32; 2], elevation: i32| {
             let mut point = [0u8; 0x1c];
@@ -442,7 +488,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
             let Some(l) = t.region_tile(rx, ry) else { continue };
             let Some(tile) = &l.tile else { continue };
             let b = LandBlob { header: MAP_HEADER, min_zone: l.min_zone, visible: u8::from(l.visible), size: tile.size, voxels: tile.voxels.clone(), point: land_point(l.point, l.elevation) };
-            db.put(&land_key(rx, ry), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&format!("{}{}", blobs.region_prefix(rx, ry), land_key(rx, ry)), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         // Landscape tiles evicted this session (0x005fbed0 wrote them through 0x006050b0 before
         // freeing) and blobs loaded but not yet taken.
@@ -451,7 +497,7 @@ pub fn save_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, world: Opt
                 continue;
             }
             let b = LandBlob { header: MAP_HEADER, min_zone: l.min_zone, visible: u8::from(l.visible), size: l.size, voxels: l.voxels.clone(), point: land_point(l.point, l.elevation) };
-            db.put(&land_key(rx, ry), &b.to_bytes()).map_err(|e| e.to_string())?;
+            db.put(&format!("{}{}", blobs.region_prefix(rx, ry), land_key(rx, ry)), &b.to_bytes()).map_err(|e| e.to_string())?;
         }
         Ok(())
     })();
@@ -488,8 +534,20 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
         let (a, b) = rest.split_once('_')?;
         Some((a.parse().ok()?, b.parse().ok()?))
     };
-    for k in &keys {
-        let Some((rx, ry)) = k.strip_prefix("reg").and_then(parse) else { continue };
+    let prefix = blobs.terrain_prefix();
+    // Import explored flags from older maps. Their terrain images and sites refer
+    // to the previous geography. Read the current version second when both exist.
+    let mut region_keys = keys.iter().filter_map(|key| {
+        if let Some(coords) = key.strip_prefix(prefix).or_else(|| key.strip_prefix("exp7_")).and_then(|s| s.strip_prefix("reg")).and_then(parse) {
+            Some((key == &format!("{}{}", blobs.region_prefix(coords.0, coords.1), region_key(coords.0, coords.1)), coords, key))
+        } else if blobs.campaign {
+            key.strip_prefix("exp6_").or_else(|| key.strip_prefix("exp5_")).or_else(|| key.strip_prefix("exp2_")).unwrap_or(key).strip_prefix("reg").and_then(parse).map(|coords| (false, coords, key))
+        } else {
+            None
+        }
+    }).collect::<Vec<_>>();
+    region_keys.sort_unstable();
+    for (current, (rx, ry), k) in region_keys {
         let Ok(Some(blob)) = db.get(k) else { continue };
         let rec = RegBlob::from_bytes(&blob);
         t.ensure_record(rx, ry);
@@ -497,15 +555,21 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
             for j in 0..64 {
                 let z = rec.zones[(i * 64 + j) as usize];
                 if let Some(e) = t.entry_mut(rx * 64 + i, ry * 64 + j) {
-                    e.flags = z.flags;
-                    e.site = z.site();
+                    if current {
+                        e.flags = z.flags | (e.flags & 1);
+                        e.site = z.site();
+                    } else {
+                        e.flags |= z.flags & 1;
+                    }
                 }
             }
         }
-        blobs.regions.insert((rx, ry), rec);
+        if current { blobs.regions.insert((rx, ry), rec); }
     }
     for k in &keys {
-        let Some((zx, zy)) = k.strip_prefix("tile").and_then(parse) else { continue };
+        let record = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp7_"));
+        let Some((zx, zy)) = record.and_then(|s| s.strip_prefix("tile")).and_then(parse) else { continue };
+        if *k != blobs.zone_tile_key(zx, zy) { continue; }
         let Ok(Some(blob)) = db.get(k) else { continue };
         let b = TileBlob::from_bytes(&blob);
         if b.voxels.is_empty() || t.entry(zx, zy).is_none_or(|e| e.tile.is_some()) {
@@ -523,8 +587,9 @@ pub fn load_map(game_dir: &Path, name: &str, tiles: &Mutex<MapTiles>, blobs: &mu
     // The `"land"` blobs, which `buildLandscapeTile 0x006024d0` reads when it finds a region
     // without a tile object (the visible byte `+0x28` included).
     for k in &keys {
-        let Some((rx, ry)) = k.strip_prefix("land").and_then(parse) else { continue };
+        let Some((rx, ry)) = k.strip_prefix(prefix).or_else(|| k.strip_prefix("exp7_")).and_then(|s| s.strip_prefix("land")).and_then(parse) else { continue };
         let Ok(Some(blob)) = db.get(k) else { continue };
+        if *k != format!("{}{}", blobs.region_prefix(rx, ry), land_key(rx, ry)) { continue; }
         let b = LandBlob::from_bytes(&blob);
         let int = |o: usize| i32::from_le_bytes(b.point[o..o + 4].try_into().unwrap());
         t.stash_saved_land(rx, ry, SavedLand { visible: b.visible != 0, min_zone: b.min_zone, size: b.size, voxels: b.voxels, point: [int(0), int(4)], elevation: int(0x18) });
@@ -596,6 +661,77 @@ mod tests {
         assert_eq!(t.entry(3 * 64 + 5, 4 * 64 + 7).unwrap().flags, 0);
         assert_eq!(blobs2.regions[&(3, 4)], blobs.regions[&(3, 4)]);
         drop(t);
+        let mut campaign = MapBlobs { campaign: true, ..Default::default() };
+        load_map(&dir, "Home", &back, &mut campaign);
+        assert!(campaign.regions.is_empty());
+        assert_eq!(back.lock().unwrap().entry(3 * 64 + 5, 4 * 64 + 6).unwrap().flags, 1);
+        save_map(&dir, "Home", &back, None, &mut campaign).unwrap();
+        load_map(&dir, "Home", &back, &mut campaign);
+        assert!(campaign.regions.contains_key(&(3, 4)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuilt_cities_and_dungeons_replace_their_compact_world_previews() {
+        for seed in [26879, -9173] {
+            let mut blobs = MapBlobs::default();
+            blobs.select_world(seed, true);
+            assert_eq!(blobs.zone_tile_key(32, 32), format!("exp3_{}", tile_key(32, 32)));
+            for (i, ch) in cw_world::campaign::chapters(seed).iter().enumerate() {
+                if i > 0 {
+                    for hub in [ch.hub, cw_world::campaign::regional_hub(seed, i)] {
+                        let [x, y] = hub.map(|v| v >> 8);
+                        assert_eq!(blobs.zone_tile_key(x,y), format!("exp7_{}", tile_key(x,y)));
+                    }
+                }
+                for dungeon in ch.dungeons {
+                    let [x,y] = dungeon.zone;
+                    assert_eq!(blobs.zone_tile_key(x,y), format!("exp7_{}", tile_key(x,y)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_world_keeps_v2_zone_visits_and_rebuilds_its_geography() {
+        let dir = std::env::temp_dir().join(format!("cw-compact-map-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Save")).unwrap();
+        let db = SaveDb::open(&map_db_path(&dir, "Home")).unwrap();
+        let mut old = RegBlob::default();
+        old.zones[0].flags = 3;
+        old.zones[0].b10[0] = 6;
+        db.put("exp2_reg512_512", &old.to_bytes()).unwrap();
+        // A settled expedition save can hold both the previous terrain and
+        // a partly redrawn regional preview. Keep the union of visited flags.
+        old.zones[0].flags = 0;
+        old.zones[1].flags = 3;
+        db.put("exp6_reg512_512", &old.to_bytes()).unwrap();
+        let land = LandBlob { header: 0, min_zone: [32800; 2], visible: 1, size: [1; 3],
+            voxels: vec![[255; 3]], point: [0; 0x1c] };
+        db.put("exp2_land512_512", &land.to_bytes()).unwrap();
+        drop(db);
+        let back = Mutex::new(MapTiles::new());
+        let mut campaign = MapBlobs { campaign: true, ..Default::default() };
+        load_map(&dir, "Home", &back, &mut campaign);
+        let mut tiles = back.lock().unwrap();
+        let entry = tiles.entry(32768, 32768).unwrap();
+        assert_eq!(entry.flags, 1);
+        assert_eq!(entry.site.kind, 0);
+        assert!(entry.tile.is_none());
+        assert!(tiles.take_saved_land(512,512).is_none());
+        assert!(campaign.regions.is_empty());
+        assert_eq!(tiles.entry(32768, 32769).unwrap().flags, 1);
+        drop(tiles);
+        let db = SaveDb::open(&map_db_path(&dir, "Home")).unwrap();
+        db.put("exp7_reg512_512", &RegBlob::default().to_bytes()).unwrap();
+        drop(db);
+        campaign.rebuilt_regions.insert((512, 512));
+        load_map(&dir, "Home", &back, &mut campaign);
+        let tiles = back.lock().unwrap();
+        assert_eq!(tiles.entry(32768, 32768).unwrap().flags, 1);
+        assert_eq!(tiles.entry(32768, 32769).unwrap().flags, 1);
+        drop(tiles);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

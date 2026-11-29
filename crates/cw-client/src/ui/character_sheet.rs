@@ -234,7 +234,7 @@ pub fn texts(p: &EntityData, st: &SheetState) -> Vec<SheetText> {
     y += 0x10;
     // 0x004350fb..0x0043548f: "LVL " << level, class, specialisation; size 12, orange.
     let (class, spec) = (p.0[0x130], p.0[0x131]);
-    let lvl = format!("LVL {}{}{}", level(p), class_suffix(class), spec_suffix(class, spec));
+    let lvl = if cw_sim::dragon::is_dragon(p) { "Dragon".to_owned() } else { format!("LVL {}{}{}", level(p), class_suffix(class), spec_suffix(class, spec)) };
     pair(&lvl, x, y, 12.0, ORANGE, 0, -1.0);
     y += 0x14;
     // 0x00435494..0x00435ed9: "Power", value `0x00445f10` at x + 150.

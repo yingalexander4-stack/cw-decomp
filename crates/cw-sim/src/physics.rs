@@ -206,11 +206,20 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         crate::client::local_speed(world, e, st, id, pet, phys, flags, dt_s, &mut max_speed);
     }
     // 0x0053f230: gliding.
+    let dragon = crate::dragon::is_dragon(e);
     if flags & 0x10 != 0 {
-        let g = glide_factor(skill(e, 3));
+        let level = if dragon { crate::dragon::GLIDING_LEVEL } else { skill(e, 3) };
+        let g = glide_factor(level);
         if g > 0.0 {
             if phys & 1 == 0 {
                 max_speed = g * max_speed;
+                if dragon {
+                    // Scale thrust and lateral steering with cruise speed so turning
+                    // the dragon takes the same time at its higher airspeed.
+                    max_speed *= crate::dragon::FLIGHT_SPEED_MULTIPLIER;
+                    delta[0] *= crate::dragon::FLIGHT_SPEED_MULTIPLIER;
+                    delta[1] *= crate::dragon::FLIGHT_SPEED_MULTIPLIER;
+                }
             }
         } else {
             flags &= 0xffef;
@@ -220,7 +229,7 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
     if flags & 1 != 0 && len_sq3(accel) > 0.0 {
         let y = climb_factor(skill(e, 2));
         if y > 0.0 {
-            if flags & 0x10 == 0 && phys & 4 != 0 && phys & 1 == 0 {
+            if !dragon && flags & 0x10 == 0 && phys & 4 != 0 && phys & 1 == 0 {
                 let s = st.stamina - ((1.0f32 - y) * 5e-4f32) * dt_f;
                 st.stamina = s;
                 if 0.0 > s {
@@ -264,7 +273,9 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
     }
     // 0x0053fab9: stamina.
     let glide = flags & 0x10;
-    if glide != 0 && phys & 1 == 0 {
+    if dragon {
+        crate::dragon::restore_stamina(st);
+    } else if glide != 0 && phys & 1 == 0 {
         if flags & 0x40 != 0 {
             st.stamina -= dt_f * 2e-4f32;
         }
@@ -505,7 +516,7 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         flags &= !1;
         w32(&mut e.0, 0x134, 0);
     }
-    if e.0[0x58] != 0 && i32_at(&e.0, 0x5c) < skill_total_time(e, guard, haste) {
+    if e.0[0x58] != 0 && !crate::dragon::casting(e) && i32_at(&e.0, 0x5c) < skill_total_time(e, guard, haste) {
         flags &= !0x10;
         flags &= !1;
     }
@@ -974,7 +985,9 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
     }
     // 0x00544dc8: gliding and the 0x200 flag need their items.
     let s11 = 0x2f0 + 11 * 0x118;
-    if !(e.0[s11] == 0x17 && e.0[s11 + 1] == 0) {
+    if crate::dragon::is_dragon(e) {
+        if phys & 3 != 0 && vel[2] <= 0.0 { flags &= !0x10; }
+    } else if !(e.0[s11] == 0x17 && e.0[s11 + 1] == 0) {
         flags &= 0xffef;
     }
     let s10 = 0x2f0 + 10 * 0x118;

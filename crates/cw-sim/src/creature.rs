@@ -8,9 +8,67 @@ use cw_net::EntityData;
 use cw_net::entity::ITEM_SIZE;
 use cw_world::appearance::Appearance;
 use cw_world::zone::Spawn;
+use cw_world::World;
 
 use crate::stats::max_hp;
 use crate::util::{f32_at};
+
+/// Move a creature and settle its mount, path and render interpolation.
+pub fn teleport(e: &mut EntityData, state: Option<&mut crate::combat::CreatureState>, p: [i64; 3]) {
+    crate::util::set_pos(&mut e.0, p);
+    e.0[0x24..0x48].fill(0);
+    if let Some(st) = state {
+        st.modes.mount = 0;
+        st.clear_path();
+        st.path.current = [-1; 3];
+        st.step_offset = 0.;
+        st.riding.render_pos = p;
+    }
+}
+
+/// An overland trip ends on foot. The destination becomes the new fall origin.
+pub fn arrive_on_foot(e: &mut EntityData, st: &mut crate::combat::CreatureState, p: [i64; 3]) {
+    teleport(e, Some(st), p);
+    st.ground_z = p[2] as f32 / 65536.;
+    st.riding.smoothing = 0;
+    st.dragon_flight = Default::default();
+    st.ignored_statics.clear();
+    let flags = crate::util::u16_at(&e.0, 0x114) & !(0x10 | 1);
+    crate::util::w16(&mut e.0, 0x114, flags);
+    e.0[0x58] = 0;
+    e.0[0x5c..0x60].fill(0);
+    e.0[0x4c..0x50].fill(0);
+}
+
+/// Raise ordinary hostile residents at the point of activation, after any
+/// daily mission equipment reroll. Keep the native species, AI, rarity and
+/// exceptional native levels. XP, HP, attack strength and random combat drops
+/// subsequently use the resulting level through the normal entity routines.
+pub fn scale_endgame_resident(world: &World, spawn: &mut Spawn) {
+    if spawn.f28 != 1 || crate::combat::peaceful_species(spawn.entity_type, spawn.appearance.flags)
+        || cw_world::campaign_dungeon::room_of(spawn.id()).is_some()
+    {
+        return;
+    }
+    let Some(floor) = world.endgame_level_floor((spawn.x >> 16) as i32, (spawn.y >> 16) as i32) else {
+        return;
+    };
+    let boss = spawn.b10e8 != 0 || spawn.appearance.flags & 0x2200 != 0
+        || matches!(spawn.ai, Some(cw_world::zone::SpawnAi::CellNpc));
+    let offset = (spawn.id() as u64 % 6) as i32 + if boss { 6 } else { 0 };
+    let level = spawn.level.max(floor + offset);
+    // Equipped items and carried boss drops both affect play. Currency amounts
+    // and consumables also use the item's level field and must stay intact.
+    let min_item_level = (level - 2).clamp(1, i32::from(u16::MAX)) as u16;
+    let equipment = spawn.inventory.pages.iter_mut().flat_map(|page| page.iter_mut())
+        .filter(|slot| slot.count != 0).map(|slot| &mut slot.item);
+    for item in spawn.equipment.iter_mut().chain(equipment) {
+        if cw_world::missions::is_equipment(item.item_type, item.sub_type) {
+            item.level = item.level.max(min_item_level);
+        }
+    }
+    spawn.level = level;
+}
 
 /// The entity block the creature spawn `s`, index `index` of zone `zone`'s spawn list, becomes.
 pub fn entity_from_spawn(s: &Spawn, zone: (i32, i32), index: i32) -> EntityData {

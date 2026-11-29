@@ -81,6 +81,31 @@ fn region_key(rx: i32, ry: i32) -> u32 {
 }
 
 impl World {
+    /// Minimum level of a hostile outside the six quest lands. Use the same
+    /// warped climate boundary as the region title and climate generator. The
+    /// regional floor is independent of the visitor's level or campaign progress.
+    pub fn endgame_level_floor(&self, bx: i32, by: i32) -> Option<i32> {
+        if !self.campaign_terrain {
+            return None;
+        }
+        let (rx, ry) = self.nearest_climate_region(bx, by);
+        if rx < 0 || ry < 0 || crate::campaign::chapter_for_region(self.seeds.seed(), rx, ry).is_some() {
+            return None;
+        }
+        let region = (rx as u32).wrapping_mul(0x9e37_79b9)
+            ^ (ry as u32).wrapping_mul(0x85eb_ca6b)
+            ^ self.seeds.seed() as u32;
+        Some(72 + ((region ^ (region >> 16)) % 9) as i32)
+    }
+
+    pub(crate) fn endgame_zone_floor(&self, packed: i64) -> Option<i32> {
+        let (zx, zy) = (packed as i32, (packed >> 32) as i32);
+        if !(0..65536).contains(&zx) || !(0..65536).contains(&zy) {
+            return None;
+        }
+        self.endgame_level_floor(zx * 256 + 128, zy * 256 + 128)
+    }
+
     /// `Server.exe 0x00524500`: clears every region's `+0x15a18` flag, so the next player to
     /// arrive rolls its missions again. The day rollover calls it.
     pub fn clear_region_activation(&mut self) {
@@ -155,7 +180,10 @@ impl World {
                     let c = &self.regions[&key].cells[idx];
                     ((c.x / 65536) as i32, (c.y / 65536) as i32)
                 };
-                if self.nearest_climate_region(bx, by) != (rx, ry) {
+                let owner = self.nearest_climate_region(bx, by);
+                if (self.campaign_terrain && (bx >> 14, by >> 14) != (rx, ry))
+                    || (!self.campaign_terrain && owner != (rx, ry)) || owner == (-1, -1)
+                {
                     continue;
                 }
                 {
@@ -174,7 +202,7 @@ impl World {
                 let cell = self.regions[&key].cells[idx];
                 if cell.kind == 0 {
                     let (a, b, flag) = {
-                        let p = self.climate_point(rx, ry).expect("a created region has a climate point");
+                        let p = self.climate_point(owner.0, owner.1).expect("a created region has a climate point");
                         (p.a, p.b, p.flag)
                     };
                     let (mut lo_r, mut hi_r) = (1, 10);
@@ -191,7 +219,8 @@ impl World {
                         (lo_r, hi_r) = (20, 30);
                     }
                     let level = self.rng.rand() % (hi_r - lo_r + 1) + lo_r;
-                    let kind = self.roll_monster_type(rx, ry, level);
+                    let level = self.endgame_level_floor(bx, by).map_or(level, |floor| level.max(floor + 6));
+                    let kind = self.roll_monster_type(owner.0, owner.1, level);
                     let zy = cy * 8 + 2 + self.rng.rand() % 4;
                     let zx = cx * 8 + 2 + self.rng.rand() % 4;
                     let cell = &mut self.regions.get_mut(&key).expect("region").cells[idx];
@@ -354,10 +383,11 @@ impl World {
             }
         }
         let seed = self.rng.rand();
+        let mission_level = self.endgame_zone_floor(zone).map_or(hi, |floor| hi.max(floor));
         let cell = self.cell_mut(cx, cy).expect("cell");
         cell.mission.f30 = seed;
         cell.mission.b40 = cell.level_extra as u8;
-        cell.mission.f3c = hi;
+        cell.mission.f3c = mission_level;
         cell.mission.f34 = ty;
         cell.mission.f38 = creature_type;
         if let Some(c) = count {

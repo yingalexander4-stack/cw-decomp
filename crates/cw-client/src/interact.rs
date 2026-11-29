@@ -501,7 +501,7 @@ pub fn aim(p: &mut LocalPlayer, world: &World, entities: &BTreeMap<i64, EntityDa
     // 0x00498690: the creatures of the frame's list ([`nearby_creatures`]).
     for cid in nearby_creatures(entities, states, &player) {
         let (id, c) = (&cid, &entities[&cid]);
-        if *id == p.id {
+        if *id == p.id || world.guardian_is_sealed(*id) {
             continue;
         }
         if charging && matches!(c.0[ent::HOSTILE], 6 | 1) {

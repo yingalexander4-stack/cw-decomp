@@ -325,6 +325,10 @@ pub struct GcMembers {
     pub system_panel: Option<NodeId>,
     /// +0x800914.
     pub system: Option<WidgetId>,
+    pub main_quest_panel: Option<NodeId>,
+    pub main_quest: Option<WidgetId>,
+    pub dragon_travel_panel: Option<NodeId>,
+    pub dragon_travel: Option<WidgetId>,
     /// +0x8008f8: identification panel (350x285); +0x8008fc its `EnchantWidget`.
     pub enchant_panel: Option<NodeId>,
     /// +0x8008fc.
@@ -1478,6 +1482,17 @@ Weapon", "Left Ring", "Right Ring", "Neck", "Shoulder", "Chest", "Hands", "Feet"
     let syw = game_widget(gui, Some(syp), GameWidgetClass::System).1;
     attach_content(gui, Some(syp), syw);
     m.system = Some(syw);
+    let journal = panel(gui, &m, g, Vec2::new(380.0, 82.0), false);
+    gui.nodes[journal].flags |= cw_ui::widget::node_flags::NO_HIT;
+    let writing = game_widget(gui, Some(journal), GameWidgetClass::System).1;
+    attach_content(gui, Some(journal), writing);
+    m.main_quest_panel = Some(journal);
+    m.main_quest = Some(writing);
+    let travel_panel = panel(gui, &m, g, super::dragon_travel::SIZE, false);
+    let travel = game_widget(gui, Some(travel_panel), GameWidgetClass::System).1;
+    attach_content(gui, Some(travel_panel), travel);
+    m.dragon_travel_panel = Some(travel_panel);
+    m.dragon_travel = Some(travel);
     let ep = panel(gui, &m, g, Vec2::new(350.0, 285.0), false);
     m.enchant_panel = Some(ep);
     let (epn, epw) = game_widget(gui, Some(ep), GameWidgetClass::Enchant);
@@ -1683,6 +1698,7 @@ impl GcMembers {
             char_style_panel: self.char_style_panel,
             options_panel: self.options_panel,
             system_panel: self.system_panel,
+            dragon_travel_panel: self.dragon_travel_panel,
             back: self.back,
             multiplayer_worlds: self.multiplayer_worlds,
             server_name: self.server_name,

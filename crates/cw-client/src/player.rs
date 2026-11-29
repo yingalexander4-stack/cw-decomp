@@ -833,6 +833,9 @@ fn make_buff(ty: u8, value: f32, duration: i32) -> Buff {
 /// 2..4 (keys 1..3) the class skills; a class skill with no points (`entity+0x1140 + 4k`, `k`
 /// the slot less 2, slots up to 6) is emptied (0).
 pub fn build_skill_bar(e: &EntityData, guard: f32, haste: bool) -> Vec<i32> {
+    if cw_sim::dragon::is_dragon(e) {
+        return vec![i32::from(cw_sim::dragon::FIREBOLT), 0, i32::from(cw_sim::dragon::DASH)];
+    }
     let mut bar: Vec<i32> = Vec::new();
     let w = e.0[ent::slot(7) + 1];
     let off = e.0[ent::slot(6) + 1];
@@ -921,6 +924,9 @@ pub fn toggle_lamp(e: &mut EntityData) {
 /// Sub type 1 (the boat): mode 0x6b in water, or off again.
 pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
     let s = ent::slot(11);
+    if cw_sim::dragon::is_dragon(e) && e.0[s + 1] == 0 {
+        return;
+    }
     if e.0[s] != 0 {
         if e.0[s + 1] == 0 {
             let d = ((ground_z * 65536.0f32) as i64).wrapping_sub(pos_of(e)[2]);
@@ -946,6 +952,8 @@ pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
     }
 }
 
+pub(crate) use cw_sim::creature::arrive_on_foot;
+
 /// `0x00447110` (`Creature::resetForRespawn`): the creature fields a respawn clears, with
 /// [`respawn_entity`] (0x00447270) on the entity block after the ground z, the hit-counter
 /// copy and the previous roll time. `+0x11d8` and `+0x1404` have no counterpart here; the
@@ -953,6 +961,7 @@ pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
 /// does not have.
 pub fn reset_for_respawn(e: &mut EntityData, st: &mut CreatureState) {
     st.ground_z = 0.0;
+    st.dragon_flight = Default::default();
     st.modes.hit_count_copy = 0;
     st.prev_roll = 0;
     respawn_entity(e);
@@ -1366,7 +1375,9 @@ impl LocalPlayer {
                     if !matches!(e.0[ent::MODE], 0x58 | 0x57 | 0x59 | 0x5c) {
                         set_flag(e, 4, true);
                     }
-                    set_flag(e, 0x40, false);
+                    if !(cw_sim::dragon::casting(e) && cw_sim::dragon::wings_open(e)) {
+                        set_flag(e, 0x40, false);
+                    }
                 }
             }
         }
@@ -1443,7 +1454,9 @@ impl LocalPlayer {
         let do_roll = |e: &mut EntityData, st: &mut CreatureState, v: [f32; 3]| {
             set_vec3(&mut e.0, ent::VEL, [v[0] + 0.0f32, v[1] + 0.0f32, v[2] + 5.0f32]);
             wi32(&mut e.0, ent::ROLL, 600);
-            st.stamina = st.stamina - 0.25f32;
+            if !cw_sim::dragon::is_dragon(e) {
+                st.stamina -= 0.25f32;
+            }
             e.0[ent::MODE] = 0;
         };
         let wall = mst.wall_normal;
@@ -1740,11 +1753,27 @@ impl LocalPlayer {
         self.latches.r = input.key_r();
         self.latches.e = input.key_e();
         self.latches.t = input.key_t();
+        let dash_down = input.at(0x6); // skill bar key 1
+        let dash_pressed = dash_down && !self.latches.wing_dash;
+        self.latches.wing_dash = dash_down;
         if ui.cursor_free || self.build_mode {
             return;
         }
         let id = self.id;
         let (guard, haste) = cw_sim::util::guard_haste(states, id);
+        if let Some(e) = entities.get_mut(&id) && cw_sim::dragon::is_dragon(e) {
+            if ui.text_focus || ui.chat_active || f32_at(&e.0, ent::HP) <= 0.0 || i32_at(&e.0, ent::STUN) > 0 {
+                return;
+            }
+            if dash_pressed {
+                let sight = self.camera.rotation().mul_dir([0.0, 0.0, 1.0]);
+                cw_sim::dragon::dash_toward(e, states.entry(id).or_default(), sight);
+            }
+            if input.left_mouse() {
+                cw_sim::combat_ai::choose_basic(e, guard, haste);
+            }
+            return;
+        }
         let Some(mut e) = entities.get(&id).cloned() else { return };
         let mut st = states.get(&id).cloned().unwrap_or_default();
         // 0x0049b5be: the `+0x18` byte.
@@ -2118,6 +2147,209 @@ mod tests {
         if cw_sim::update::update_creature(world, entities, states, &mut projectiles, &mut dirty, id, 20, &mut out) {
             cw_sim::physics::move_creature(world, entities, states, id, 20, &mut out);
         }
+    }
+
+    #[test]
+    fn dragon_glides_twice_as_fast_as_a_level_40_glider() {
+        let cruise = |dragon: bool| {
+            let (mut world, mut start) = flat_world();
+            world.local_player = Some(1);
+            start[2] += 100 << 16;
+            let mut e = player_at(start);
+            wf32(&mut e.0, ent::HP, 100.0);
+            if dragon {
+                wi32(&mut e.0, 0x54, cw_world::dragon::ENTITY);
+            } else {
+                wi32(&mut e.0, 0x1128 + 3 * 4, 40);
+                e.0[ent::slot(11)] = 0x17;
+            }
+            set_flag(&mut e, 0x10, true);
+            set_vec3(&mut e.0, ent::VEL, [0.0, 0.0, -1.0]);
+            let mut entities = BTreeMap::from([(1, e)]);
+            let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+            let mut player = LocalPlayer::new(1);
+            let mut input = InputState::default();
+            input.press(dik::W);
+            let buttons = ControllerBytes::from_input(&input);
+            let mut before = [0; 3];
+            for step in 0..70 {
+                if step == 50 { before = pos_of(&entities[&1]); }
+                player.glide_steering(entities.get_mut(&1).unwrap(), 20);
+                player.movement(&world, &mut entities, &mut states, &buttons, &UiState::default(), 20, (0.0, false));
+                tick(&mut world, &mut entities, &mut states, 1);
+            }
+            let e = entities.get_mut(&1).unwrap();
+            assert!(is_gliding(e));
+            let distance = blocks3(sub3(pos_of(e), before));
+            let velocity = vec3_at(&e.0, ent::VEL);
+            let airspeed = velocity[0].hypot(velocity[1]);
+            if dragon {
+                set_vec3(&mut e.0, ent::RAY_HIT, [1.0, 0.0, 0.0]);
+                cw_sim::dragon::dash(e, states.get_mut(&1).unwrap());
+                assert!((vec3_at(&e.0, ent::VEL)[0] - airspeed).abs() < 0.001);
+                assert_eq!(vec3_at(&e.0, ent::VEL)[2], 0.0);
+            }
+            (airspeed, distance[0].hypot(distance[1]))
+        };
+        let (normal_speed, normal_distance) = cruise(false);
+        let (dragon_speed, dragon_distance) = cruise(true);
+        // Wind is sampled at the two different positions after each movement.
+        assert!((normal_speed - 23.4).abs() < 0.15, "glider {normal_speed}");
+        assert!((dragon_speed - 2.0 * normal_speed).abs() < 0.15, "dragon {dragon_speed}");
+        assert!((dragon_distance / normal_distance - 2.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn dragon_dash_follows_camera_at_both_poles_and_between_them() {
+        for pitch in [0.0f32, 35.0, 90.0, 120.0, 180.0] {
+            let (mut world, mut start) = flat_world();
+            world.local_player = Some(1);
+            start[2] += 80 << 16;
+            let mut e = player_at(start);
+            wi32(&mut e.0, 0x54, cw_world::dragon::ENTITY);
+            wf32(&mut e.0, ent::HP, cw_sim::dragon::MAX_HP);
+            wf32(&mut e.0, 0x20, 37.0);
+            set_vec3(&mut e.0, ent::RAY_HIT, [0., 50., 2.]);
+            set_vec3(&mut e.0, ent::VEL, [3., 4., 7.]);
+            set_flag(&mut e, 0x10, true);
+            let mut entities = BTreeMap::from([(1, e)]);
+            let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+            let mut player = LocalPlayer::new(1);
+            player.camera.rot = [pitch, 0., 90.];
+            let mut buttons = ControllerBytes::default();
+            buttons.bytes[6] = true;
+            player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut ServerUpdate::default());
+            let e = &entities[&1];
+            let (horizontal, vertical) = pitch.to_radians().sin_cos();
+            for (field, speed) in [(ent::VEL, 12.0), (0x3c, cw_sim::dragon::DASH_IMPULSE)] {
+                let [x, y, z] = vec3_at(&e.0, field);
+                assert!((x - horizontal * speed).abs() < 1e-4 && y.abs() < 1e-4 && (z - vertical * speed).abs() < 1e-4,
+                        "pitch {pitch}, velocity {:?}", [x, y, z]);
+            }
+            if pitch == 0. || pitch == 180. { assert_eq!(f32_at(&e.0, 0x20), 37.); }
+            assert!(cw_sim::dragon::wings_open(e));
+            assert_eq!(states[&1].cooldowns[&cw_sim::dragon::DASH], 2000);
+            tick(&mut world, &mut entities, &mut states, 1);
+            let delta = blocks3(sub3(pos_of(&entities[&1]), start));
+            if pitch == 0. || pitch == 180. {
+                assert!(delta[0].hypot(delta[1]) < 0.01 && delta[2] * vertical > 0.5, "pitch {pitch}: {delta:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_dragon_keeps_full_stamina_while_rolling_climbing_gliding_and_riding() {
+        for (species, dragon) in [(cw_world::dragon::ENTITY, true), (0, false)] {
+            let (mut world, floor) = flat_world();
+            world.local_player = Some(1);
+            let mut entity = player_at(floor);
+            wi32(&mut entity.0, 0x54, species);
+            wi32(&mut entity.0, ent::PHYS, 1);
+            wi32(&mut entity.0, 0x1128 + 3 * 4, 40);
+            let mut actors = BTreeMap::from([(1, entity)]);
+            let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+            let mut input = InputState::default();
+            input.press(dik::W);
+            input.buttons[2] = true;
+            LocalPlayer::new(1).apply_movement_input(&world, &mut actors, &mut states,
+                &ControllerBytes::from_input(&input), &UiState::default(), 20);
+            assert_eq!(i32_at(&actors[&1].0, ent::ROLL), 600);
+            assert_eq!(states[&1].stamina, if dragon { 1.0 } else { 0.75 });
+
+            for (flags, physics) in [(1, 4), (0x50, 0)] {
+                let e = actors.get_mut(&1).unwrap();
+                set_pos(e, add3(floor, [0, 0, 12 << 16]));
+                set_vec3(&mut e.0, ent::ACCEL, [1.0, 0.0, 1.0]);
+                wi32(&mut e.0, ent::PHYS, physics);
+                wu16(&mut e.0, ent::FLAGS, flags);
+                states.get_mut(&1).unwrap().stamina = 1.0;
+                cw_sim::physics::move_creature(&mut world, &mut actors, &mut states, 1, 20,
+                    &mut ServerUpdate::default());
+                assert_eq!(states[&1].stamina == 1.0, dragon, "flags {flags:#x}");
+            }
+
+            let e = actors.get_mut(&1).unwrap();
+            let st = states.get_mut(&1).unwrap();
+            e.0[ent::MODE] = 0x6a;
+            wi32(&mut e.0, 0x1128 + 4, 1);
+            set_vec3(&mut e.0, ent::ACCEL, [1.0, 0.0, 0.0]);
+            let mut speed = 6.0;
+            cw_sim::client::local_speed(&world, e, st, 1, Some((10.0, 0x13)), 1, 0, 1.0, &mut speed);
+            assert_eq!(e.0[ent::MODE], 0x6a);
+            assert_eq!(st.riding.ride_stamina == 1.0, dragon);
+        }
+    }
+
+    #[test]
+    fn dragon_launches_and_boosts_again_while_firing() {
+        use cw_sim::dragon;
+        use cw_sim::projectile::projectile_from_shoot;
+
+        let (mut world, ground) = flat_world();
+        world.local_player = Some(1);
+        world.is_client = true;
+        let mut e = crate::controller::fresh_player_entity();
+        wi32(&mut e.0, 0x54, cw_world::dragon::ENTITY);
+        e.0[0x68..0x114].copy_from_slice(&cw_world::dragon::appearance().to_bytes());
+        e.0[ent::CLASS] = 3;
+        wf32(&mut e.0, ent::HP, dragon::MAX_HP);
+        set_pos(&mut e, [ground[0], ground[1], ground[2] + 65536]);
+        set_vec3(&mut e.0, ent::RAY_HIT, [50.0, 0.0, 0.0]);
+        wi32(&mut e.0, ent::PHYS, 1);
+        wi32(&mut e.0, ent::MODE_TIME, 1000);
+        let mut entities = BTreeMap::from([(1, e)]);
+        let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+        let mut player = LocalPlayer::new(1);
+        let mut buttons = ControllerBytes::default();
+        player.camera.rot = [90.0, 0.0, 90.0]; // level, toward +X
+        buttons.bytes[4] = true; // M1
+        let mut shoots = Vec::new();
+        let mut dirty = Default::default();
+        let mut projectiles = vec![];
+        for step in 0..100 {
+            // A released and re-pressed key at 1.98 seconds must still be on cooldown.
+            buttons.bytes[6] = step == 0 || step == 99;
+            let mut out = ServerUpdate::default();
+            player.before_tick(&entities, &mut states, 20);
+            player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+            assert_eq!(states[&1].cooldowns[&dragon::DASH], dragon::DASH_COOLDOWN - step * 20);
+            cw_sim::update::update_creature(&mut world, &mut entities, &mut states, &mut projectiles, &mut dirty, 1, 20, &mut out);
+            cw_sim::physics::move_creature(&mut world, &mut entities, &mut states, 1, 20, &mut out);
+            assert!(dragon::wings_open(&entities[&1]), "lost flight on tick {step}");
+            let progress = states[&1].dragon_flight.progress();
+            if step == 0 {
+                assert!(progress > 0.0 && progress < 0.1);
+            } else if step >= 22 {
+                assert_eq!(progress, 1.0);
+            }
+            shoots.extend(out.shoots.iter().map(projectile_from_shoot));
+        }
+        assert_eq!(player.skill_bar, [i32::from(dragon::FIREBOLT), 0, i32::from(dragon::DASH)]);
+        assert_eq!(shoots.len(), 8);
+        assert!(shoots.iter().all(|s| (s.kind, s.sub, s.flag5c) == (1, 1, 0) && s.vel[0] > 49.0));
+        assert_eq!(f32_at(&entities[&1].0, ent::HP), 10_000.0);
+        assert_eq!(states[&1].cooldowns[&dragon::DASH], 0);
+        assert!(pos_of(&entities[&1])[0] > ground[0] + (10 << 16));
+        assert_eq!(u32_at(&entities[&1].0, ent::PHYS) & 1, 0);
+
+        let mut out = ServerUpdate::default();
+        // Holding through the boundary doesn't spend the ready dash.
+        player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+        assert_eq!(states[&1].cooldowns[&dragon::DASH], 0);
+        buttons.bytes[4] = false;
+        buttons.bytes[6] = false;
+        player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+        player.camera.rot = [155.0, 0.0, -90.0]; // dive toward -X while the fireball cursor still points east
+        buttons.bytes[6] = true;
+        player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
+        assert_eq!(states[&1].cooldowns[&dragon::DASH], 2000);
+        assert_eq!(states[&1].dragon_flight.progress(), 1.0);
+        let vel = vec3_at(&entities[&1].0, ent::VEL);
+        assert!(vel[0] < 0.0 && vel[2] < 0.0, "downward camera should dive: {vel:?}");
+        for _ in 0..300 { tick(&mut world, &mut entities, &mut states, 1); }
+        assert_ne!(u32_at(&entities[&1].0, ent::PHYS) & 1, 0);
+        assert!(!dragon::wings_open(&entities[&1]));
+        assert_eq!(states[&1].dragon_flight.progress(), 0.0);
     }
 
     #[test]

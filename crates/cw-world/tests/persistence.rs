@@ -198,7 +198,7 @@ fn unloading_saves_what_the_original_saved_and_generation_restores_it() {
 /// created regions, a dirty one and a clean one.
 #[test]
 fn unload_pass_decisions() {
-    let mut world = World::new(SEED);
+    let mut world = World::with_campaign(SEED, false);
     world.attach_save(SaveDb::in_memory().unwrap());
     for (rx, ry) in [(512, 512), (514, 512), (517, 512)] {
         world.create_region(rx, ry);
@@ -249,7 +249,7 @@ fn save_target_batch_is_one_transaction() {
     let dir = std::env::temp_dir().join(format!("cw-world-batch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("world_batch.db");
-    let mut world = World::new(SEED);
+    let mut world = World::with_campaign(SEED, false);
     world.attach_save(SaveDb::open(&path).unwrap());
     let other = SaveDb::open(&path).unwrap();
     let target = world.save_target();

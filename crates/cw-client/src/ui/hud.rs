@@ -64,9 +64,7 @@ pub struct HudFrame {
 
 /// 0x00444d60: the experience a level needs, `(int)((1 - 1 / ((level - 1) * 0.05 + 1)) * 1000
 /// + 50)`.
-pub fn xp_needed(level: i32) -> i32 {
-    ((1.0f32 - 1.0f32 / ((level as f32 - 1.0f32) * 0.05f32 + 1.0f32)) * 1000.0f32 + 50.0f32) as i32
-}
+pub use cw_sim::stats::xp_needed;
 
 /// The HUD values for the local player (`entity+0x184` XP, `+0x180` level, `+0x15c` HP,
 /// `+0x160` MP) and its stamina (`creature+0x1194`, outside the entity block).
@@ -119,6 +117,7 @@ pub fn class_suffix(class: u8) -> &'static str {
 /// `L"LVL " << level` + [`class_suffix`] (the local player's and the party frames' `class`
 /// text; level `entity+0x180`).
 pub fn level_class_text(e: &EntityData) -> String {
+    if cw_sim::dragon::is_dragon(e) { return String::from("Dragon"); }
     format!("LVL {}{}", i32_at(e, 0x180), class_suffix(e.0[0x130]))
 }
 
@@ -417,6 +416,7 @@ pub struct HudInputs<'a> {
     pub world: Option<&'a cw_world::World>,
     /// The dictionary (`World+0x30`, `GC+0x314`) the landscape names read.
     pub text: Option<&'a super::textdb::TextDb>,
+    pub campaign_site: Option<cw_world::campaign::DungeonName>,
 }
 
 /// The cast bar modes whose bar waits for the wind-up (0x00492f45..0x00492fa2).
@@ -551,6 +551,18 @@ pub fn landscape_names(state: &mut HudState, inp: &HudInputs) {
         state.landscape = None;
         return;
     };
+    if let Some(site_name) = inp.campaign_site {
+        let name = site_name.to_string();
+        let title = (name.to_ascii_uppercase(), String::new());
+        if state.landname.region.as_ref() != Some(&title) {
+            // Reaching the gate takes precedence over a fading wilderness or town banner.
+            state.landname.timer_ms = 0;
+            state.landname.last = Default::default();
+        }
+        state.landname.region = Some(title);
+        state.landscape = Some((name, String::new()));
+        return;
+    }
     let x = (i64_at(inp.player, 0) / 0x10000) as i32;
     let y = (i64_at(inp.player, 8) / 0x10000) as i32;
     let site = super::names::zone_site_name(inp.text, world, x, y);
@@ -813,8 +825,9 @@ mod tests {
 </root>"#;
         let db = crate::ui::textdb::TextDb::from_xml(xml.as_bytes()).unwrap();
         let mut world = cw_world::World::new(1234);
-        for rx in 0..4 {
-            for ry in 0..4 {
+        let (qx, qy) = world.climate_region_at(0x6000, 0x5000);
+        for rx in qx - 1..=qx + 1 {
+            for ry in qy - 1..=qy + 1 {
                 world.get_or_create_climate_point(rx, ry);
             }
         }
@@ -836,6 +849,7 @@ mod tests {
             manacube_animating: false,
             type_name: None,
             world: None,
+            campaign_site: None,
             text: Some(&db),
         };
         let mut s = HudState::default();
@@ -858,6 +872,17 @@ mod tests {
         // 0x00494554..: the `info` text of the same block and the world's time of day.
         let info = info_text(world.climate_a(0x6000, 0x5000), world.climate_b(0x6000, 0x5000), world.time_of_day);
         assert_eq!(s.info, Some(info));
+
+        // A gate crossed while the regional title is still fading announces itself at once.
+        s.landname.step(1);
+        let site_name = cw_world::campaign::CHAPTERS[0].dungeons[0].name;
+        inp.campaign_site = Some(site_name);
+        landscape_names(&mut s, &inp);
+        let names = (site_name.to_string(), String::new());
+        assert_eq!(s.landname.step(120).texts, Some((names.0.to_ascii_uppercase(), String::new())));
+        assert_eq!(s.landscape, Some(names));
+        landscape_names(&mut s, &inp);
+        assert_eq!(s.landname.step(120).texts, None);
     }
 
     /// 0x00494554..0x00494713: the `info` stream's pieces and truncations.
@@ -894,6 +919,7 @@ mod tests {
             manacube_animating: false,
             type_name: Some(&name),
             world: None,
+            campaign_site: None,
             text: None,
         };
         let mut s = HudState::default();

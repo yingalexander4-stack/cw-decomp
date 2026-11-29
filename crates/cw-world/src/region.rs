@@ -113,6 +113,7 @@ pub struct Region {
     pub zones: Vec<ZoneRecord>,
     /// `+0x14018`: index `cx * 8 + cy`.
     pub cells: [Cell; 64],
+    pub(crate) frontier_towns: Vec<crate::campaign::FrontierTown>,
     /// `+0x15a18`: the region's missions are live. Set by `createRegion` when a cell's mission
     /// blob was found in the save database and by `activateRegionMissions` when a player
     /// arrives; cleared for every region at the day rollover; gates `saveEntities`.
@@ -122,7 +123,7 @@ pub struct Region {
 impl Region {
     /// `cube::Region::Region`, `Server.exe 0x004f7570`.
     fn new() -> Self {
-        Self { level: 1, f10: 0, variant: 0, zones: vec![ZoneRecord::DEFAULT; 4096], cells: [Cell::EMPTY; 64], missions_active: false }
+        Self { level: 1, f10: 0, variant: 0, zones: vec![ZoneRecord::DEFAULT; 4096], cells: [Cell::EMPTY; 64], frontier_towns: Vec::new(), missions_active: false }
     }
 }
 
@@ -201,7 +202,17 @@ impl World {
 
     /// `getCell` for a block position.
     pub fn cell_at_block(&self, bx: i32, by: i32) -> Option<&Cell> {
-        self.cell(div_trunc(bx, 2048), div_trunc(by, 2048))
+        let cx = div_trunc(bx, 2048);
+        let cy = div_trunc(by, 2048);
+        if !(0..0x2000).contains(&cx) || !(0..0x2000).contains(&cy) {
+            return None;
+        }
+        let r = self.region(cx >> 3, cy >> 3)?;
+        r.frontier_towns
+            .iter()
+            .find(|t| t.covers(bx, by))
+            .map(|t| &t.cell)
+            .or_else(|| Some(&r.cells[((cx & 7) * 8 + (cy & 7)) as usize]))
     }
 
     /// `cube::World::createRegion(rx, ry)`, `Server.exe 0x0050e080`. No-op if the region exists.
@@ -213,10 +224,26 @@ impl World {
         if self.regions.contains_key(&key) {
             return;
         }
-        // Phase A: climate points of the 5x5 neighbourhood, then the region's own RNG stream.
-        for dx in -2..=2 {
-            for dy in -2..=2 {
-                self.get_or_create_climate_point(rx + dx, ry + dy);
+        // Earlier saves have indexed residents, missions and landmarks (including
+        // Kroion Castle) in the original starting region. Lay out its sites using
+        // those original climate points. The terrain itself uses the new borders.
+        let original = if self.campaign_terrain && self.seeds.seed() == crate::campaign::SEED && (rx, ry) == (512, 512) {
+            let live_points = std::mem::take(&mut self.points);
+            self.campaign_terrain = false;
+            self.create_region(rx, ry);
+            self.campaign_terrain = true;
+            self.points = live_points;
+            self.regions.remove(&key)
+        } else {
+            None
+        };
+        // Storage regions still cover 64 zones; a compact region contains several
+        // different biomes. Prefetch every sample the region and its border cells need.
+        let (lo_x, lo_y) = self.climate_region_at(rx * 16384, ry * 16384);
+        let (hi_x, hi_y) = self.climate_region_at(rx * 16384 + 16383, ry * 16384 + 16383);
+        for x in lo_x - 2..=hi_x + 2 {
+            for y in lo_y - 2..=hi_y + 2 {
+                self.get_or_create_climate_point(x, y);
             }
         }
         let seed188 = self.seeds.at(0x800188);
@@ -231,13 +258,10 @@ impl World {
         }
         region.variant = self.rng.rand() % 4;
         let mut id_counter = self.rng.rand() % 10000;
-        let climate = *self.climate_point(rx, ry).expect("climate point exists after phase A");
+        let climate = *self.climate_point(lo_x, lo_y).expect("climate point exists after phase A");
         if climate.b > 0.81 {
             region.variant = self.rng.rand() % 2 + 4;
         }
-        let (lvl_a, _lvl_b) = level_range(&climate);
-        let home_cx = div_trunc(climate.x, 2048) % 8;
-        let home_cy = div_trunc(climate.y, 2048) % 8;
         let region_x = rx * 0x4000;
         let region_y = ry * 0x4000;
 
@@ -250,9 +274,18 @@ impl World {
                 let cell_max_x = cell_min_x + 0x800;
                 let cell_max_y = cell_min_y + 0x800;
                 let cell = &mut region.cells[(cx * 8 + cy) as usize];
+                let sample = (cell_max_x - 1024, cell_max_y - 1024);
+                let owner = self.nearest_climate_region(sample.0, sample.1);
+                let climate = if self.campaign_terrain {
+                    *self.climate_point(owner.0, owner.1).expect("climate cache covers cell")
+                } else { climate };
+                let home_x = climate.x / 2048;
+                let home_y = climate.y / 2048;
+                let home_cx = home_x - rx * 8;
+                let home_cy = home_y - ry * 8;
+                let (lvl_a, _) = level_range(&climate);
                 if !self.has_name || cx != home_cx || cy != home_cy {
-                    let nearest = self.nearest_climate_region(cell_max_x - 0x400, cell_max_y - 0x400);
-                    if nearest != (rx, ry) {
+                    if !self.campaign_terrain && owner != (rx, ry) {
                         continue;
                     }
                     let r = self.rng.rand() & 0xff;
@@ -272,7 +305,7 @@ impl World {
                     let cell = &mut region.cells[(cx * 8 + cy) as usize];
                     cell.height = height;
                     cell.level = lvl_a;
-                    if self.nearest_climate_region(bx, by) == (rx, ry) {
+                    if self.nearest_climate_region(bx, by) == owner {
                         let dyf = (home_cy - cy) as f32;
                         let dxf = (home_cx - cx) as f32;
                         let dist = f64::from(dyf * dyf + dxf * dxf).sqrt() as f32;
@@ -362,6 +395,10 @@ impl World {
             }
             // Other site.
             let k = self.rng.rand() % 8;
+            let climate = if self.campaign_terrain {
+                let c = region.cells[idx];
+                self.nearest_climate_point((c.x >> 16) as i32, (c.y >> 16) as i32).copied().unwrap_or(climate)
+            } else { climate };
             let elev_neg = climate.elevation < 0;
             match k {
                 0 => region.cells[idx].kind = 2,
@@ -462,6 +499,31 @@ impl World {
             }
         }
 
+        // Restore the starting town, Kroion Castle and their native neighbours at
+        // their original addresses. Other biomes in this storage region use their own towns.
+        if let Some(original) = original {
+            for cx in 0..8 {
+                for cy in 0..8 {
+                    let owner = self.nearest_climate_region(region_x + cx * 2048 + 1024, region_y + cy * 2048 + 1024);
+                    if crate::campaign::chapter_for_region(self.seeds.seed(), owner.0, owner.1) != Some(0) { continue }
+                    let ci = (cx * 8 + cy) as usize;
+                    region.cells[ci] = original.cells[ci];
+                    for zx in cx * 8..cx * 8 + 8 {
+                        for zy in cy * 8..cy * 8 + 8 {
+                            let zi = (zx * 64 + zy) as usize;
+                            region.zones[zi] = original.zones[zi];
+                        }
+                    }
+                }
+            }
+        }
+
+        if self.campaign_terrain {
+            for town in self.frontier_towns.into_iter().flatten() {
+                town.register(&mut region, rx, ry);
+            }
+        }
+
         // Phase J: the mission and monster blobs of every cell from the save database
         // (0x0050fe89..0x0051040a), cell by cell in `cx * 8 + cy` order, mission then monster.
         if self.has_name && let Some(db) = &self.save {
@@ -471,10 +533,16 @@ impl World {
                     let cell = &mut region.cells[(cx * 8 + cy) as usize];
                     if let Ok(Some(blob)) = db.get(&crate::save::mission_key(rx * 8 + cx, ry * 8 + cy)) {
                         cell.mission.read_blob(&blob);
+                        if cell.mission.f34 != 0 && let Some(floor) = self.endgame_zone_floor(cell.mission.f4c) {
+                            cell.mission.f3c = cell.mission.f3c.max(floor);
+                        }
                         region.missions_active = true;
                     }
                     if let Ok(Some(blob)) = db.get(&crate::save::monster_key(rx * 8 + cx, ry * 8 + cy)) {
                         cell.monster.read_blob(&blob);
+                        if cell.monster.kind != 0 && let Some(floor) = self.endgame_zone_floor(cell.monster.zone) {
+                            cell.monster.level = cell.monster.level.max(floor + 6);
+                        }
                     }
                 }
             }
