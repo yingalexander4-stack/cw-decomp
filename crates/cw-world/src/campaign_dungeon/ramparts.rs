@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn generated_fort_and_castle_gates_keep_the_processional_lane_clear() {
-        for (seed, slot, half) in [(6, 1, 107), (26879, 2, 116)] {
+        for (seed, slot, half) in [(6, 1, 107), (26879, 2, 109)] {
             let dungeon = campaign::chapters(seed)[0].dungeons[slot];
             assert_eq!(dungeon.variant, 0);
             let [x, y] = dungeon.center();
@@ -158,6 +158,10 @@ mod tests {
                 }
             }
             if slot == 2 {
+                // Beyond the eastern range the former curtain line is open ground.
+                for dy in [-40, 0, 40] {
+                    assert_eq!(zone.block(x + 116, y + dy, floor + 8)[3] & 31, 0);
+                }
                 // Stepped stone voussoirs around the open throat and the iron
                 // portcullis behind it stay visible above the carriageway.
                 assert_eq!(block(0, -1, 12)[3] & 31, Finish::Ashlar as u8);

@@ -50,106 +50,6 @@ pub(super) const fn rooms(site: usize) -> &'static [Point] {
     }
 }
 
-fn monastery(b: &mut Builder<'_>) {
-    let roads = Roads::new(
-        3,
-        MONASTERY,
-        &[
-            (MONASTERY[1], [-26, -6, 5]),
-            ([-26, -6, 5], MONASTERY[3]),
-            (MONASTERY[4], MONASTERY[6]),
-        ],
-    );
-    let [w, h] = extent(3);
-    let t = b.t;
-    for x in -w..=w {
-        for y in -h..=h {
-            let (d, walk) = roads.nearest(x, y);
-            // A dry river cuts below the sandstone stands; the east/south bank rises in strata.
-            let river = (x + 7 + y / 4 + (y as f32 * 0.064).sin().mul_add(8., 0.) as i32).abs();
-            let cliff = (14 + (x + 19).div_euclid(3) + (y + 20).div_euclid(5)).clamp(0, 38);
-            let natural = if river < 9 {
-                -5 + river / 3
-            } else {
-                (cliff + relief(x, y) / 2) / 3 * 3
-            };
-            let transition = ((d.sqrt() - 15.) / 10.).clamp(0., 1.);
-            let height =
-                (walk as f32 * (1. - transition) + natural as f32 * transition).round() as i32;
-            stand(
-                b,
-                x,
-                y,
-                height,
-                if d < 42. {
-                    t.trim
-                } else if river < 7 {
-                    SHALE
-                } else {
-                    shade(SAND, (height % 6 * 2) as i16)
-                },
-            );
-            if height > 8 && d > 300. && (height + 1).rem_euclid(6) < 3 {
-                b.put(x, y, height - 2, SHALE);
-            }
-        }
-    }
-    for (x, y, w, h, z) in [
-        (-73, -7, 14, 12, 9),
-        (-16, 69, 13, 8, 14),
-        (31, -5, 13, 9, 19),
-        (72, -47, 12, 8, 23),
-        (67, 52, 11, 8, 26),
-    ] {
-        // Carved facade behind the worshippers' court, with three shadowed arch mouths.
-        b.level_lot([x, y], [w + 1, h + 1]);
-        b.slab([x - w, y - h, z], [x + w, y + h, z], t.trim);
-        for xx in -w..=w {
-            for yy in -h..=h {
-                let depth = yy + h;
-                let arch = [-w / 2, 0, w / 2].iter().any(|c| (xx - c).abs() <= 2);
-                let edge = xx.abs() == w || yy == h || yy == -h;
-                if edge {
-                    for dz in 1..14 {
-                        if !(depth == 0 && arch && dz < 9) {
-                            b.put(
-                                x + xx,
-                                y + yy,
-                                z + dz,
-                                if dz % 5 == 0 { t.trim } else { SHALE },
-                            );
-                        }
-                    }
-                }
-                b.put(
-                    x + xx,
-                    y + yy,
-                    z + 14,
-                    shade(t.wall, ((xx + yy) % 3) as i16 * 3),
-                );
-            }
-        }
-        for xx in [-w + 1, w - 1] {
-            b.slab(
-                [x + xx - 1, y - h - 1, z + 1],
-                [x + xx + 1, y - h, z + 15],
-                t.trim,
-            );
-        }
-    }
-    for (x, y, z) in [(-43, -36, 5), (-47, 34, 12), (45, 14, 22), (50, 57, 27)] {
-        for k in 0..5 {
-            let r = 4 - k;
-            b.slab(
-                [x - r, y - r, z + 2 * k],
-                [x + r, y + r, z + 2 * k + 1],
-                shade(SHALE, (k * 3) as i16),
-            );
-        }
-        b.put(x, y, z + 10, t.light);
-    }
-}
-
 fn warrens(b: &mut Builder<'_>) {
     let roads = Roads::new(
         4,
@@ -184,7 +84,7 @@ fn warrens(b: &mut Builder<'_>) {
             let rim = (w - x.abs()).min(h - y.abs()).max(0);
             let surface = ((25 + relief(x, y) - (x + y / 4).abs() / 5).max(0)).min(rim / 2);
             let chamber = egg.0 <= 1.;
-            let pass = d < 48.;
+            let pass = !b.planned_routes && d < 48.;
             if !chamber && !pass {
                 stand(b, x, y, surface, shade(SAND, (relief(x, y) * 2) as i16));
                 if surface > 3 {
@@ -271,6 +171,12 @@ fn shattered(b: &mut Builder<'_>) {
             if let Some((z, ceiling)) = chamber.or_else(|| (d <= 49.).then_some((walk, walk + 11)))
             {
                 let floor = if d < 49. { walk } else { z };
+                b.buried_cuts.push(super::super::routes::BuriedCut {
+                    at: [x, y, floor],
+                    top,
+                    stone: t.wall,
+                    surface: if fault.abs() < 12 { SHALE } else { t.trim },
+                });
                 stand(
                     b,
                     x,
@@ -335,7 +241,7 @@ fn shattered(b: &mut Builder<'_>) {
 
 pub(super) fn build(b: &mut Builder<'_>, site: usize) {
     match site {
-        3 => monastery(b),
+        3 => super::monastery::landscape(b),
         4 => warrens(b),
         5 => shattered(b),
         _ => unreachable!(),

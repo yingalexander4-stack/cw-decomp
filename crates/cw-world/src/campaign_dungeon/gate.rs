@@ -4,6 +4,16 @@ use crate::campaign::Dungeon;
 use crate::zone::Zone;
 
 pub(super) const RADIUS: i32 = 18;
+pub(super) fn face(dx: i32, dy: i32) -> usize {
+    if dx.abs() >= dy.abs() {
+        if dx >= 0 { 0 } else { 2 }
+    } else if dy >= 0 {
+        1
+    } else {
+        3
+    }
+}
+
 pub(super) const HEIGHT: i32 = 10;
 const DOOR_HEIGHT: i32 = 7;
 
@@ -22,6 +32,7 @@ pub struct SiteGeometry {
     rooms: Vec<[i32; 3]>,
     pub(super) radii: Vec<[i32; 2]>,
     pub(super) footprint: Vec<u64>,
+    pub(super) doors: [bool; 4],
     open: bool,
     /// This shard belongs to an open settlement with a chief in the central square.
     pub village: bool,
@@ -90,6 +101,7 @@ pub(super) fn record_outskirts(
             native_statics,
             variant: 0,
             footprint: marked,
+            doors: [true; 4],
             open: true,
             village: true,
             rooms: Vec::new(),
@@ -112,7 +124,14 @@ impl Builder<'_> {
 
     /// The last room can be above a ravine, beneath a deck or in a tower.
     /// Its doors, floor, roof and walls form a continuous shell in all six directions.
-    pub(super) fn guardian_chamber(&mut self, chapter: usize, slot: usize, variant: usize, rooms: &[[i32; 3]]) {
+    pub(super) fn guardian_chamber(
+        &mut self,
+        chapter: usize,
+        slot: usize,
+        variant: usize,
+        rooms: &[[i32; 3]],
+        doors: [bool; 4],
+    ) {
         let half_width = door_half_width(chapter, slot, variant);
         let [cx, cy, cz] = *rooms.last().unwrap();
         let t = self.t;
@@ -124,9 +143,11 @@ impl Builder<'_> {
                 let edge = dx.abs().max(dy.abs()) == RADIUS;
                 self.put(x, y, cz, if edge { t.trim } else { t.wall });
                 for dz in 1..HEIGHT {
-                    let material = if !edge || (along <= half_width && dz <= DOOR_HEIGHT) {
+                    let material = if !edge
+                        || (doors[face(dx, dy)] && along <= half_width && dz <= DOOR_HEIGHT)
+                    {
                         [255, 255, 255, 0x40]
-                    } else if along == half_width + 1 && dz == DOOR_HEIGHT {
+                    } else if doors[face(dx, dy)] && along == half_width + 1 && dz == DOOR_HEIGHT {
                         t.light
                     } else if along >= RADIUS - 1 || dz == DOOR_HEIGHT + 1 {
                         t.trim
@@ -171,13 +192,14 @@ impl Builder<'_> {
             radii: vec![[RADIUS; 2]; rooms.len()],
             rooms,
             footprint: self.marked.take().unwrap_or_default(),
+            doors: [true; 4],
             open: true,
             village: false,
         }));
     }
 }
 
-/// Only the four door apertures change state. The underlying level geometry can
+/// Only the connected door apertures change state. The underlying level geometry can
 /// therefore be rebuilt from the seed with a single replicated access bit.
 pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
     let Some(geometry) = zone.campaign_site.as_deref_mut() else {
@@ -190,6 +212,7 @@ pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
     let [cx, cy, cz] = geometry.gate_center;
     let t = THEMES[geometry.site.0 * 3 + geometry.site.1];
     let half_width = door_half_width(geometry.site.0, geometry.site.1, geometry.variant);
+    let doors = geometry.doors;
     for along in -half_width..=half_width {
         for dz in 1..=DOOR_HEIGHT {
             let material = if open {
@@ -207,6 +230,9 @@ pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
                 (cx + along, cy - RADIUS),
                 (cx + along, cy + RADIUS),
             ] {
+                if !doors[face(x - cx, y - cy)] {
+                    continue;
+                }
                 let c = zone.column_mut(x, y);
                 let idx = cz + dz - c.height;
                 if idx < 0 {
@@ -310,10 +336,14 @@ mod tests {
             floor: 10,
             t: THEMES[13],
             marked: Some(vec![0; 1024]),
+            buried_cuts: Vec::new(),
+            planned_routes: false,
             lots: Vec::new(),
         };
-        builder.guardian_chamber(4, 1, 0, &stations);
+        let doors = [true, false, false, true];
+        builder.guardian_chamber(4, 1, 0, &stations, doors);
         builder.finish_site(4, 1, &stations, 0);
+        builder.zone.campaign_site.as_mut().unwrap().doors = doors;
         assert!(set_boss_gate(&mut zone, false));
         assert!(!set_boss_gate(&mut zone, false));
         let [cx, cy, z] = zone.campaign_site.as_ref().unwrap().gate_center;
@@ -346,7 +376,7 @@ mod tests {
                 ] {
                     assert_eq!(
                         solid(&zone, x, y, z + dz),
-                        along.abs() > 6 || dz > DOOR_HEIGHT
+                        !doors[face(x - cx, y - cy)] || along.abs() > 6 || dz > DOOR_HEIGHT
                     );
                 }
             }
@@ -374,6 +404,8 @@ mod tests {
             floor: 10,
             t: THEMES[12],
             marked: Some(vec![0; 1024]),
+            buried_cuts: Vec::new(),
+            planned_routes: false,
             lots: Vec::new(),
         };
         b.put(2, 3, 1, WATER_BLOCK);
@@ -396,6 +428,8 @@ mod tests {
             floor: 20,
             t: THEMES[9],
             marked: Some(vec![0; 1024]),
+            buried_cuts: Vec::new(),
+            planned_routes: false,
             lots: Vec::new(),
         };
         b.slab([-10, -15, 0], [-10, 16, 10], b.t.wall);

@@ -115,6 +115,15 @@ impl Style {
     }
 }
 
+/// Native burial galleries offer possible courses to the route finder. Restore
+/// the surrounding stratum wherever the selected floor runs elsewhere.
+pub(super) struct BuriedCut {
+    pub at: [i32; 3],
+    pub top: i32,
+    pub stone: crate::surface::Block,
+    pub surface: crate::surface::Block,
+}
+
 pub(super) struct Passages {
     style: Style,
     entry: [i32; 3],
@@ -138,6 +147,28 @@ impl Passages {
     /// optional junctions, adjoining treads share clear space. Where decks
     /// cross at different heights, reserve the full six blocks of headroom.
     pub(super) fn finish(self, b: &mut Builder<'_>, halls: &[Hall], site: usize, variant: usize) {
+        let mut gallery = HashSet::new();
+        if !b.buried_cuts.is_empty() {
+            gallery.extend(self.floors.iter().map(|&[x, y, _]| [x, y]));
+        }
+        for cut in std::mem::take(&mut b.buried_cuts) {
+            let [x, y, base] = cut.at;
+            if gallery.contains(&[x, y])
+                || halls.iter().any(|h| {
+                    (x - h.center[0]).abs() <= h.radii[0] + 1
+                        && (y - h.center[1]).abs() <= h.radii[1] + 1
+                })
+            {
+                continue;
+            }
+            if base <= cut.top {
+                b.slab([x, y, base], [x, y, cut.top], cut.stone);
+                b.put(x, y, cut.top, cut.surface);
+            } else {
+                b.slab([x, y, cut.top + 1], [x, y, base], crate::zone::AIR_BLOCK);
+                b.put(x, y, cut.top, cut.surface);
+            }
+        }
         let entry = self.entry;
         let style = self.style;
         // The original grassland gatehouses span a nine-block carriageway.

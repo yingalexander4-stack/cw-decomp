@@ -128,7 +128,8 @@ pub(super) fn plan(
             halls.push(Hall {
                 center: guardian_center(anchors[room], extent),
                 radii: [gate::RADIUS; 2],
-                doors: [true; 4],
+                doors: [!super::guided_route(chapter, slot, variant) || (site, variant) == (3, 2);
+                    4],
             });
             continue;
         }
@@ -680,7 +681,10 @@ impl Builder<'_> {
                         DRY_AIR
                     } else if dz == high || dz == 1 || (timber && along.rem_euclid(6) == 0) {
                         t.trim
-                    } else if along.abs() == 5 && dz == high - 1 {
+                    } else if (!self.planned_routes || hall.doors[side])
+                        && along.abs() == 5
+                        && dz == high - 1
+                    {
                         t.light
                     } else {
                         shade(

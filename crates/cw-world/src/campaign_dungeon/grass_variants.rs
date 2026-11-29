@@ -196,6 +196,9 @@ fn landing(b: &mut Builder<'_>, [cx, cy, h]: Point, r: i32, mat: Block, deck: bo
 }
 
 fn path(b: &mut Builder<'_>, points: &[Point], extent: [i32; 2], mat: Block, deck: bool) {
+    if b.planned_routes {
+        return;
+    }
     let mut last = [0, -extent[1], 0];
     for &p in points {
         ribbon(b, last, p, 5, mat, deck);
@@ -632,6 +635,9 @@ pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
     if site == 1 {
         woodland_fringe(b, site, variant);
     }
+    if b.planned_routes {
+        return;
+    }
     // Finish the central walking lane after the joinery. This also cuts a
     // head-height opening where stairs rise through a deck or cross a hillside.
     let (w, h) = (extent(site, variant)[0], extent(site, variant)[1]);
@@ -686,6 +692,8 @@ mod tests {
                     floor,
                     t: THEMES[site],
                     marked: None,
+                    buried_cuts: Vec::new(),
+                    planned_routes: false,
                     lots: Vec::new(),
                 };
                 let [w, h] = core_footprint(0, site, variant);
@@ -698,7 +706,7 @@ mod tests {
                     castle_plan::landscape(&mut b, variant);
                     let (halls, _) = castle_plan::build(&mut b, variant);
                     let stations: Vec<_> = halls.iter().map(|hall| hall.center).collect();
-                    b.guardian_chamber(0, site, variant, &stations);
+                    b.guardian_chamber(0, site, variant, &stations, halls.last().unwrap().doors);
                     castle_plan::upper_works(&mut b, variant, &halls);
                     stations
                 } else {

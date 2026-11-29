@@ -291,6 +291,7 @@ pub(super) fn guardian_facade(
     variant: usize,
     [cx, cy, floor]: [i32; 3],
     radius: i32,
+    doors: [bool; 4],
 ) {
     if site == 13 {
         return;
@@ -327,6 +328,7 @@ pub(super) fn guardian_facade(
             let edge = dx.abs().max(dy.abs());
             let along = dx.abs().min(dy.abs());
             let (x, y) = (cx + dx, cy + dy);
+            let doorway = doors[super::gate::face(dx, dy)];
             if natural {
                 // Three intersecting mineral outcrops crown the vault at irregular heights.
                 // A shallow crest and weathered outer corners soften the rectangular base.
@@ -352,7 +354,7 @@ pub(super) fn guardian_facade(
                     _ => shade(material, (seam * 4 - 4) as i16),
                 };
                 b.slab([x, y, floor + height], [x, y, floor + height + crest], cap);
-                if edge == radius && along > 6 {
+                if edge == radius && (!doorway || along > 6) {
                     for dz in 1..height {
                         let course = (2 * dx + dy + 3 * dz).div_euclid(8).rem_euclid(5);
                         b.put(x, y, floor + dz, shade(material, (3 * course - 6) as i16));
@@ -360,7 +362,7 @@ pub(super) fn guardian_facade(
                 }
             } else if beacon {
                 // Whitewashed bands and lantern glass around the keeper's tower base.
-                if edge == radius && along > 6 {
+                if edge == radius && (!doorway || along > 6) {
                     for dz in 1..height {
                         let mat = if dz == height - 2 && along % 6 == 1 {
                             t.light
@@ -375,7 +377,7 @@ pub(super) fn guardian_facade(
                 if edge < radius && edge >= radius - 3 {
                     b.put(x, y, floor + height + 1, t.trim);
                 }
-            } else if shrine && edge >= radius - 3 && along > 5 {
+            } else if shrine && edge >= radius - 3 && (!doorway || along > 5) {
                 b.put(x, y, floor + height + 1, t.trim);
                 if edge < radius && edge >= radius - 2 {
                     b.put(x, y, floor + height + 2, t.accent);

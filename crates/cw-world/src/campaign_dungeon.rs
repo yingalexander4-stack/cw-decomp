@@ -271,7 +271,12 @@ fn layout_guard_offset(
         (8.., halls::RoomShape::Rectangle, 1) if (chapter, slot, variant) == (3, 1, 1) => -2,
         _ => 0,
     };
-    [x + flank, y]
+    // Keep the first furnace patrols on the open side of the gallery piers.
+    match (chapter, slot, variant, room, pack) {
+        (5, 2, 0, 1, 1) => [x + flank - 3, y + 3],
+        (5, 2, 1, 1, 0) => [x + flank + 2, y + 6],
+        _ => [x + flank, y],
+    }
 }
 
 /// The settlement's four outlying watches, separate from its original encounter rooms.
@@ -659,6 +664,9 @@ struct Builder<'a> {
     floor: i32,
     t: Theme,
     marked: Option<Vec<u64>>,
+    buried_cuts: Vec<routes::BuriedCut>,
+    /// The encounter planner supplies the roads and portals for this landmark.
+    planned_routes: bool,
     lots: Vec<contour::Lot>,
 }
 
@@ -878,6 +886,9 @@ impl Builder<'_> {
     }
 
     fn path(&mut self, a: [i32; 2], b: [i32; 2]) {
+        if self.planned_routes {
+            return;
+        }
         let corner = [a[0], b[1]];
         for (p, q) in [(a, corner), (corner, b)] {
             for x in p[0].min(q[0]) - 3..=p[0].max(q[0]) + 3 {
@@ -1212,6 +1223,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         floor,
         t,
         marked: None,
+        buried_cuts: Vec::new(),
+        planned_routes: guided_route(chapter, slot, dungeon.variant) && !caravanserai,
         lots: Vec::new(),
     };
     if !ship {
@@ -1294,6 +1307,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         plan
     } else {
         let mut plan = halls::plan(chapter, slot, dungeon.variant, &anchors, [w, h]);
+        if (site, dungeon.variant) == (3, 3) {
+            sand_ice::monastery::terraces(&mut build, &plan);
+        }
         let entrance_y = -entrance_offset(chapter, slot, dungeon.variant);
         let entry_z = surface(build.zone, cx, cy + entrance_y) - floor;
         (entrance_path, passages) = build.link_halls(
@@ -1308,11 +1324,17 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
         plan
     };
     let mut stations: Vec<_> = halls.iter().map(|hall| hall.center).collect();
+    let guardian_doors = halls[count - 1].doors;
     if !settlement {
-        build.guardian_chamber(chapter, slot, dungeon.variant, &stations);
+        build.guardian_chamber(chapter, slot, dungeon.variant, &stations, guardian_doors);
         if chapter > 0 {
             region_decor::guardian_facade(
-                &mut build, site, dungeon.variant, stations[count - 1], gate::RADIUS,
+                &mut build,
+                site,
+                dungeon.variant,
+                stations[count - 1],
+                gate::RADIUS,
+                guardian_doors,
             );
         }
     }
@@ -1324,6 +1346,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     } else if !settlement {
         build.clear_hall_thresholds(site, dungeon.variant, &halls);
         portals::frame_passages(&mut build, &halls, site, dungeon.variant);
+        if (site, dungeon.variant) == (3, 3) {
+            sand_ice::monastery::chapels(&mut build, &halls);
+        }
     }
     if let Some(passages) = passages {
         passages.finish(&mut build, &halls, site, dungeon.variant);
@@ -1442,6 +1467,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone, site_plan: &crate::cam
     }
     build.finish_site(chapter, slot, &stations, native_statics);
     let geometry = build.zone.campaign_site.as_mut().unwrap();
+    geometry.doors = guardian_doors;
     geometry.variant = dungeon.variant;
     geometry.radii = halls.iter().map(|hall| hall.radii).collect();
     geometry.village = settlement;

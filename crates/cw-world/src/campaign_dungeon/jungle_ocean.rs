@@ -155,6 +155,9 @@ fn oval(b: &mut Builder<'_>, [x, y, z]: Point, rx: i32, ry: i32, thickness: i32,
 /// A supported trestle or stone causeway. Straight-end landings keep the entire
 /// encounter platform level. Interpolate by distance along the actual diagonal.
 fn bridge(b: &mut Builder<'_>, a: Point, end: Point, w: i32, material: Block, stone: bool) {
+    if b.planned_routes {
+        return;
+    }
     let vx = (end[0] - a[0]) as f32;
     let vy = (end[1] - a[1]) as f32;
     let len = vx.hypot(vy);

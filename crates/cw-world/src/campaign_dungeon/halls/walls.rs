@@ -174,7 +174,13 @@ pub(super) fn dress(
             let r = shape.wall_depth(hall.radii, face, tangent);
             let x = cx + nx * r + ny * along;
             let y = cy + ny * r + nx * along;
-            let signed = along.abs() - (half + 5);
+            let uninterrupted = b.planned_routes && !hall.doors[face];
+            let signed = if uninterrupted {
+                let spacing = (2 * span / 3).max(3);
+                (along + spacing / 2).rem_euclid(spacing) - spacing / 2
+            } else {
+                along.abs() - (half + 5)
+            };
             for dz in 1..=h {
                 let z = base + dz;
                 let block = b.zone.block(b.x + x, b.y + y, b.floor + z);
@@ -182,7 +188,7 @@ pub(super) fn dress(
                     continue;
                 } // preserve historic openings and emissive fixtures
                 b.put(x, y, z, finish.apply(block));
-                if along.abs() <= door_half
+                if (!uninterrupted && along.abs() <= door_half)
                     || signed.abs() > half
                     || panel.is_some_and(|at| {
                         (at - along).abs() <= 4 && dz >= 3 && dz <= if site == 13 { 6 } else { 8 }
@@ -263,6 +269,8 @@ mod tests {
                     floor: 20,
                     t: THEMES[site],
                     marked: None,
+                    buried_cuts: Vec::new(),
+                    planned_routes: false,
                     lots: Vec::new(),
                 };
                 let hall = Hall {

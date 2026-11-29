@@ -220,6 +220,9 @@ enum Road {
 /// Rasterise both the walkable surface and its headroom together. The flat landings
 /// at the ends give guards room to patrol before the slope begins.
 fn way(b: &mut Builder<'_>, a: Point, end: Point, width: i32, road: Road) {
+    if b.planned_routes {
+        return;
+    }
     let v = [(end[0] - a[0]) as f32, (end[1] - a[1]) as f32];
     let length = v[0].hypot(v[1]);
     let ux = v[0] / length;
@@ -1185,6 +1188,9 @@ fn sulfur_wells(b: &mut Builder<'_>) {
 }
 
 fn suspension(b: &mut Builder<'_>, a: Point, e: Point) {
+    if b.planned_routes {
+        return;
+    }
     let len = ((e[0] - a[0]) as f32).hypot((e[1] - a[1]) as f32);
     let normal = [(e[1] - a[1]) as f32 / len, (a[0] - e[0]) as f32 / len];
     for side in [-1, 1] {

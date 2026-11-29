@@ -2,7 +2,7 @@
 //! adjoining guardrooms meet at their doorways and the optional wing rejoins the
 //! residential range. The bridge castle uses the same doors at its island quays.
 use super::{
-    Builder, Roof, gate,
+    Builder, gate,
     halls::{Hall, RoomShape},
     shade,
 };
@@ -68,7 +68,7 @@ pub(super) fn station(variant: usize, room: usize) -> Point {
 
 pub(super) fn landscape(b: &mut Builder<'_>, variant: usize) {
     match variant {
-        0 => b.enclosure(2, false),
+        0 => {}
         1 => super::grass_variants::island_shores(b),
         2 => {
             // Each broad bench extends into the slope. The retaining face is
@@ -90,13 +90,8 @@ pub(super) fn landscape(b: &mut Builder<'_>, variant: usize) {
                     }
                 }
             }
-            for &(x, y, r, h) in &[(-101, 54, 6, 41), (99, -52, 5, 30), (92, 55, 6, 44)] {
-                b.tower(x, y, r, h, Roof::Battlement);
-            }
         }
         _ => {
-            b.curtain_wall([116, 115], false);
-            b.gatehouse_entrance(115, false);
             // A garden cloister between the west range and the chapter house.
             let green = [83, 124, 70, 1];
             for x in [-37, -23] {
@@ -106,9 +101,6 @@ pub(super) fn landscape(b: &mut Builder<'_>, variant: usize) {
                         b.slab([x - 2, y + v, 1], [x + 2, y + v, 1], [62, 103, 55, 1]);
                     }
                 }
-            }
-            for (x, y) in [(-108, -106), (107, -100), (106, 102), (-105, 102)] {
-                b.tower(x, y, 5, 24, Roof::Battlement);
             }
         }
     }
@@ -176,11 +168,6 @@ fn gallery(
             // Lap both shoulders across oblique treads so the cloister has
             // no sidesteps between successive piers.
             let jamb = side <= -half - 1 + jog.max(0) || side >= half + 1 + jog.min(0);
-            // Preserve the native gate's stepped arch, stone rings and portcullis.
-            let native_gate = (variant == 0 && y <= -112) || (variant == 3 && y <= -111);
-            if entrance && native_gate && !(variant == 3 && jamb && y >= -115) {
-                continue;
-            }
             if variant == 1 && !entrance {
                 let edge = i.min(run - i);
                 // Vaulted foundations meet the quay and leave an open waterline
@@ -206,8 +193,6 @@ fn gallery(
                 12
             };
             let parapet = match (entrance, variant, roofed) {
-                // The gatehouse throat opens into the Abbey's outer court.
-                (true, 3, _) => 8,
                 (true, _, _) => 0,
                 (false, _, true) => high,
                 (false, _, false) => 4,
@@ -246,7 +231,9 @@ fn pave_ward(b: &mut Builder<'_>, variant: usize, room: usize, h: &Hall) {
             b.slab([x, y, if variant == 1 { -4 } else { 0 }], [x, y, z], stone);
             let margin = (h.radii[0] - dx.abs()).min(h.radii[1] - dy.abs());
             let joint = (dx + dy.div_euclid(4) * 5).rem_euclid(9) == 0 || dy.rem_euclid(4) == 0;
-            let tile = if paved || margin <= 3 || dx.abs() <= 7 || dy.abs() <= 7 {
+            let access = (dx.abs() <= 7 && h.doors[if dy >= 0 { 1 } else { 3 }])
+                || (dy.abs() <= 7 && h.doors[if dx >= 0 { 0 } else { 2 }]);
+            let tile = if paved || margin <= 3 || access {
                 shade(stone, if joint { 0 } else { 12 })
             } else if room % 3 == 0 {
                 [119, 141, 89, 1]
@@ -277,9 +264,6 @@ pub(super) fn build(b: &mut Builder<'_>, variant: usize) -> (Vec<Hall>, Vec<[i32
             doors: [false; 4],
         })
         .collect();
-    // The last bay preserves the native sealed guardian shell. Four portals on
-    // that shell have to be clear for attendants and for the open-state animation.
-    halls[9].doors = [true; 4];
     let approach = [0, -super::entrance_offset(0, 2, variant), 0];
     let mut links = Vec::new();
     halls[0].doors[3] = true;
@@ -393,6 +377,15 @@ pub(super) fn upper_works(b: &mut Builder<'_>, variant: usize, halls: &[Hall]) {
                 } else if boundary && along.rem_euclid(9) == 0 {
                     b.put(x, y, z + eave, trim);
                 }
+            }
+        }
+        // The entrance drums straddle the front ward's occupied facade. The arch
+        // uses the same threshold as the route, including its raised portcullis.
+        if room == 0 && matches!(variant, 0 | 3) {
+            let front = cy - ry;
+            b.gatehouse_entrance(-front, false);
+            for side in [-1, 1] {
+                turret(b, [cx + side * 17, front, z], 5, 22, roof, variant == 3);
             }
         }
         if roofed && !boss && shape == RoomShape::Rectangle {
