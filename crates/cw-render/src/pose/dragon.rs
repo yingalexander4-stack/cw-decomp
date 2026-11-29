@@ -45,7 +45,7 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs, motion: &mut M
         0.0
     };
     let burst = if wings_open(e) {
-        (rf(e, 0x3c).hypot(rf(e, 0x40)) / DASH_IMPULSE).clamp(0.0, 1.0) * spread
+        (rf(e, 0x3c).hypot(rf(e, 0x40)).hypot(rf(e, 0x44)) / DASH_IMPULSE).clamp(0.0, 1.0) * spread
     } else {
         0.0
     };

@@ -798,6 +798,7 @@ mod tests {
         assert!(!on_key_down(&mut ui, &mut game, 0x4a));
         assert!(!ui.visible(m.dragon_travel_panel));
         game.player.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        game.player.0[0x15c..0x160].copy_from_slice(&10000f32.to_le_bytes());
         assert!(on_key_down(&mut ui, &mut game, 0x1b));
         assert!(ui.visible(m.system_panel));
         ui.system_menu_state.hovered = 3;
@@ -819,6 +820,11 @@ mod tests {
         assert!(!ui.visible(m.dragon_travel_panel));
         assert!(on_key_down(&mut ui, &mut game, 0x4a));
         assert!(ui.visible(m.dragon_travel_panel));
+        ui.gui.cursor = screen.transform_point2(rows[5].pos);
+        ui.on_mouse_down(&mut game, 0, true, None);
+        assert_eq!(ui.on_mouse_up(&mut game, 0, &mut |_| panic!("map received an inn click")),
+            vec![UiAction::DragonTravel { chapter: 0, slot: usize::from(cw_net::packet::DRAGON_INN_SLOT) }]);
+        assert!(on_key_down(&mut ui, &mut game, 0x4a));
         assert!(on_key_down(&mut ui, &mut game, 0x1b));
         assert!(!ui.visible(m.dragon_travel_panel) && !ui.system_menu);
         game.dragon_routes=None;

@@ -444,6 +444,7 @@ fn cottage(b: &mut Builder<'_>, [cx, cy]: [i32; 2], [rx, ry]: [i32; 2], turn: i3
     b.slab([x - 1, y - 1, 1], [x + 1, y + 1, eaves + 6], STONE);
     let (x, y) = coord(0, -ry - 1);
     b.put(x, y, eaves, b.t.light);
+    b.light_home([cx, cy, 0]);
 }
 
 fn timber_village(b: &mut Builder<'_>) {

@@ -13,6 +13,33 @@ use cw_world::World;
 use crate::stats::max_hp;
 use crate::util::{f32_at};
 
+/// Move a creature and settle its mount, path and render interpolation.
+pub fn teleport(e: &mut EntityData, state: Option<&mut crate::combat::CreatureState>, p: [i64; 3]) {
+    crate::util::set_pos(&mut e.0, p);
+    e.0[0x24..0x48].fill(0);
+    if let Some(st) = state {
+        st.modes.mount = 0;
+        st.clear_path();
+        st.path.current = [-1; 3];
+        st.step_offset = 0.;
+        st.riding.render_pos = p;
+    }
+}
+
+/// An overland trip ends on foot. The destination becomes the new fall origin.
+pub fn arrive_on_foot(e: &mut EntityData, st: &mut crate::combat::CreatureState, p: [i64; 3]) {
+    teleport(e, Some(st), p);
+    st.ground_z = p[2] as f32 / 65536.;
+    st.riding.smoothing = 0;
+    st.dragon_flight = Default::default();
+    st.ignored_statics.clear();
+    let flags = crate::util::u16_at(&e.0, 0x114) & !(0x10 | 1);
+    crate::util::w16(&mut e.0, 0x114, flags);
+    e.0[0x58] = 0;
+    e.0[0x5c..0x60].fill(0);
+    e.0[0x4c..0x50].fill(0);
+}
+
 /// Raise ordinary hostile residents at the point of activation, after any
 /// daily mission equipment reroll. Keep the native species, AI, rarity and
 /// exceptional native levels. XP, HP, attack strength and random combat drops

@@ -147,7 +147,7 @@ fn receive_loop(server: Arc<Server>, conn: Arc<Conn>, mut stream: TcpStream) {
 }
 
 /// Only the character associated with the requesting connection can use this
-/// ability. The world seed and all six-by-three destination bounds are authoritative.
+/// ability. The server validates the seed, the six inns and the eighteen dungeons.
 fn can_travel(
     campaign: bool,
     seed: i32,
@@ -157,10 +157,74 @@ fn can_travel(
     campaign
         && r.valid()
         && seed == r.seed
-        && actor.is_some_and(|e| {
-            let hp = f32::from_le_bytes(e.0[0x15c..0x160].try_into().unwrap());
-            hp.is_finite() && hp > 0.0 && cw_sim::dragon::is_dragon(e)
-        })
+        && actor.is_some_and(cw_sim::dragon::living)
+}
+
+fn accept_travel_request(pending: &mut Pending, r: DragonTravelRequest) -> bool {
+    // Each connection numbers requests monotonically, skipping zero on wrap.
+    // An obsolete duplicate cannot move the server after its client moved on.
+    let last = pending.dragon_travel_nonce;
+    let delta = r.nonce.wrapping_sub(last);
+    if !r.valid() || !pending.dragon_travel_subscribed
+        || (last != 0 && (delta == 0 || delta > i64::MAX as u64))
+    {
+        return false;
+    }
+    pending.dragon_travel_nonce = r.nonce;
+    true
+}
+
+fn decide_travel(
+    world: &mut cw_world::World,
+    actor: &mut EntityData,
+    state: &mut cw_sim::combat::CreatureState,
+    request: DragonTravelRequest,
+) -> DragonTravelReply {
+    if !can_travel(
+        world.campaign_terrain,
+        world.seeds.seed(),
+        Some(actor),
+        request,
+    ) {
+        return DragonTravelReply::Decision(request, false);
+    }
+    if request.slot != cw_net::packet::DRAGON_INN_SLOT {
+        return DragonTravelReply::Decision(request, true);
+    }
+    let chapter = usize::from(request.chapter);
+    let [x, y] = cw_world::campaign::chapters(request.seed)[chapter].hub;
+    let original_rng = world.rng;
+    world.generate_zone(x >> 8, y >> 8);
+    world.rng = original_rng;
+    let Some(p) = cw_world::campaign::inn_arrival(world, chapter) else {
+        return DragonTravelReply::Decision(request, false);
+    };
+    cw_sim::creature::arrive_on_foot(actor, state, p);
+    DragonTravelReply::InnLanding(request, p)
+}
+
+/// Position is the first entity-delta field. Ignore pre-departure coordinates
+/// until the client confirms arrival. All other fields still take effect.
+fn keep_inn_landing(
+    landing: &mut Option<[i64; 3]>,
+    actor: &mut EntityData,
+    moved: bool,
+) {
+    let Some(p) = *landing else { return };
+    if !cw_sim::dragon::living(actor) {
+        *landing = None;
+        return;
+    }
+    let actual =
+        std::array::from_fn(|i| i64::from_le_bytes(actor.0[i * 8..i * 8 + 8].try_into().unwrap()));
+    if moved && cw_sim::interact::dist_sq(actual, p) <= 64. {
+        *landing = None;
+    } else {
+        for (i, v) in p.iter().enumerate() {
+            actor.0[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        actor.0[0x24..0x48].fill(0);
+    }
 }
 
 fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
@@ -192,14 +256,10 @@ fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
             if let Some((_, delta)) = ClientPacket::decode_entity_update(&compressed) {
                 let mut entities = server.entities.lock().unwrap();
                 if let Some(e) = entities.get_mut(&conn.id) {
-                    let mut tmp = e.clone();
-                    drop(entities);
+                    let moved = delta.len() >= 8 + 24 && delta[0] & 1 != 0;
                     let mut r = ByteBuffer::from_vec(delta);
-                    read_delta(&mut r, &mut tmp);
-                    let mut entities = server.entities.lock().unwrap();
-                    if let Some(e) = entities.get_mut(&conn.id) {
-                        *e = tmp;
-                    }
+                    read_delta(&mut r, e);
+                    keep_inn_landing(&mut conn.pending.lock().unwrap().inn_landing, e, moved);
                 }
             }
         }
@@ -220,16 +280,24 @@ fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
         }
         ClientPacket::Interact(i) => {
             if let Some(request) = i.travel_destination() {
-                if !request.valid() || !conn.pending.lock().unwrap().dragon_travel_subscribed {
+                if !accept_travel_request(&mut conn.pending.lock().unwrap(), request) {
                     return;
                 }
-                let world = server.world.lock().unwrap();
-                let entities = server.entities.lock().unwrap();
-                let approved = can_travel(
-                    world.campaign_terrain, world.seeds.seed(), entities.get(&conn.id), request,
-                );
-                conn.pending.lock().unwrap().dragon_travel_reply =
-                    Some(DragonTravelReply::Decision(request, approved));
+                let mut world = server.world.lock().unwrap();
+                let mut entities = server.entities.lock().unwrap();
+                let reply = if let Some(actor) = entities.get_mut(&conn.id) {
+                    let mut states = server.states.lock().unwrap();
+                    decide_travel(&mut world, actor, states.entry(conn.id).or_default(), request)
+                } else {
+                    DragonTravelReply::Decision(request, false)
+                };
+                let mut pending = conn.pending.lock().unwrap();
+                match reply {
+                    DragonTravelReply::InnLanding(_, p) => pending.inn_landing = Some(p),
+                    DragonTravelReply::Decision(_, true) => pending.inn_landing = None,
+                    _ => {}
+                }
+                pending.dragon_travel_reply = Some(reply);
             } else {
                 server.interacts.lock().unwrap().push((conn.id, *i));
             }
@@ -340,6 +408,63 @@ fn send_loop(server: &Server, conn: &Conn) {
 mod dragon_travel_tests {
     use super::*;
     #[test]
+    fn dragon_travel_to_each_inn_uses_server_ground_and_does_not_progress_quests() {
+        for seed in [26879, -9173, 4] {
+            check_inn_landings(seed);
+        }
+    }
+
+    fn check_inn_landings(seed: i32) {
+        use cw_net::packet::DRAGON_INN_SLOT;
+        let mut world = cw_world::World::new(seed);
+        let mut e = EntityData::new_creature();
+        e.0[0x15c..0x160].copy_from_slice(&10000f32.to_le_bytes());
+        e.0[0x54..0x58].copy_from_slice(&cw_world::dragon::ENTITY.to_le_bytes());
+        let mut state = cw_sim::combat::CreatureState::default();
+        for chapter in 0..6 {
+            let r = DragonTravelRequest {
+                seed,
+                nonce: chapter as u64 + 1,
+                chapter: chapter as u8,
+                slot: DRAGON_INN_SLOT,
+            };
+            let DragonTravelReply::InnLanding(request, p) =
+                decide_travel(&mut world, &mut e, &mut state, r)
+            else {
+                panic!("no arrival for inn {chapter}")
+            };
+            assert_eq!(request, r);
+            assert_eq!(state.riding.render_pos, p);
+            let [x, y, z] = p.map(|v| (v >> 16) as i32);
+            let keeper = cw_world::campaign_encounter::hub_position(&world, chapter);
+            assert!(
+                (x - keeper[0]).abs().max((y - keeper[1]).abs()) <= 30,
+                "chapter {chapter}, keeper {keeper:?}, landing {p:?}"
+            );
+            let zone = world.zone(x >> 8, y >> 8).unwrap();
+            if seed == 26879 && chapter == 0 {
+                assert!(zone.spawns.iter().any(|s| s.f28 == 3
+                    && s.f30 as u8 == 0x84
+                    && [s.x, s.y].map(|v| (v >> 16) as i32) == keeper));
+            }
+            assert!(matches!(
+                zone.block(x, y, z - 2)[3] & 31,
+                1 | 3 | 4 | 5 | 6 | 9 | 10 | 11
+            ));
+            assert!((z - 1..z + 4).all(|h| zone.block(x, y, h)[3] & 31 == 0));
+            assert_eq!(world.progress, Default::default());
+            assert_eq!(world.dungeon_access, Default::default());
+            let mut hold = Some(p);
+            e.0[0..24].fill(0);
+            keep_inn_landing(&mut hold, &mut e, true);
+            assert!(hold.is_some());
+            assert_eq!(i64::from_le_bytes(e.0[..8].try_into().unwrap()), p[0]);
+            keep_inn_landing(&mut hold, &mut e, true);
+            assert!(hold.is_none());
+        }
+    }
+
+    #[test]
     fn dragon_travel_requires_a_living_dragon_in_the_right_campaign_world() {
         let r = DragonTravelRequest {
             seed: -37,
@@ -347,6 +472,15 @@ mod dragon_travel_tests {
             chapter: 5,
             slot: 2,
         };
+        let mut pending = Pending::default();
+        assert!(!accept_travel_request(&mut pending, r));
+        pending.dragon_travel_subscribed = true;
+        assert!(accept_travel_request(&mut pending, r));
+        assert!(!accept_travel_request(&mut pending, r));
+        assert!(accept_travel_request(&mut pending, DragonTravelRequest { nonce: 3, ..r }));
+        assert!(!accept_travel_request(&mut pending, DragonTravelRequest { nonce: 2, ..r }));
+        pending.dragon_travel_nonce = u64::MAX;
+        assert!(accept_travel_request(&mut pending, r));
         let mut e = EntityData::new_creature();
         e.0[0x15c..0x160].copy_from_slice(&15f32.to_le_bytes());
         assert!(!can_travel(true, -37, Some(&e), r));

@@ -3,9 +3,9 @@
 use super::{GameUi, GameView, UiAction, start_menu::MenuItem};
 use glam::Vec2;
 
-pub(super) const SIZE: Vec2 = Vec2::new(608., 338.);
+pub(super) const SIZE: Vec2 = Vec2::new(608., 390.);
 const TOP: f32 = 52.;
-const GROUP: f32 = 87.;
+const GROUP: f32 = 104.;
 const ROW: f32 = 19.;
 const WHITE: [f32; 4] = [1.; 4];
 const GOLD: [f32; 4] = [1., 0.84, 0.44, 1.];
@@ -14,6 +14,7 @@ const HOVER: [f32; 4] = [0.2, 1., 1., 1.];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Dungeon(usize, usize),
+    Inn(usize),
     Close,
 }
 
@@ -27,6 +28,10 @@ fn target(cursor: Vec2, width: f32) -> Option<Target> {
     let col = usize::from(cursor.x >= width / 2.);
     for group in 0..3 {
         let header = TOP + group as f32 * GROUP;
+        let inn = header + 4. * ROW;
+        if (inn - 14. ..inn + 5.).contains(&cursor.y) {
+            return Some(Target::Inn(group * 2 + col));
+        }
         for slot in 0..3 {
             let y = header + (slot + 1) as f32 * ROW;
             if (y - 14. ..y + 5.).contains(&cursor.y) {
@@ -45,7 +50,7 @@ pub(super) fn rows(
     measure: &dyn Fn(&str, f32) -> f32,
 ) -> Vec<MenuItem> {
     let hovered = target(cursor, width);
-    let mut items = Vec::with_capacity(26);
+    let mut items = Vec::with_capacity(32);
     let mut label = |text: String, x: f32, y: f32, size: f32, color| {
         items.push(MenuItem {
             text: text.into(),
@@ -55,7 +60,7 @@ pub(super) fn rows(
             color,
         })
     };
-    label("Dungeon travel".into(), width * 0.5, 27., 17., GOLD);
+    label("Dragon travel".into(), width * 0.5, 27., 17., GOLD);
     for (chapter, region) in cw_world::campaign::chapters(seed).iter().enumerate() {
         let x = width * (0.25 + 0.5 * (chapter % 2) as f32);
         let y = TOP + GROUP * (chapter / 2) as f32;
@@ -81,6 +86,12 @@ pub(super) fn rows(
             }
             label(caption, x, y + (slot + 1) as f32 * ROW, size, color);
         }
+        let color = if hovered == Some(Target::Inn(chapter)) {
+            HOVER
+        } else {
+            WHITE
+        };
+        label("Innkeeper".into(), x, y + 4. * ROW, 11., color);
     }
     label(
         "Close".into(),
@@ -97,7 +108,7 @@ pub(super) fn rows(
 }
 
 pub(super) fn available(game: &GameView) -> bool {
-    game.dragon_routes.is_some() && cw_sim::dragon::is_dragon(&game.player)
+    game.dragon_routes.is_some() && cw_sim::dragon::living(&game.player)
 }
 
 pub(super) fn show(ui: &mut GameUi, game: &mut GameView) {
@@ -158,6 +169,10 @@ pub(super) fn release(ui: &mut GameUi, game: &GameView, button: i32) -> Vec<UiAc
     close(ui);
     match pressed {
         Some(Target::Dungeon(chapter, slot)) => vec![UiAction::DragonTravel { chapter, slot }],
+        Some(Target::Inn(chapter)) => vec![UiAction::DragonTravel {
+            chapter,
+            slot: usize::from(cw_net::packet::DRAGON_INN_SLOT),
+        }],
         _ => Vec::new(),
     }
 }
@@ -173,7 +188,7 @@ mod tests {
         let mut fitted = false;
         for chapter in 0..6 {
             for slot in 0..3 {
-                let item = &items[2 + chapter * 4 + slot];
+                let item = &items[2 + chapter * 5 + slot];
                 assert!(measure(&item.text, item.size) <= width * 0.5 - 16.);
                 fitted |= item.size < 10.5;
             }
@@ -182,15 +197,18 @@ mod tests {
     }
 
     #[test]
-    fn all_eighteen_rows_expose_only_visited_names_and_select_the_displayed_destination() {
+    fn all_dungeons_and_inns_select_the_displayed_destination_and_preserve_discovery() {
         let seed = 26879;
         let visited = (1 << 4) | (1 << 17);
         let rows = rows(seed, visited, Vec2::ZERO, SIZE.x, &|_, _| 0.);
         let route = cw_world::campaign::chapters(seed);
         for (chapter, region) in route.iter().enumerate() {
-            assert_eq!(rows[1 + chapter * 4].text, region.name);
+            assert_eq!(rows[1 + chapter * 5].text, region.name);
+            let inn = &rows[5 + chapter * 5];
+            assert_eq!(inn.text, "Innkeeper");
+            assert_eq!(target(inn.pos, SIZE.x), Some(Target::Inn(chapter)));
             for (slot, site) in region.dungeons.iter().enumerate() {
-                let item = &rows[2 + chapter * 4 + slot];
+                let item = &rows[2 + chapter * 5 + slot];
                 assert_eq!(
                     target(item.pos, SIZE.x),
                     Some(Target::Dungeon(chapter, slot))

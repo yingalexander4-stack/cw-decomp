@@ -329,7 +329,7 @@ pub fn apply_action(entities: &mut std::collections::BTreeMap<i64, EntityData>, 
                 TeleportZ::Blocks(b) => block_to_fixed(f64::from(b)),
                 TeleportZ::Ground => block_to_fixed(f64::from(ground(bx.floor() as i32, by.floor() as i32)) + 2.0),
             };
-            crate::player::teleport(e, states.get_mut(&id), [fx, fy, fz]);
+            cw_sim::creature::teleport(e, states.get_mut(&id), [fx, fy, fz]);
         }
     }
     false

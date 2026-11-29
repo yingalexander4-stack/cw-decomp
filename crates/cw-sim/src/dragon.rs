@@ -48,6 +48,11 @@ pub fn is_dragon(e: &EntityData) -> bool {
     i32_at(&e.0, 0x54) == cw_world::dragon::ENTITY
 }
 
+pub fn living(e: &EntityData) -> bool {
+    let hp = f32_at(&e.0, 0x15c);
+    is_dragon(e) && hp.is_finite() && hp > 0.0
+}
+
 /// Keep both native meters at their full finite value for the HUD, saves and movement checks.
 pub fn restore_stamina(st: &mut CreatureState) {
     st.stamina = 1.0;
@@ -78,36 +83,57 @@ pub fn can_dash(e: &EntityData, st: &CreatureState) -> bool {
         && st.cooldowns.get(&DASH).copied().unwrap_or(0) <= 0
 }
 
+/// Aim an entity-scripted dash with its existing targeting vector. The local
+/// controller supplies the camera direction directly to `dash_toward`.
 pub fn dash(e: &mut EntityData, st: &mut CreatureState) {
-    if !can_dash(e, st) {
+    let ray = vec3f_at(&e.0, 0x150);
+    let direction = if len_sq3(ray) > 1e-8 {
+        ray
+    } else {
+        rotate_z(f32_at(&e.0, 0x20), [0.0, 1.0, 0.0])
+    };
+    dash_toward(e, st, direction);
+}
+
+/// Redirect the sustained airspeed and the short wing beat along the camera's
+/// optical axis. The aiming ray for a fireball can terminate at a nearby wall
+/// or creature, so it is passed separately from the combat cursor.
+pub fn dash_toward(e: &mut EntityData, st: &mut CreatureState, mut direction: [f32; 3]) {
+    let length = len_sq3(direction);
+    if !can_dash(e, st) || !length.is_finite() || length < 1e-8 {
         return;
     }
+    normalize3(&mut direction);
+    let horizontal = direction[0].hypot(direction[1]);
+    if horizontal > 1e-6 {
+        wf32(&mut e.0, 0x20, (-direction[0]).atan2(direction[1]).to_degrees());
+    } else {
+        // Keep the dragon's current yaw at the two poles, even with rounded
+        // trigonometry at 180 degrees.
+        direction = [0.0, 0.0, direction[2].signum()];
+    }
     let flags = u16_at(&e.0, 0x114);
+    let grounded = crate::util::u32_at(&e.0, 0x4c) & 1 != 0;
+    let speed = if flags & GLIDE_FLAG != 0 && !grounded {
+        let vel = vec3f_at(&e.0, 0x24);
+        vel[0].hypot(vel[1]).max(12.0)
+    } else {
+        12.0
+    };
+    let mut launch = direction.map(|d| d * speed);
+    // Retain the familiar takeoff at a level gaze. In flight both velocity
+    // vectors follow the sight line over the complete sphere.
+    if grounded && direction[2] >= -1e-6 {
+        launch[2] = launch[2].max(18.0 * (1.0 - direction[2]));
+    }
     w16(&mut e.0, 0x114, (flags | GLIDE_FLAG) & !1);
-    // Launch from a standstill as well as from an existing glide.
     e.0[0x118..0x11c].fill(0);
     if e.0[0x58] != FIREBOLT {
         e.0[0x58] = 0;
     }
-    let aim = vec3f_at(&e.0, 0x150);
-    let horizontal = aim[0].hypot(aim[1]);
-    let heading = if horizontal > 0.001 {
-        [aim[0] / horizontal, aim[1] / horizontal]
-    } else {
-        let forward = rotate_z(f32_at(&e.0, 0x20), [0.0, 1.0, 0.0]);
-        [forward[0], forward[1]]
-    };
-    wf32(&mut e.0, 0x20, (-heading[0]).atan2(heading[1]).to_degrees());
-    let pitch = aim[2] / horizontal.hypot(aim[2]).max(0.001);
-    // Redirect a dive as well as a climb. The glide physics damps the forward impulse.
-    let forward_speed = if flags & GLIDE_FLAG != 0 && crate::util::u32_at(&e.0, 0x4c) & 1 == 0 {
-        let velocity = vec3f_at(&e.0, 0x24);
-        velocity[0].hypot(velocity[1]).max(12.0)
-    } else {
-        12.0
-    };
-    set_vec3f(&mut e.0, 0x24, [heading[0] * forward_speed, heading[1] * forward_speed, 18.0 + 8.0 * pitch]);
-    set_vec3f(&mut e.0, 0x3c, [heading[0] * DASH_IMPULSE, heading[1] * DASH_IMPULSE, 0.0]);
+    set_vec3f(&mut e.0, 0x24, launch);
+    set_vec3f(&mut e.0, 0x30, [0.; 3]);
+    set_vec3f(&mut e.0, 0x3c, direction.map(|d| d * DASH_IMPULSE));
     st.cooldowns.insert(DASH, DASH_COOLDOWN);
 }
 

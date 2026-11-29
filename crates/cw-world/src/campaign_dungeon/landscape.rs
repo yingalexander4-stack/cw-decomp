@@ -1,0 +1,247 @@
+//! A road to an actual piece of countryside, and native ground around the edges
+//! of the masonry. A zone owns only the columns it physically contains.
+use super::{Block, contour, shade, terrain_surface};
+use crate::{
+    campaign::{Dungeon, Foundation},
+    zone::{Column, WATER_BLOCK, Zone},
+};
+
+/// Keep the original woodland or hillside around the rim of a rigid foundation.
+/// Rooms and paths are marked only after grading, so their floors are protected.
+pub(super) fn remember_verges(zone: &Zone, [w, h]: [i32; 2]) -> Vec<(usize, i32, Column)> {
+    zone.columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let x = (i % 256) as i32 - 128;
+            let y = (i / 256) as i32 - 128;
+            let margin = (w - x.abs()).min(h - y.abs());
+            ((0..25).contains(&margin) && !(x.abs() < 11 && y < -h + 17))
+                .then(|| (i, margin, c.clone()))
+        })
+        .collect()
+}
+pub(super) fn restore_verges(
+    zone: &mut Zone,
+    marks: &[u64],
+    samples: Vec<(usize, i32, Column)>,
+    floor: i32,
+) {
+    if samples.is_empty() {
+        return;
+    }
+    let mut dist: Vec<u8> = (0..256 * 256)
+        .map(|i| {
+            if marks[i / 64] & (1 << (i % 64)) != 0 {
+                0
+            } else {
+                30
+            }
+        })
+        .collect();
+    for i in 0..dist.len() {
+        if i % 256 > 0 {
+            dist[i] = dist[i].min(dist[i - 1] + 1);
+        }
+        if i >= 256 {
+            dist[i] = dist[i].min(dist[i - 256] + 1);
+        }
+    }
+    for i in (0..dist.len()).rev() {
+        if i % 256 < 255 {
+            dist[i] = dist[i].min(dist[i + 1] + 1);
+        }
+        if i + 256 < dist.len() {
+            dist[i] = dist[i].min(dist[i + 256] + 1);
+        }
+    }
+    for (i, margin, mut original) in samples {
+        let d = i32::from(dist[i]);
+        if d < 5 {
+            continue;
+        }
+        let top = original
+            .blocks
+            .iter()
+            .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
+            .map_or(original.height - 1, |z| original.height + z as i32);
+        if top < 1 {
+            continue;
+        }
+        // Trees and native soil share a translated column. Near a wall its
+        // outer bank is walkable, farther away the full terrain relief returns.
+        let relief = (d - 4).min(margin).min(25 - margin);
+        let fitted = top.clamp(floor - relief, floor + relief);
+        original.height += fitted - top;
+        original.f14 += fitted - top;
+        zone.columns[i] = original;
+    }
+}
+
+fn track_material(chapter: usize, at: [i32; 2], wheel_rut: bool) -> Block {
+    let base = [
+        [146, 120, 85, 1],
+        [202, 174, 122, 1],
+        [192, 203, 206, 1],
+        [132, 112, 74, 1],
+        [170, 150, 114, 1],
+        [119, 104, 99, 1],
+    ][chapter];
+    let noise = (at[0] * 3 + at[1] * 7).rem_euclid(9) as i16 - 4;
+    shade(base, noise - if wheel_rut { 10 } else { 0 })
+}
+
+/// Lay the surveyed approach before the outer wards. The first waypoint is at
+/// the preexisting gate or at the village road end. The last is native dry land.
+pub(super) fn driveway(
+    zone: &mut Zone,
+    d: &Dungeon,
+    plan: &Foundation,
+    native_props: usize,
+) -> usize {
+    let path = &plan.driveway;
+    if path.len() < 2 {
+        return native_props;
+    }
+    let [cx, cy] = d.center();
+    let [zx, zy] = [zone.x * 256 - cx, zone.y * 256 - cy];
+    let end = path[path.len() - 1];
+    let gate_floor = if d.chapter == 4 && super::village(d.chapter, d.slot, d.variant) {
+        path[0][2]
+    } else {
+        plan.floor_at(path[0][0], path[0][1])
+    }
+    .max(1);
+    let mut tiles = std::collections::BTreeMap::<(i32, i32), (i32, i32, i32)>::new();
+    // Select the nearest centerline for each column. Adjacent bends and zone
+    // edges use the same cross-section irrespective of generation order.
+    for pair in path.windows(2) {
+        let [x, y, z] = pair[0];
+        let [xx, yy, zz] = pair[1];
+        let n = (xx - x).abs().max((yy - y).abs()).max(1);
+        for k in 0..=n {
+            let px = x + (xx - x) * k / n;
+            let py = y + (yy - y) * k / n;
+            let height = (z as f32 + (zz - z) as f32 * k as f32 / n as f32).round() as i32;
+            if px + 8 < zx || px - 8 > zx + 255 || py + 8 < zy || py - 8 > zy + 255 {
+                continue;
+            }
+            for dy in -7i32..=7 {
+                for dx in -7i32..=7 {
+                    let at = (px + dx, py + dy);
+                    if at.0 < zx
+                        || at.0 > zx + 255
+                        || at.1 < zy
+                        || at.1 > zy + 255
+                        || at.1 > path[0][1]
+                    {
+                        continue;
+                    }
+                    let r = dx * dx + dy * dy;
+                    if r > 49 {
+                        continue;
+                    }
+                    let from_gate = (py - path[0][1]).abs();
+                    let meters = from_gate;
+                    tiles
+                        .entry(at)
+                        .and_modify(|old| {
+                            if r < old.0 {
+                                *old = (r, height, meters)
+                            }
+                        })
+                        .or_insert((r, height, meters));
+                }
+            }
+        }
+    }
+    if tiles.is_empty() {
+        return native_props;
+    }
+    let mut marks = vec![0u64; 1024];
+    let mut shifts = vec![0; 65536];
+    let mut built = false;
+    for ((x, y), (r, grade, from_gate)) in tiles {
+        let (wx, wy) = (cx + x, cy + y);
+        let native = terrain_surface(zone, wx, wy);
+        let col = zone.column(wx, wy);
+        let wet = col
+            .blocks
+            .iter()
+            .rposition(|b| b[3] & 31 == 2)
+            .map(|h| col.height + h as i32)
+            .filter(|&h| h > native)
+            .or_else(|| (native < 0).then_some(0));
+        let dist_to_end = (x - end[0]).abs().max((y - end[1]).abs());
+        let mut road = grade
+            .max(1)
+            .clamp(gate_floor - from_gate, gate_floor + from_gate);
+        if let Some(water) = wet {
+            road = road.max(water + 1);
+        }
+        // The final span eases into the real voxel heights rather than trusting
+        // the interpolated terrain survey for the last step onto countryside.
+        if wet.is_none() && dist_to_end < 20 {
+            road = native.clamp(road - (20 - dist_to_end), road + 20 - dist_to_end);
+        }
+        if from_gate == 0 && (x - path[0][0]).abs() <= 4 {
+            // The gate itself is the end of a finished walkable surface. The
+            // exterior tread meets that same floor across the entire opening.
+            road = gate_floor.max(wet.map_or(1, |h| h + 1));
+        }
+        let index = ((wx & 255) + 256 * (wy & 255)) as usize;
+        if r > 12 {
+            if wet.is_some() {
+                continue;
+            }
+            let shoulder = (r as f32).sqrt() as i32 - 3;
+            let blend = ((7. - (r as f32).sqrt()) / 4.).clamp(0., 1.);
+            let height = native + ((road - native) as f32 * blend).round() as i32;
+            let delta = (height - native).clamp(-12, 12);
+            if delta != 0 && shoulder > 0 {
+                let c = &mut zone.columns[index];
+                c.height += delta;
+                c.f14 += delta;
+                shifts[index] = delta;
+            }
+            continue;
+        }
+        let c = &mut zone.columns[index];
+        // Cross unavoidable water with a low timber deck. The space beneath it
+        // stays open, with a pair of supporting piles at six-block intervals.
+        if let Some(water) = wet {
+            c.height = c.height.min(native);
+            c.blocks.truncate((native - c.height + 1).max(0) as usize);
+            c.blocks
+                .resize((water + 1 - c.height).max(0) as usize, WATER_BLOCK);
+            c.blocks
+                .resize((road - c.height + 1) as usize, crate::zone::AIR_BLOCK);
+            if (7..=12).contains(&r) && y.rem_euclid(6) == 0 {
+                for h in native + 1..road {
+                    c.blocks[(h - c.height) as usize] = [104, 81, 57, 1];
+                }
+            }
+            c.blocks[(road - c.height) as usize] = if y.rem_euclid(4) == 0 {
+                [142, 109, 72, 1]
+            } else {
+                [172, 136, 90, 1]
+            };
+        } else {
+            c.height = c.height.min(road);
+            c.blocks
+                .resize((road - c.height + 1) as usize, [136, 118, 96, 1]);
+            c.blocks[(road - c.height) as usize] =
+                track_material(d.chapter, [x, y], r == 4 || r == 5);
+        }
+        marks[index / 64] |= 1 << (index % 64);
+        built = true;
+    }
+    if !built {
+        return native_props;
+    }
+    let n = zone
+        .campaign_site
+        .as_ref()
+        .map_or(zone.statics.len(), |s| s.native_statics);
+    contour::fit_native(zone, &marks, &shifts, native_props, n)
+}

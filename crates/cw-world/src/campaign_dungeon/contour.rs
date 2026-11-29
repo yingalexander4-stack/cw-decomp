@@ -2,7 +2,7 @@
 //! A house foundation, patrol ground or bridge deck must remain level while the
 //! ground in between follows the hillside.
 use super::{Builder, terrain_surface};
-use crate::zone::Column;
+use crate::zone::{Column, SpawnAi, Zone};
 
 #[derive(Clone, Copy)]
 pub(super) struct Lot {
@@ -55,7 +55,7 @@ impl Builder<'_> {
         native_props: usize,
         native_statics: usize,
         stations: &mut [[i32; 3]],
-    ) {
+    ) -> usize {
         let heights = lot_heights(&self.lots, &survey);
         let mut shifts = vec![0i32; 256 * 256];
         let mut ground_shifts = vec![0i32; 256 * 256];
@@ -99,66 +99,13 @@ impl Builder<'_> {
         for p in &mut self.zone.statics[native_statics..] {
             p.z += lift(p.x, p.y);
         }
-        // Native records outside actual construction retain their original trees,
-        // stones, positions and slot IDs. Move only objects displaced by a building
-        // or road onto surrounding undisturbed ground.
-        let clear = |x: i32, y: i32| {
-            (-2..=2).all(|dx| {
-                (-2..=2).all(|dy| {
-                    let (xx, yy) = (x + dx, y + dy);
-                    if !(2..254).contains(&xx) || !(2..254).contains(&yy) {
-                        return false;
-                    }
-                    let i = (xx + 256 * yy) as usize;
-                    marks[i / 64] & (1 << (i % 64)) == 0
-                })
-            })
-        };
-        let columns = &self.zone.columns;
-        let relocate = |x: &mut i64, y: &mut i64, z: &mut i64| {
-            let (xx, yy) = ((*x >> 16) as i32 & 255, (*y >> 16) as i32 & 255);
-            if clear(xx, yy) || xx.min(yy) < 4 || xx.max(yy) > 251 {
-                *z += i64::from(ground_shifts[(xx + 256 * yy) as usize]) << 16;
-                return;
-            }
-            for r in (3..252).step_by(3) {
-                for (dx, dy) in [(0, -r), (-r, 0), (r, 0), (0, r), (-r, -r), (r, r)] {
-                    let (px, py) = (xx + dx, yy + dy);
-                    if clear(px, py) {
-                        let c = &columns[(px + 256 * py) as usize];
-                        let top = c
-                            .blocks
-                            .iter()
-                            .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
-                            .map_or(c.height - 1, |i| c.height + i as i32);
-                        *x += i64::from(dx) << 16;
-                        *y += i64::from(dy) << 16;
-                        *z = i64::from(top.max(0) + 1) << 16;
-                        return;
-                    }
-                }
-            }
-        };
-        for p in &mut self.zone.statics[..native_statics] {
-            relocate(&mut p.x, &mut p.y, &mut p.z);
-        }
-        for p in &mut self.zone.spawns {
-            relocate(&mut p.x, &mut p.y, &mut p.z);
-        }
-        for p in &mut self.zone.items {
-            relocate(&mut p.x, &mut p.y, &mut p.z);
-        }
-        let mut index = 0;
-        self.zone.props.retain_mut(|p| {
-            let generated = index >= native_props;
-            index += 1;
-            if generated {
-                return true;
-            }
-            let (x, y) = ((p.x >> 16) as i32 & 255, (p.y >> 16) as i32 & 255);
-            p.z += i64::from(ground_shifts[(x + 256 * y) as usize]) << 16;
-            clear(x, y) || x.min(y) < 4 || x.max(y) > 251
-        });
+        fit_native(
+            self.zone,
+            marks,
+            &ground_shifts,
+            native_props,
+            native_statics,
+        )
     }
 
     /// Join the signposted map entrance to the first authored street, with a
@@ -175,6 +122,114 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// Preserve the native spawn and static slots used by saves and AI. Shift residents
+/// and their world-space schedules off construction, keeping every new home inside
+/// its original zone. Return the surviving native prop prefix for a later build pass.
+pub(super) fn fit_native(
+    zone: &mut Zone,
+    marks: &[u64],
+    ground_shifts: &[i32],
+    native_props: usize,
+    native_statics: usize,
+) -> usize {
+    let clear = |x: i32, y: i32| {
+        ((y - 2).max(0)..=(y + 2).min(255)).all(|yy| {
+            ((x - 2).max(0)..=(x + 2).min(255)).all(|xx| {
+                let i = (xx + 256 * yy) as usize;
+                marks[i / 64] & (1 << (i % 64)) == 0
+            })
+        })
+    };
+    let lift =
+        |x: i32, y: i32| i64::from(*ground_shifts.get((x + 256 * y) as usize).unwrap_or(&0)) << 16;
+    let home = [zone.x, zone.y];
+    let columns = &zone.columns;
+    let relocate = |x: &mut i64, y: &mut i64, z: &mut i64| {
+        // A native wanderer can have a route extending into a separate zone.
+        if [(*x >> 24) as i32, (*y >> 24) as i32] != home {
+            return;
+        }
+        let (xx, yy) = ((*x >> 16) as i32 & 255, (*y >> 16) as i32 & 255);
+        if clear(xx, yy) {
+            *z += lift(xx, yy);
+            return;
+        }
+        for r in (3..255).step_by(3) {
+            for (dx, dy) in [
+                (0, -r),
+                (-r, 0),
+                (r, 0),
+                (0, r),
+                (-r, -r),
+                (r, r),
+                (-r, r),
+                (r, -r),
+            ] {
+                let (px, py) = (xx + dx, yy + dy);
+                if !(2..254).contains(&px) || !(2..254).contains(&py) || !clear(px, py) {
+                    continue;
+                }
+                let c = &columns[(px + 256 * py) as usize];
+                let top = c
+                    .blocks
+                    .iter()
+                    .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
+                    .map_or(c.height - 1, |i| c.height + i as i32);
+                *x += i64::from(dx) << 16;
+                *y += i64::from(dy) << 16;
+                *z = i64::from(top.max(0) + 1) << 16;
+                return;
+            }
+        }
+    };
+    for s in &mut zone.statics[..native_statics] {
+        relocate(&mut s.x, &mut s.y, &mut s.z);
+    }
+    for s in &mut zone.spawns {
+        if super::actor_site(s.id()).is_some() {
+            continue;
+        }
+        relocate(&mut s.x, &mut s.y, &mut s.z);
+        match s.ai.as_mut() {
+            Some(
+                SpawnAi::Sentry { path }
+                | SpawnAi::Patrol { path }
+                | SpawnAi::DungeonFollower { path, .. }
+                | SpawnAi::Camp { path }
+                | SpawnAi::GroupLeader { path }
+                | SpawnAi::Wanderer { path }
+                | SpawnAi::WandererFollower { path, .. },
+            ) => {
+                for [x, y, z] in path {
+                    relocate(x, y, z);
+                }
+            }
+            Some(SpawnAi::Villager { schedule }) => {
+                for stop in schedule {
+                    let [x, y, z] = &mut stop.pos;
+                    relocate(x, y, z);
+                }
+            }
+            _ => {}
+        }
+    }
+    for item in &mut zone.items {
+        relocate(&mut item.x, &mut item.y, &mut item.z);
+    }
+    let generated = zone.props.len() - native_props;
+    let mut index = 0;
+    zone.props.retain_mut(|p| {
+        index += 1;
+        if index > native_props {
+            return true;
+        }
+        let (x, y) = ((p.x >> 16) as i32 & 255, (p.y >> 16) as i32 & 255);
+        p.z += lift(x, y);
+        clear(x, y)
+    });
+    zone.props.len() - generated
 }
 
 /// Distance available for a grade between foundations. A chain of touching houses
@@ -221,6 +276,63 @@ fn lot_heights(lots: &[Lot], survey: &impl Fn(i32, i32) -> i32) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn building_across_a_seam_moves_only_native_residents_within_their_home_zone() {
+        use crate::zone::{Prop, Spawn, Static};
+        let mut zone = Zone::new(4, 5);
+        let [x, y, z] = [(4 << 24) + 32768, (5 << 24) + (128 << 16) + 32768, 9 << 16];
+        let guard = super::super::guard_id(1, 0, 0, 0);
+        let road = Spawn {
+            x,
+            y,
+            z,
+            ai: Some(SpawnAi::Camp {
+                path: vec![[x, y, z]],
+            }),
+            ..Spawn::NEW
+        };
+        zone.spawns = vec![
+            road.clone(),
+            Spawn {
+                f38: [0, u32::MAX, 0, 0, guard as u32, (guard >> 32) as u32],
+                ..road
+            },
+        ];
+        let lamp = Static {
+            x,
+            y,
+            z,
+            ..Static::NEW
+        };
+        zone.statics = vec![lamp.clone(), lamp.clone()];
+        let prop = Prop {
+            x,
+            y,
+            z,
+            ..Prop::NEW
+        };
+        zone.props = vec![prop.clone(), prop.clone()];
+        let mut marks = vec![0; 1024];
+        marks[128 * 256 / 64] = 1;
+        assert_eq!(fit_native(&mut zone, &marks, &[], 1, 1), 0);
+        let spawn = &zone.spawns[0];
+        let moved = [spawn.x, spawn.y, spawn.z];
+        assert_ne!(moved, [x, y, z]);
+        assert_eq!(spawn.ai.as_ref().unwrap().walk_path().unwrap(), &[moved]);
+        assert!(zone.contains((spawn.x >> 16) as i32, (spawn.y >> 16) as i32));
+        assert_eq!(zone.spawns[1].id(), guard);
+        assert_eq!(
+            [zone.spawns[1].x, zone.spawns[1].y, zone.spawns[1].z],
+            [x, y, z]
+        );
+        assert_eq!(
+            [zone.statics[0].x, zone.statics[0].y, zone.statics[0].z],
+            moved
+        );
+        assert_eq!(zone.statics[1], lamp);
+        assert_eq!(zone.props, vec![prop]);
+    }
 
     #[test]
     fn separate_houses_follow_the_hill_and_connected_water_stays_level() {

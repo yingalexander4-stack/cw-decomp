@@ -1,5 +1,8 @@
 //! Furnish the edges of an encounter according to what the room or work site is used for.
 //! The centre and door approaches belong to the patrols and the party.
+mod landmarks;
+mod scenes;
+
 use super::Builder;
 use crate::surface::Block;
 use crate::zone::Static;
@@ -20,6 +23,9 @@ enum Joinery {
     Cart,
     Vat,
     Chart,
+    Relief,
+    Tableau(scenes::Tableau),
+    Landmark(landmarks::Feature),
 }
 
 const BED: Object = Object::Native(0x13, [2., 3., 1.]);
@@ -34,7 +40,7 @@ const BARREL: Object = Object::Native(0x18, [2., 2., 2.]);
 const CRATE: Object = Object::Native(0x19, [1.8; 3]);
 const OPEN_CRATE: Object = Object::Native(0x1a, [2.1, 2.1, 1.05]);
 const SACK: Object = Object::Native(0x1b, [1.5, 1.5, 1.4]);
-const URN: Object = Object::Native(0x3b, [1.4, 1.4, 1.8]);
+const FLOWER_VASE: Object = Object::Native(0x3b, [1.4, 1.4, 1.8]);
 const FLOWERS: Object = Object::Native(0x2f, [3., 1., 1.2]);
 const MARKET: Object = Object::Native(0x15, [3.5, 2., 3.]);
 const MAT: Object = Object::Native(0x45, [2., 3., 0.1]);
@@ -104,22 +110,22 @@ impl Group {
             RoadCamp => &[(MAT, -2, 0), (MAT, 2, 0), (SACK, 0, -1)],
             Yard => &[(WORKBENCH, -2, 0), (BARREL, 0, 0), (OPEN_CRATE, 3, 0)],
             Market => &[(MARKET, -1, 0), (SACK, 2, 0), (OPEN_CRATE, 3, 2)],
-            Garden => &[(FLOWERS, -2, 0), (BENCH, 2, 0), (URN, 4, 1)],
+            Garden => &[(FLOWERS, -2, 0), (BENCH, 2, 0), (FLOWER_VASE, 4, 1)],
             Weaving => &[(LOOM, -2, 0), (WHEEL, 1, 0), (SACK, 3, 1)],
             Votive => &[
-                (URN, -3, 0),
+                (Object::Built(Joinery::Relief), -3, 0),
                 (Object::Native(0x0d, [3., 2., 1.]), 0, 0),
-                (URN, 3, 0),
+                (Object::Built(Joinery::Relief), 3, 0),
             ],
             Sepulchre => &[
                 (Object::Built(Joinery::Sarcophagus), 0, 0),
-                (URN, -4, 0),
-                (URN, 4, 0),
+                (Object::Built(Joinery::Relief), -4, 0),
+                (Object::Built(Joinery::Relief), 4, 0),
             ],
             Audience => &[
                 (Object::Built(Joinery::Throne), 0, 0),
-                (URN, -4, 0),
-                (URN, 4, 0),
+                (Object::Built(Joinery::Relief), -4, 0),
+                (Object::Built(Joinery::Relief), 4, 0),
             ],
             Excavation => &[
                 (Object::Built(Joinery::Cart), 0, 0),
@@ -250,6 +256,10 @@ impl Object {
     fn size(self) -> [f32; 3] {
         match self {
             Self::Native(_, size) => size,
+            Self::Built(Joinery::Tableau(v)) => v.size(),
+            Self::Built(Joinery::Landmark(landmarks::Feature::Drum)) => [9., 3., 6.],
+            Self::Built(Joinery::Landmark(_)) => [11., 3., 6.],
+            Self::Built(Joinery::Relief) => [1., 1., 3.],
             Self::Built(Joinery::Throne) => [3., 3., 5.],
             Self::Built(Joinery::Chart | Joinery::Sarcophagus | Joinery::Cart) => [5., 3., 3.],
             Self::Built(Joinery::Rack) => [5., 1., 4.],
@@ -285,6 +295,13 @@ fn joinery(b: &mut Builder<'_>, form: Joinery, [x, y, z]: [i32; 3], yaw: i32, si
         );
     };
     match form {
+        Joinery::Tableau(v) => scenes::assemble(v, &mut box_at, site, stone, cloth),
+        Joinery::Landmark(v) => landmarks::build(v, &mut box_at, stone, cloth),
+        Joinery::Relief => {
+            box_at(0, 0, 0, 0, 0, 0, stone);
+            box_at(0, 0, 1, 0, 0, 1, BRASS);
+            box_at(0, 0, 2, 0, 0, 2, cloth);
+        }
         Joinery::Chart => {
             for xx in [-2, 2] {
                 for yy in [-1, 1] {
@@ -380,18 +397,29 @@ fn fits(
 }
 
 fn physically_fits(b: &Builder<'_>, [x, y, z]: [i32; 3], obj: Object, yaw: i32) -> bool {
-    let size = obj.size();
+    clear_volume(b, [x, y, z], obj.size(), yaw)
+}
+
+pub(super) fn clear_volume(b: &Builder<'_>, [x, y, z]: [i32; 3], size: [f32; 3], yaw: i32) -> bool {
+    zone_fits(b.zone, [b.x + x, b.y + y, b.floor + z], size, yaw)
+}
+
+pub(super) fn zone_fits(
+    zone: &crate::zone::Zone,
+    [wx, wy, wz]: [i32; 3],
+    size: [f32; 3],
+    yaw: i32,
+) -> bool {
     let [hx, hy] = half_size(size, yaw);
     let [rx, ry] = [hx, hy].map(|h| (h + 0.499).floor() as i32);
     let height = size[2].ceil() as i32;
-    let (wx, wy, wz) = (b.x + x, b.y + y, b.floor + z);
-    if !b.zone.contains(wx - rx, wy - ry) || !b.zone.contains(wx + rx, wy + ry) {
+    if !zone.contains(wx - rx, wy - ry) || !zone.contains(wx + rx, wy + ry) {
         return false;
     }
     for xx in wx - rx..=wx + rx {
         for yy in wy - ry..=wy + ry {
-            if matches!(b.zone.block(xx, yy, wz - 1)[3] & 31, 0 | 2)
-                || (wz..wz + height).any(|h| b.zone.block(xx, yy, h)[3] & 31 != 0)
+            if matches!(zone.block(xx, yy, wz - 1)[3] & 31, 0 | 2)
+                || (wz..wz + height).any(|h| zone.block(xx, yy, h)[3] & 31 != 0)
             {
                 return false;
             }
@@ -399,7 +427,7 @@ fn physically_fits(b: &Builder<'_>, [x, y, z]: [i32; 3], obj: Object, yaw: i32) 
     }
     let x = (i64::from(wx) << 16) + 32768;
     let y = (i64::from(wy) << 16) + 32768;
-    !b.zone.statics.iter().any(|s| {
+    !zone.statics.iter().any(|s| {
         let [a, c] = half_size(s.scale, s.rotation);
         s.z < (i64::from(wz) << 16) + (size[2] * 65536.) as i64
             && s.z + (s.scale[2] * 65536.) as i64 > i64::from(wz) << 16
@@ -434,6 +462,7 @@ pub(super) fn furnish_home(
     site: usize,
     house: usize,
 ) {
+    b.light_home([x, y, z]);
     let pieces: &[(Object, i32, i32)] = match (site, house % 3) {
         (_, 0) => &[
             (BED, -3, 1),
@@ -459,48 +488,6 @@ pub(super) fn furnish_home(
     }
 }
 
-/// Attach lit Alpha sconces only to standing masonry or timber, as the native dungeon does.
-fn wall_lights(
-    b: &mut Builder<'_>,
-    center: [i32; 3],
-    radii: [i32; 2],
-    room: usize,
-    variant: usize,
-) {
-    let mut rng = cw_math::rand::MsvcRand::new((room + 31 * variant) as u32);
-    let mut mounted = 0;
-    for step in 0..4 {
-        let side = (room + variant + 3 * step) % 4;
-        let yaw = (side as i32 + 1) % 4;
-        let t = if step % 2 == 0 { -8 } else { 8 };
-        let r = radii[side % 2];
-        let [wx, wy] = rot(t, -r, yaw);
-        let [x, y] = rot(t, 1 - r, yaw);
-        let h = b.floor + center[2] + 4;
-        let (cx, cy) = (b.x + center[0], b.y + center[1]);
-        if matches!(b.zone.block(cx + wx, cy + wy, h)[3] & 31, 0 | 2)
-            || b.zone.block(cx + x, cy + y, h)[3] & 31 != 0
-        {
-            continue;
-        }
-        let pos = [
-            (i64::from(cx + x) << 16) + 32768,
-            (i64::from(cy + y) << 16) + 32768,
-            i64::from(h) << 16,
-        ];
-        b.zone.props.push(crate::dungeon::wall_light(
-            &mut rng,
-            5,
-            pos,
-            (yaw * 90) as f32,
-        ));
-        mounted += 1;
-        if mounted == 2 {
-            break;
-        }
-    }
-}
-
 pub(super) fn furnish(
     b: &mut Builder<'_>,
     site: usize,
@@ -512,9 +499,6 @@ pub(super) fn furnish(
     boss: bool,
 ) {
     let enclosed = super::halls::enclosed(site, variant, room);
-    if enclosed {
-        wall_lights(b, center, radii, room, variant);
-    }
     let groups = activity(site, variant, room, enclosed, boss);
     let [cx, cy, floor] = center;
     let village = super::village(site / 3, site % 3, variant);
@@ -533,6 +517,10 @@ pub(super) fn furnish(
     } else {
         vec![(center, [14, 13])]
     };
+    let featured = landmarks::featured(site, variant, room);
+    if featured {
+        landmarks::furnish(b, site, variant, center, radii, doors, &clear);
+    }
     let mut occupied = [false; 8];
     for (g, group) in groups.iter().enumerate() {
         for attempt in 0..8 {
@@ -581,11 +569,17 @@ pub(super) fn furnish(
             }
         }
     }
+    scenes::dress(
+        b, site, variant, room, center, radii, doors, boss, &groups, &clear,
+    );
+    if featured {
+        landmarks::paving(b, site, variant, center);
+    }
     if village && !occupied.contains(&true) {
         // A small raised dais might support nothing at the usual eighteen-block
         // outer edge. Look farther inward for a symmetric pair of local fittings.
         let obj = match site {
-            4 => URN,
+            4 => Object::Built(Joinery::Relief),
             15 => ANVIL,
             12 | 13 => BARREL,
             _ => OPEN_CRATE,

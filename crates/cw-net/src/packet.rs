@@ -12,7 +12,7 @@ use crate::entity::{ENTITY_SIZE, EntityData};
 
 /// A legacy-compatible system chat line sent before Seed. A stock client can
 /// display the announcement; a campaign client uses it to select the matching terrain.
-pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v5).";
+pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v6).";
 
 /// Packet ids, both directions (`receiveLoop` jump table `0x0042671c`; send sites in `sendLoop`
 /// and `acceptLoop`).
@@ -36,7 +36,7 @@ pub mod id {
     /// Sent only after a peer explicitly requests expedition snapshots.
     pub const DUNGEON_ACCESS: u32 = u32::from_le_bytes(*b"DGAT");
     /// Replies are private to peers that explicitly opt in to dragon travel.
-    pub const DRAGON_TRAVEL: u32 = u32::from_le_bytes(*b"DTR1");
+    pub const DRAGON_TRAVEL: u32 = u32::from_le_bytes(*b"DTR2");
     pub const CAMPAIGN_STATE: u32 = u32::from_le_bytes(*b"QST1");
 }
 
@@ -79,16 +79,19 @@ impl Interact {
     /// the signature and starts sending expedition progress and room visits.
     pub fn campaign_subscription() -> Self {
         let mut request = Self::default();
-        request.0[0x124..0x128].copy_from_slice(b"QST5");
+        request.0[0x124..0x128].copy_from_slice(b"QST6");
         request.0[0x128] = 0xff;
         request
     }
 
     pub fn requests_campaign(&self) -> bool {
-        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST5"
+        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST6"
     }
 }
-/// A destination is a campaign slot, never client-provided world coordinates.
+/// A distinct wire value leaves malformed dungeon slots distinguishable from inns.
+pub const DRAGON_INN_SLOT: u8 = 0xfe;
+
+/// A destination is a campaign landmark, never client-provided world coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DragonTravelRequest {
     pub seed: i32,
@@ -99,7 +102,7 @@ pub struct DragonTravelRequest {
 
 impl DragonTravelRequest {
     pub fn valid(self) -> bool {
-        self.nonce != 0 && self.chapter < 6 && self.slot < 3
+        self.nonce != 0 && self.chapter < 6 && (self.slot < 3 || self.slot == DRAGON_INN_SLOT)
     }
 
     fn encode(self, b: &mut [u8]) {
@@ -123,10 +126,11 @@ impl DragonTravelRequest {
 pub enum DragonTravelReply {
     Available(i32),
     Decision(DragonTravelRequest, bool),
+    InnLanding(DragonTravelRequest, [i64; 3]),
 }
 
 impl DragonTravelReply {
-    pub const SIZE: usize = 15;
+    pub const SIZE: usize = 39;
     pub fn encode(self) -> [u8; Self::SIZE] {
         let mut b = [0; Self::SIZE];
         match self {
@@ -134,6 +138,13 @@ impl DragonTravelReply {
             Self::Decision(r, approved) => {
                 r.encode(&mut b);
                 b[14] = if approved { 1 } else { 2 };
+            }
+            Self::InnLanding(r, pos) => {
+                r.encode(&mut b);
+                b[14] = 3;
+                for (i, v) in pos.iter().enumerate() {
+                    b[15 + 8 * i..23 + 8 * i].copy_from_slice(&v.to_le_bytes());
+                }
             }
         }
         b
@@ -143,7 +154,12 @@ impl DragonTravelReply {
         let r = DragonTravelRequest::decode(b);
         match b[14] {
             0 if b[4..14] == [0; 10] => Some(Self::Available(r.seed)),
-            1 | 2 if r.valid() => Some(Self::Decision(r, b[14] == 1)),
+            1 if r.valid() && r.slot < 3 => Some(Self::Decision(r, true)),
+            2 if r.valid() => Some(Self::Decision(r, false)),
+            3 if r.valid() && r.slot == DRAGON_INN_SLOT => {
+                let pos = std::array::from_fn(|i| i64::from_le_bytes(b[15 + 8 * i..23 + 8 * i].try_into().unwrap()));
+                Some(Self::InnLanding(r, pos))
+            }
             _ => None,
         }
     }
@@ -154,24 +170,24 @@ impl Interact {
     /// ignore this extra capability and send their ordinary snapshots.
     pub fn expedition_with_dragon_travel() -> Self {
         let mut request = Self::campaign_subscription();
-        request.0[0x120..0x124].copy_from_slice(b"DTR1");
+        request.0[0x120..0x124].copy_from_slice(b"DTR2");
         request
     }
 
     pub fn offers_dragon_travel(&self) -> bool {
-        self.requests_campaign() && self.0[0x120..0x124] == *b"DTR1"
+        self.requests_campaign() && self.0[0x120..0x124] == *b"DTR2"
     }
 
     pub fn dragon_travel(destination: DragonTravelRequest) -> Self {
         let mut request = Self::default();
         destination.encode(&mut request.0[..14]);
-        request.0[0x124..0x128].copy_from_slice(b"DTR1");
+        request.0[0x124..0x128].copy_from_slice(b"DTR2");
         request.0[0x128] = 0xff;
         request
     }
 
     pub fn travel_destination(&self) -> Option<DragonTravelRequest> {
-        (self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"DTR1")
+        (self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"DTR2")
             .then(|| DragonTravelRequest::decode(&self.0[..14]))
     }
 }
@@ -768,6 +784,7 @@ mod tests {
             DragonTravelReply::Available(-17),
             DragonTravelReply::Decision(request, true),
             DragonTravelReply::Decision(request, false),
+            DragonTravelReply::InnLanding(DragonTravelRequest { slot: DRAGON_INN_SLOT, ..request }, [-1, 500 << 16, 37 << 16]),
         ] {
             let frame = ServerPacket::DragonTravel(reply).to_bytes();
             assert_eq!(&frame[..4], &id::DRAGON_TRAVEL.to_le_bytes());

@@ -3,8 +3,12 @@
 
 mod siting;
 mod towns;
-pub(crate) use siting::{foundation, SHOULDER};
+pub(crate) use siting::{Foundation, foundation, moved_sites, SHOULDER};
 pub(crate) use towns::FrontierTown;
+
+pub(crate) fn landing_banks(seed: i32) -> [Option<[i32; 2]>; 2] {
+    siting::with_atlas(seed, |a| a.landing_banks)
+}
 
 pub(crate) fn frontier_towns(seed: i32) -> [Option<FrontierTown>; 5] {
     siting::with_atlas(seed, |a| a.towns)
@@ -262,7 +266,7 @@ pub const fn legacy_arena(chapter: usize) -> [i32; 2] {
     ][chapter]
 }
 
-const fn mix(mut n: u32) -> u32 {
+pub(crate) const fn mix(mut n: u32) -> u32 {
     n ^= n >> 16;
     n = n.wrapping_mul(0x7feb352d);
     n ^= n >> 15;
@@ -500,6 +504,19 @@ pub fn dungeon_at(seed: i32, zx: i32, zy: i32) -> Option<(usize, usize)> {
     })
 }
 
+/// A settlement can occupy neighboring native zones in addition to its central pin.
+pub fn village_shard_at(seed: i32, zx: i32, zy: i32) -> Option<(usize, usize)> {
+    let plan = siting::foundation(seed, zx, zy)?;
+    if plan.half_size == plan.reserved_half_size {
+        return None;
+    }
+    let [x, y] = plan.zone;
+    let [w, h] = plan.reserved_half_size;
+    ((zx - x).abs() * 256 <= w + 127 && (zy - y).abs() * 256 <= h + 127)
+        .then(|| dungeon_at(seed, x, y))
+        .flatten()
+}
+
 pub fn chapter_for_inn(seed: i32, pos: [i64; 3]) -> Option<usize> {
     let [rx, ry] = biome_region_at((pos[0] >> 16) as i32, (pos[1] >> 16) as i32);
     let i = chapter_for_region(seed, rx, ry)?;
@@ -524,6 +541,7 @@ pub(crate) struct Shores {
     sites: [([i32; 2], i32); 2],
     anchorage: [i32; 2],
     pub(crate) frontier_harbour: Option<[i32; 2]>,
+    pub(crate) landing_banks: [Option<[i32; 2]>; 2],
 }
 
 impl Shores {
@@ -533,6 +551,7 @@ impl Shores {
             region: region(seed, 4),
             anchorage: ch.dungeons[1].center(),
             frontier_harbour: None,
+            landing_banks: [None; 2],
             sites: [
                 (ch.hub, 310),
                 (ch.arena, 50),
@@ -568,6 +587,20 @@ impl Shores {
             let dist = ((dx * dx + dy * dy) as f32).sqrt();
             let shore = 7.0 + (radius as f32 - dist) * 0.42;
             height = height.max(shore.min(9.0));
+        }
+        for [cx, cy] in self.landing_banks.into_iter().flatten() {
+            let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
+            if dx > 174 || dy > 235 {
+                continue;
+            }
+            // A sandy, elongated bank around the mouth of the lane. The two ends
+            // taper into the sea and native heights resume before the next inlet.
+            let distance = f64::from(dx * dx + (dy - 46).max(0).pow(2)).sqrt() as f32;
+            if distance < 160.0 {
+                let beach = 7.0 - distance * 0.30;
+                let t = ((160.0 - distance) / 64.0).clamp(0.0, 1.0);
+                height += (beach - height).max(0.0) * (t * t * (3.0 - 2.0 * t));
+            }
         }
         height
     }

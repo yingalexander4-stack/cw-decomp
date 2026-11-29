@@ -237,6 +237,106 @@ fn temple_gate(b: &mut Builder<'_>) {
     }
 }
 
+/// Open trading ground in the middle of the spice quarter. The four alleys
+/// enter between stall rows. Bales, fruit, glazed wares and spices occupy
+/// different counters, with space behind each one for the merchant.
+fn grand_bazaar(b: &mut Builder<'_>) {
+    for x in 32i32..=98 {
+        for y in -90i32..=-34 {
+            if (x <= 35 || x >= 95) && (y <= -88 || y >= -36) {
+                continue;
+            }
+            let inset = (x - 32).min(98 - x).min(y + 90).min(-34 - y);
+            let dye = if inset == 2 {
+                OCHRE
+            } else if inset == 3 {
+                RED
+            } else {
+                shade(
+                    PAVING,
+                    ((x.div_euclid(3) + y.div_euclid(5)).rem_euclid(5) - 2) as i16,
+                )
+            };
+            b.put(x, y, 0, dye);
+        }
+    }
+    for (row, (y, side)) in [(-84, 1), (-40, -1)].into_iter().enumerate() {
+        for (i, x) in [42, 55, 74, 88].into_iter().enumerate() {
+            b.level_lot([x, y], [5, 4]);
+            let cloth = [RED, BLUE, TEAL, OCHRE][(i + row) % 4];
+            for u in [-4, 4] {
+                for v in [-2, 2] {
+                    b.slab([x + u, y + v, 1], [x + u, y + v, 8], TIMBER);
+                }
+            }
+            for u in -5i32..=5 {
+                for v in -3i32..=3 {
+                    let h = 8 + (3 - v.abs()) / 2;
+                    b.put(
+                        x + u,
+                        y + v,
+                        h,
+                        if (u + 5) / 2 % 2 == 0 { cloth } else { STUCCO },
+                    );
+                }
+            }
+            let front = y + side * 2;
+            b.slab([x - 4, front, 1], [x + 4, front, 2], TIMBER);
+            for (t, u) in [-3, 0, 3].into_iter().enumerate() {
+                let ware = match (i + row) % 4 {
+                    0 => [OCHRE, RED, TEAL][t],
+                    1 => [RED, [118, 153, 79, 1], GOLD][t],
+                    2 => [BLUE, STUCCO, TEAL][t],
+                    _ => [GOLD, INK, RED][t],
+                };
+                b.slab([x + u - 1, front, 3], [x + u + 1, front, 3], ware);
+                if (i + row) % 4 == 2 || t == 1 {
+                    b.put(x + u, front, 4, ware);
+                }
+            }
+        }
+    }
+    // Pennants mark the open crossing, visible from all approaches; the lowest
+    // cloth sits above even the tallest patrol. The west entrance carries the
+    // public weigh scales under a blue and gilt sign.
+    for x in [36, 93] {
+        for y in [-78, -46] {
+            b.level_lot([x, y], [1, 1]);
+            b.slab([x, y, 1], [x, y, 15], TIMBER);
+            b.put(x, y, 16, GOLD);
+        }
+    }
+    for y in [-78, -46] {
+        for x in 36i32..=93 {
+            let z = 13 + (x - 65).abs() / 11;
+            b.put(x, y, z, GOLD);
+            if (x - 36).rem_euclid(5) < 3 {
+                b.put(
+                    x,
+                    y,
+                    z - 1,
+                    [TEAL, RED, OCHRE, BLUE][((x - 36) / 5) as usize % 4],
+                );
+            }
+            if (x - 36).rem_euclid(5) == 1 {
+                b.put(
+                    x,
+                    y,
+                    z - 2,
+                    [TEAL, RED, OCHRE, BLUE][((x - 36) / 5) as usize % 4],
+                );
+            }
+        }
+    }
+    for y in [-70, -54] {
+        b.slab([34, y, 1], [35, y + 1, 11], shade(PAVING, -12));
+    }
+    b.slab([34, -70, 11], [35, -53, 12], TEAL);
+    b.slab([33, -65, 12], [33, -59, 14], GOLD);
+    b.slab([33, -64, 13], [33, -60, 13], INK);
+    b.slab([33, -62, 13], [33, -62, 15], GOLD);
+}
+
 pub(super) fn build(b: &mut Builder<'_>) {
     // Formal approaches meet at the audience mosaic. The lanes in each quarter
     // take shorter paths between trades, with multiple exits to the avenues.
@@ -333,11 +433,7 @@ pub(super) fn build(b: &mut Builder<'_>) {
                 (57, -103, 8, 7, 2),
                 (86, -96, 9, 8, 2),
                 (19, -73, 7, 7, 2),
-                (49, -78, 6, 7, 1),
-                (90, -73, 7, 6, 2),
                 (20, -41, 7, 8, 2),
-                (50, -40, 7, 7, 2),
-                (91, -42, 8, 6, 0),
                 (48, -13, 7, 5, 2),
                 (105, -10, 7, 5, 3),
             ],
@@ -377,6 +473,7 @@ pub(super) fn build(b: &mut Builder<'_>) {
             building(b, [x, y], [rx, ry], facing, district, index);
         }
     }
+    grand_bazaar(b);
     dye_yard(b);
     temple_gate(b);
     // From the hill road, gold and teal towers frame the empty centre of the mosaic.

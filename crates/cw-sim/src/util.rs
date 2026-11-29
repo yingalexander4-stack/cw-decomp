@@ -432,8 +432,11 @@ pub(crate) fn alert_allies(entities: &BTreeMap<i64, EntityData>, states: &mut BT
     let Some(att) = entities.get(&attacker) else { return };
     let tpos = entities.get(&target).map(pos_of).unwrap_or([0; 3]);
     let pack = cw_world::campaign_dungeon::guard_pack(target);
+    let household = cw_world::campaign_dungeon::guardian_room_site(target);
     for (id, c) in entities {
-        if cw_world::campaign_dungeon::guard_pack(*id) != pack {
+        if cw_world::campaign_dungeon::guard_pack(*id) != pack
+            || cw_world::campaign_dungeon::guardian_room_site(*id) != household
+        {
             continue;
         }
         if *id == attacker || *id == target || !is_hostile(c, att) {

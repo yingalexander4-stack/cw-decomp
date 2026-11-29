@@ -114,6 +114,7 @@ pub(super) fn village_stations(
     b: &mut Builder<'_>,
     chapter: usize,
     slot: usize,
+    variant: usize,
     anchors: &[[i32; 3]],
 ) -> Vec<Hall> {
     for (room, &[cx, cy, z]) in anchors.iter().enumerate() {
@@ -122,20 +123,20 @@ pub(super) fn village_stations(
             continue;
         }
         for member in 0..guard_count(chapter, slot, room) {
-            let (pack, [dx, dy]) = super::formation(chapter, slot, room, member);
+            let (_, [dx, dy]) = super::formation(chapter, slot, room, member);
             let start = [cx + dx, cy + dy];
-            if pack != 2 {
+            let Some(circuit) = super::patrol_circuit(chapter, slot, variant, room, member) else {
                 b.floor_lane(&[start], z, z);
                 continue;
-            }
-            for n in 0..super::CIRCUIT.len() {
-                let a = super::CIRCUIT[n];
-                let c = super::CIRCUIT[(n + 1) % super::CIRCUIT.len()];
+            };
+            for n in 0..circuit.len() {
+                let a = circuit[n];
+                let c = circuit[(n + 1) % circuit.len()];
                 let steps = (c[0] - a[0]).abs().max((c[1] - a[1]).abs()).max(1);
                 let lane: Vec<_> = (0..=steps)
                     .map(|k| {
                         std::array::from_fn(|axis| {
-                            start[axis] + a[axis] - super::CIRCUIT[0][axis]
+                            start[axis] + a[axis]
                                 + (c[axis] - a[axis]) * k / steps
                         })
                     })
@@ -288,9 +289,10 @@ impl Builder<'_> {
         }
     }
 
-    pub(super) fn link_halls(&mut self, halls: &mut [Hall], entry: [i32; 3]) -> Vec<[i32; 2]> {
-        let mut entrance_path = Vec::new();
-        let mut reserved = vec![false; 65536];
+    fn lay_hall_link(
+        &mut self, halls: &mut [Hall], from: Option<usize>, to: usize, entry_z: i32,
+        (source, destination, route): (Option<usize>, usize, Vec<[i32; 2]>), used: &mut [bool],
+    ) -> Vec<[i32; 2]> {
         let reserve = |used: &mut [bool], path: &[[i32; 2]]| {
             for &[x, y] in path {
                 for dx in -5..=5 {
@@ -303,36 +305,54 @@ impl Builder<'_> {
                 }
             }
         };
+        let z0 = from.map_or(entry_z, |j| halls[j].center[2]);
+        let z1 = halls[to].center[2];
+        self.floor_lane(&route, z0, z1);
+        self.light_passage(&route, z0, z1);
+        reserve(used, &route);
+        let mut open_door = |room: usize, face: usize| {
+            halls[room].doors[face] = true;
+            let [x, y] = halls[room].stub(face);
+            let [dx, dy] = DIRS[face];
+            let landing: Vec<_> = (0..=STUB + 1).map(|k| [x - k * dx, y - k * dy]).collect();
+            self.floor_lane(&landing, halls[room].center[2], halls[room].center[2]);
+            reserve(used, &landing);
+            landing
+        };
+        if let (Some(room), Some(face)) = (from, source) {
+            open_door(room, face);
+        }
+        let landing = open_door(to, destination);
+        if from.is_none() {
+            let mut entry_route = route;
+            entry_route.extend(landing.into_iter().skip(1));
+            return entry_route;
+        }
+        Vec::new()
+    }
+
+    pub(super) fn link_halls(&mut self, halls: &mut [Hall], entry: [i32; 3]) -> Vec<[i32; 2]> {
+        let mut used = vec![false; 65536];
+        let mut entrance_path = Vec::new();
+        let boss = halls.len() - 1;
+        let junction = crate::dungeon_access::required_room_visits(boss).saturating_sub(1);
         for i in 0..halls.len() {
-            let from = i.checked_sub(1);
-            let (source, face, route) = connect(self, halls, from, i, entry, &reserved, true)
-                .or_else(|| connect(self, halls, from, i, entry, &reserved, false))
-                .expect("authored room must have an accessible door");
-            let z = from.map_or(entry[2], |j| halls[j].center[2]);
-            self.floor_lane(&route, z, halls[i].center[2]);
-            reserve(&mut reserved, &route);
-            if i == 0 {
-                entrance_path = route;
-                let p = halls[0].stub(face);
-                entrance_path.extend(
-                    (1..=STUB + 1).map(|k| [p[0] - k * DIRS[face][0], p[1] - k * DIRS[face][1]]),
-                );
+            let previous = i.checked_sub(1);
+            // At a suitable junction the remaining wing becomes an optional detour.
+            if i == boss && junction + 1 < boss
+                && let Some(link) = connect(self, halls, Some(junction), i, entry, &used, true)
+            {
+                self.lay_hall_link(halls, Some(junction), i, entry[2], link, &mut used);
+                if let Some(link) = connect(self, halls, previous, i, entry, &used, true) {
+                    self.lay_hall_link(halls, previous, i, entry[2], link, &mut used);
+                }
+            } else {
+                let link = connect(self, halls, previous, i, entry, &used, true)
+                    .or_else(|| connect(self, halls, previous, i, entry, &used, false))
+                    .expect("authored room must have an accessible door");
+                let path = self.lay_hall_link(halls, previous, i, entry[2], link, &mut used);
+                if i == 0 { entrance_path = path; }
             }
-            let mut landing = |h: Hall, side: usize| {
-                let p = h.stub(side);
-                let inward = DIRS[side];
-                let lane: Vec<_> = (0..=STUB + 1)
-                    .map(|k| [p[0] - k * inward[0], p[1] - k * inward[1]])
-                    .collect();
-                self.floor_lane(&lane, h.center[2], h.center[2]);
-                reserve(&mut reserved, &lane);
-            };
-            if let (Some(j), Some(s)) = (from, source) {
-                halls[j].doors[s] = true;
-                landing(halls[j], s);
-            }
-            halls[i].doors[face] = true;
-            landing(halls[i], face);
         }
         entrance_path
     }
@@ -473,5 +493,6 @@ impl Builder<'_> {
             hall.doors,
             boss,
         );
+        self.light_room(hall, enclosed(site, variant, room), super::village(site / 3, site % 3, variant), room);
     }
 }

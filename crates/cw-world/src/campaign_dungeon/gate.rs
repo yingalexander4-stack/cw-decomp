@@ -16,9 +16,10 @@ pub struct SiteGeometry {
     pub gate_center: [i32; 3],
     rooms: Vec<[i32; 3]>,
     pub(super) radii: Vec<[i32; 2]>,
-    footprint: Vec<u64>,
+    pub(super) footprint: Vec<u64>,
     open: bool,
-    pub(super) village: bool,
+    /// This shard belongs to an open settlement with a chief in the central square.
+    pub village: bool,
 }
 
 impl SiteGeometry {
@@ -33,6 +34,30 @@ impl SiteGeometry {
             && (cx - RADIUS..=cx + RADIUS).contains(&x)
             && (cy - RADIUS..=cy + RADIUS).contains(&y)
             && (floor..=floor + HEIGHT).contains(&z)
+    }
+}
+
+pub(super) fn record_outskirts(
+    zone: &mut Zone,
+    site: (usize, usize),
+    marked: Vec<u64>,
+    native_statics: usize,
+) {
+    if let Some(g) = zone.campaign_site.as_mut() {
+        for (old, more) in g.footprint.iter_mut().zip(marked) {
+            *old |= more;
+        }
+    } else if marked.iter().any(|&bits| bits != 0) {
+        zone.campaign_site = Some(Box::new(SiteGeometry {
+            site,
+            native_statics,
+            footprint: marked,
+            open: true,
+            village: true,
+            rooms: Vec::new(),
+            radii: Vec::new(),
+            gate_center: [0; 3],
+        }));
     }
 }
 

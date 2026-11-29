@@ -180,7 +180,7 @@ pub struct NetWorld {
     travel_seed: Option<i32>,
     travel_nonce: u64,
     pending_travel: Option<DragonTravelRequest>,
-    travel_reply: Option<(usize, usize, bool)>,
+    travel_reply: Option<DragonTravelReply>,
     pub remote_access: Option<cw_world::dungeon_access::DungeonAccess>,
     pub remote_campaign: Option<cw_world::campaign_progress::Progress>,
     /// Set by a successful join (0x0047040e..0x0047053d): the controller clears every loaded
@@ -198,7 +198,7 @@ impl NetWorld {
             || self.travel_seed != Some(seed)
             || self.world_request.is_some()
             || chapter >= 6
-            || slot >= 3
+            || (slot >= 3 && slot != usize::from(packet::DRAGON_INN_SLOT))
         {
             return false;
         }
@@ -215,7 +215,7 @@ impl NetWorld {
         true
     }
 
-    pub fn take_dragon_travel_reply(&mut self) -> Option<(usize, usize, bool)> {
+    pub fn take_dragon_travel_reply(&mut self) -> Option<DragonTravelReply> {
         self.travel_reply.take()
     }
 
@@ -233,14 +233,14 @@ impl NetWorld {
             DragonTravelReply::Available(seed) if self.travel_seed == Some(seed) => {
                 self.dragon_travel_supported = true;
             }
-            DragonTravelReply::Decision(r, approved)
+            DragonTravelReply::Decision(r, _) | DragonTravelReply::InnLanding(r, _)
                 if self.dragon_travel_supported
                     && self.pending_travel == Some(r)
                     && self.travel_seed == Some(r.seed)
                     && self.world_seed as i32 == r.seed =>
             {
                 self.pending_travel = None;
-                self.travel_reply = Some((usize::from(r.chapter), usize::from(r.slot), approved));
+                self.travel_reply = Some(reply);
             }
             _ => {}
         }
@@ -1203,12 +1203,22 @@ mod tests {
         )));
         assert_eq!(
             shared.lock_world().take_dragon_travel_reply(),
-            Some((4, 2, true))
+            Some(DragonTravelReply::Decision(current, true))
         );
         send(ServerPacket::DragonTravel(DragonTravelReply::Decision(
             current, true,
         )));
         assert!(shared.lock_world().take_dragon_travel_reply().is_none());
+        let inn = {
+            let mut w = shared.lock_world();
+            assert!(w.request_dragon_travel(5, usize::from(packet::DRAGON_INN_SLOT)));
+            w.interacts.pop_front().unwrap().travel_destination().unwrap()
+        };
+        let p = [32769i64 << 24, 32767i64 << 24, 33 << 16];
+        send(ServerPacket::DragonTravel(DragonTravelReply::InnLanding(DragonTravelRequest { nonce: inn.nonce - 1, ..inn }, p)));
+        assert!(shared.lock_world().take_dragon_travel_reply().is_none());
+        send(ServerPacket::DragonTravel(DragonTravelReply::InnLanding(inn, p)));
+        assert_eq!(shared.lock_world().take_dragon_travel_reply(), Some(DragonTravelReply::InnLanding(inn, p)));
         send(ServerPacket::Seed(27));
         send(ServerPacket::DragonTravel(DragonTravelReply::Available(18)));
         assert!(!shared.lock_world().dragon_travel_supported);

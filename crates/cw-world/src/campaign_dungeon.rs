@@ -5,16 +5,27 @@ use crate::campaign::{chapters, dungeon_at};
 use crate::surface::Block;
 use crate::zone::{Spawn, SpawnAi, Zone};
 
+mod attendants;
 mod contour;
+mod district_patrols;
 mod furnishings;
 mod gate;
+mod green_wards;
+mod winter_sand_wards;
+mod outskirts;
 mod grass_variants;
 mod halls;
 mod jungle_ocean;
+mod lighting;
+mod landscape;
 mod lavalands;
+pub mod pottery;
 mod region_decor;
 mod sand_ice;
+pub mod treasure;
 
+pub use attendants::count as attendant_count;
+use district_patrols::{member as district_member, SLOTS as DISTRICT_SLOTS};
 pub use gate::{SiteGeometry, discovered_at, set_boss_gate, visit_room};
 
 /// Natural workings and groves keep outdoor approaches. Built chambers enclose each fight.
@@ -135,8 +146,7 @@ fn guard_member(id: i64) -> Option<(usize, usize, usize)> {
     (index < guard_count(chapter, slot, room)).then_some((site, room, index))
 }
 
-// In a hall the two stationary groups keep their posts to the left and right
-// of the approach. A third group walks the back aisle as a unit. Members are
+// Front and rear packs keep separate approach and patrol space. Members are
 // interleaved so rooms of eight, nine and ten have packs of 3/3/2, 3/3/3 and 4/3/3.
 const HALL_POSTS: [(usize, [i32; 2]); 10] = [
     (0, [-11, -7]),
@@ -157,8 +167,6 @@ const ROOM_POSTS: [(usize, [i32; 2]); 5] = [
     (1, [6, 2]),
     (0, [-11, -1]),
 ];
-const PATROL_LEADER: usize = 2;
-const CIRCUIT: [[i32; 2]; 4] = [[-8, 2], [9, 2], [9, 10], [-8, 10]];
 
 fn formation(chapter: usize, slot: usize, room: usize, member: usize) -> (usize, [i32; 2]) {
     if guard_count(chapter, slot, room) >= 8 {
@@ -168,31 +176,69 @@ fn formation(chapter: usize, slot: usize, room: usize, member: usize) -> (usize,
     }
 }
 
-/// Keep both posts at their spawn points, including a return after combat.
-/// A leader follows a closed circuit. Followers keep up with that leader and
-/// can continue the same circuit if the leader has already been defeated.
-fn guard_ai(chapter: usize, slot: usize, room: usize, index: usize, origin: [i64; 3]) -> SpawnAi {
-    let (pack, _) = formation(chapter, slot, room, index);
-    if pack != 2 {
-        return SpawnAi::Patrol { path: vec![origin] };
+/// Local displacements from a guard's own post. The same circuit lays out the
+/// walkable village lane and drives both the leader and its surviving followers.
+fn patrol_circuit(
+    chapter: usize,
+    slot: usize,
+    variant: usize,
+    room: usize,
+    member: usize,
+) -> Option<[[i32; 2]; 4]> {
+    let (pack, _) = formation(chapter, slot, room, member);
+    let count = guard_count(chapter, slot, room);
+    let settlement = village(chapter, slot, variant);
+    let pattern = chapter * 3 + slot + variant + room;
+    let (width, depth) = if count >= 8 {
+        match pack {
+            2 => (17, 8),                                  // A long lap of the back aisle.
+            0 if settlement || pattern % 3 == 0 => (6, 3), // Front rank inspects the entrance.
+            _ => return None,
+        }
+    } else {
+        // Keep a posted group opposite the patrol. In five-guard villages
+        // the three-member pack walks, so a majority of residents have a route.
+        let mobile_pack = if settlement && count == 5 {
+            0
+        } else {
+            pattern % 2
+        };
+        if pack != mobile_pack {
+            return None;
+        }
+        let side = if pack == 0 { 1 } else { -1 };
+        (side * 5, side * (8 + (pattern % 3) as i32))
+    };
+    let mut circuit = [[0, 0], [width, 0], [width, depth], [0, depth]];
+    if pattern % 2 != 0 {
+        circuit[1..].reverse();
     }
+    Some(circuit)
+}
+
+fn guard_ai(
+    chapter: usize,
+    slot: usize,
+    variant: usize,
+    room: usize,
+    index: usize,
+    origin: [i64; 3],
+) -> SpawnAi {
+    let Some(circuit) = patrol_circuit(chapter, slot, variant, room, index) else {
+        return SpawnAi::Patrol { path: vec![origin] };
+    };
     let [x, y, z] = origin;
-    let [start_x, start_y] = CIRCUIT[0];
-    let path = CIRCUIT
-        .iter()
-        .map(|&[dx, dy]| {
-            [
-                x + (i64::from(dx - start_x) << 16),
-                y + (i64::from(dy - start_y) << 16),
-                z,
-            ]
-        })
+    let path = circuit
+        .into_iter()
+        .map(|[dx, dy]| [x + (i64::from(dx) << 16), y + (i64::from(dy) << 16), z])
         .collect();
-    if index == PATROL_LEADER {
+    // The first three unique member indices are also the pack numbers.
+    let (leader, _) = formation(chapter, slot, room, index);
+    if index == leader {
         SpawnAi::Patrol { path }
     } else {
         SpawnAi::DungeonFollower {
-            leader: guard_id(chapter, slot, room, PATROL_LEADER),
+            leader: guard_id(chapter, slot, room, leader),
             path,
         }
     }
@@ -202,20 +248,58 @@ pub fn guard_offset(chapter: usize, slot: usize, room: usize, index: usize) -> [
     formation(chapter, slot, room, index).1
 }
 
+/// The settlement's four outlying watches, separate from its original encounter rooms.
+pub fn village_district(id: i64) -> Option<usize> {
+    district_member(id).map(|(_, index)| index / district_patrols::PER_WARD)
+}
+
 pub fn guard_pack(id: i64) -> Option<(usize, usize, usize)> {
+    if let Some((site, index)) = district_member(id) {
+        let ward = index / district_patrols::PER_WARD;
+        // Outer watches are isolated pulls and do not join the nearest inner pack.
+        return Some((site, room_count(site / 3, site % 3) + ward, 0));
+    }
     let (site, room, index) = guard_member(id)?;
     Some((site, room, formation(site / 3, site % 3, room, index).0))
 }
 
+/// Offset from the point guard on every leg. Using separate equally translated
+/// tracks prevents a three-person patrol bunching into the same doorway.
+pub fn patrol_formation_offset(follower: i64, leader: i64) -> Option<[i32; 2]> {
+    if let Some((site, index)) = district_member(follower) {
+        return district_patrols::formation_offset(site, index, leader);
+    }
+    let (site, room, member) = guard_member(follower)?;
+    let (pack, offset) = formation(site / 3, site % 3, room, member);
+    if leader != guard_id(site / 3, site % 3, room, pack) {
+        return None;
+    }
+    let (_, front) = formation(site / 3, site % 3, room, pack);
+    Some([offset[0] - front[0], offset[1] - front[1]])
+}
+
+pub fn guardian_room_site(id: i64) -> Option<(usize, usize)> {
+    boss_site(id).or_else(|| attendants::member(id).map(|(site, _)| (site / 3, site % 3)))
+}
+
+/// Only inhabitants of ordinary encounter rooms count toward the guardian's kill requirement.
+pub fn is_sentry(id: i64) -> bool {
+    guard_member(id).is_some() || district_member(id).is_some()
+}
+
 pub fn actor_site(id: i64) -> Option<(usize, usize)> {
-    boss_site(id).or_else(|| guard_member(id).map(|(site, _, _)| (site / 3, site % 3)))
+    guardian_room_site(id)
+        .or_else(|| guard_member(id).map(|(site, _, _)| (site / 3, site % 3)))
+        .or_else(|| district_member(id).map(|(site, _)| (site / 3, site % 3)))
+        .or_else(|| pottery::site(id))
 }
 
 pub fn room_of(id: i64) -> Option<usize> {
-    if let Some((chapter, slot)) = boss_site(id) {
+    if let Some((chapter, slot)) = guardian_room_site(id) {
         return Some(room_count(chapter, slot) - 1);
     }
     guard_member(id).map(|(_, room, _)| room)
+        .or_else(|| district_member(id).map(|(_, index)| index / district_patrols::PER_WARD))
 }
 
 /// Count distinct ordinary inhabitants defeated in this site, including kills
@@ -233,7 +317,13 @@ pub fn defeated_sentries(zone: &Zone, chapter: usize, slot: usize) -> usize {
 // Dense row of the current on-disk roster; the final row belongs to the guardian.
 fn member(id: i64) -> Option<(usize, usize)> {
     if let Some((chapter, slot)) = boss_site(id) {
-        return Some((chapter * 3 + slot, sentry_count(chapter, slot)));
+        return Some((chapter * 3 + slot, sentry_count(chapter, slot) + attendants::SLOTS + DISTRICT_SLOTS));
+    }
+    if let Some((site, index)) = attendants::member(id) {
+        return Some((site, sentry_count(site / 3, site % 3) + index));
+    }
+    if let Some((site, index)) = district_member(id) {
+        return Some((site, sentry_count(site / 3, site % 3) + attendants::SLOTS + index));
     }
     let (site, room, index) = guard_member(id)?;
     let before: usize = (0..room).map(|r| guard_count(site / 3, site % 3, r)).sum();
@@ -305,6 +395,41 @@ fn inhabitants(site: usize, variant: usize, theme: Theme) -> ([i32; 2], i32) {
     }
 }
 
+fn initialize_resident(world: &mut World, s: &mut Spawn, chapter: usize, boss: bool) {
+    world.init_appearance(s);
+    world.init_creature(s);
+    // The native entity constructor doubles every axis of a boss. Fit its live
+    // collision hull through the six-block door, retaining the species' proportions.
+    let [w, d, h] = s.appearance.scale;
+    let multiplier = if boss { 2.0 } else { 1.0 };
+    let reduction = (3.6 / (w.max(d) * multiplier))
+        .min(5.4 / (h * multiplier))
+        .min(1.0);
+    for axis in &mut s.appearance.scale {
+        *axis *= reduction;
+    }
+    // Some species are naturally world bosses (several thousand base HP).
+    // Room sentries and guardians instead use the same base-stat budget across
+    // species, before the normal level curve and levelled equipment bonuses.
+    s.f_f58 = if boss {
+        430.0 + 15.0 * chapter as f32
+    } else {
+        85.0 + 5.0 * chapter as f32
+    };
+    let unarmed = s.equipment[6..=7]
+        .iter()
+        .all(|weapon| weapon.item_type != 3)
+        && s.appearance.flags & 0x18 == 0;
+    s.f_f60 = match (unarmed, boss) {
+        (true, true) => 5.5,
+        (true, false) => 3.5,
+        (false, true) => 1.6,
+        (false, false) => 1.0,
+    };
+    s.f_f64 = s.f_f64.min(if boss { 2.5 } else { 1.5 });
+    s.f_f68 = s.f_f68.min(if boss { 2.5 } else { 1.5 });
+}
+
 fn shade(b: Block, by: i16) -> Block {
     let mut out = b;
     for n in &mut out[..3] {
@@ -334,7 +459,28 @@ pub const fn village(chapter: usize, slot: usize, variant: usize) -> bool {
         (3, 0, 2) | (3, 2, 1) | (4, 0, 2) | (5, 0, 1))
 }
 
+/// Half-extents of the full landmark, in blocks from the central map pin.
 pub fn footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
+    let core = core_footprint(chapter, slot, variant);
+    if village(chapter, slot, variant) {
+        core.map(|r| r * 2)
+    } else {
+        core
+    }
+}
+
+/// Four ward plazas between the old central streets and the expanded village edge.
+pub fn district_center(chapter: usize, slot: usize, variant: usize, ward: usize) -> [i32; 2] {
+    let [w, h] = core_footprint(chapter, slot, variant);
+    [
+        [0, -3 * h / 2],
+        [3 * w / 2, 0],
+        [0, 3 * h / 2],
+        [-3 * w / 2, 0],
+    ][ward]
+}
+
+pub fn core_footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
     let site = chapter * 3 + slot;
     let bounds = match site {
         0..=2 if variant == 0 => GRASSLANDS_SIZES[slot],
@@ -348,7 +494,7 @@ pub fn footprint(chapter: usize, slot: usize, variant: usize) -> [i32; 2] {
 }
 
 pub fn entrance_offset(chapter: usize, slot: usize, variant: usize) -> i32 {
-    footprint(chapter, slot, variant)[1] + 2
+    core_footprint(chapter, slot, variant)[1] + 2
 }
 
 // Each index points into the previous edition's route. The final station is
@@ -417,6 +563,16 @@ pub fn contains(
     let [w, h] = footprint(chapter, slot, dungeon.variant);
     dx.abs() <= w && dy.abs() <= h
         || dx.abs() <= 6 && (-entrance_offset(chapter, slot, dungeon.variant)..-h).contains(&dy)
+}
+
+/// Town streets can reach into neighbouring zones. Other dungeons retain their
+/// single-zone activation area, including the approach to an underground entrance.
+pub fn visiting(dungeon: &crate::campaign::Dungeon, pos: [i64; 3]) -> bool {
+    if village(dungeon.chapter, dungeon.slot, dungeon.variant) {
+        contains(dungeon, dungeon.chapter, dungeon.slot, (pos[0] >> 16) as i32, (pos[1] >> 16) as i32)
+    } else {
+        [(pos[0] >> 24) as i32, (pos[1] >> 24) as i32] == dungeon.zone
+    }
 }
 
 fn hull_width(y: i32) -> i32 {
@@ -1147,7 +1303,12 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     if !ship && !site_plan.follows_terrain() && zone.record.kind == 0 {
         terrace(zone, cx, cy, floor, chapter, [w, h]);
     }
-    if [zone.x, zone.y] != site_plan.zone { return; }
+    if [zone.x, zone.y] != site_plan.zone {
+        let native_props = landscape::driveway(zone, &dungeon, &site_plan, zone.props.len());
+        outskirts::install(world, zone, &dungeon, &site_plan, native_props);
+        if zone.campaign_site.is_some() { restore_previous_rooms(world, zone, site); }
+        return;
+    }
     let approach_y = h + 36.min(126 - w.max(h)).max(1);
     let lead = surface(zone, cx, cy - approach_y);
     let inside = |x: i64, y: i64| {
@@ -1192,8 +1353,9 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     }
 
     let native_statics = zone.statics.len();
-    let native_props = zone.props.len();
+    let mut native_props = zone.props.len();
     let native_land = site_plan.follows_terrain().then(|| zone.columns.clone());
+    let verges = if !ship && native_land.is_none() { landscape::remember_verges(zone,[w,h]) } else { Vec::new() };
     let mut build = Builder {
         zone,
         x: cx,
@@ -1282,7 +1444,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
     let halls = if settlement {
         // Streets, bridges, porches and the central square were laid by the village
         // builder. Reserve just the residents' actual patrols on those surfaces.
-        halls::village_stations(&mut build, chapter, slot, &anchors)
+        halls::village_stations(&mut build, chapter, slot, dungeon.variant, &anchors)
     } else {
         let mut plan = halls::plan(chapter, slot, dungeon.variant, &anchors, [w, h]);
         let entrance_y = -entrance_offset(chapter, slot, dungeon.variant);
@@ -1319,7 +1481,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             };
             build.level_lot([x, y], radii);
         }
-        build.drape(
+        native_props = build.drape(
             native, |x, y| site_plan.floor_at(x, y) - floor,
             [w, h], native_props, native_statics, &mut stations,
         );
@@ -1338,15 +1500,19 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
         }
     }
     for (room, &[rx, ry, rz]) in stations.iter().enumerate() {
-        let boss = room + 1 == count;
-        let members = if boss {
-            1
+        let boss_room = room + 1 == count;
+        let members = if boss_room {
+            1 + attendant_count(chapter, slot, dungeon.variant)
         } else {
             guard_count(chapter, slot, room)
         };
         for n in 0..members {
+            let boss = boss_room && n == 0;
             let [dx, dy] = if boss {
                 [0, 0]
+            } else if boss_room {
+                let Some(post) = attendants::post(&build, [rx, ry, rz], n - 1) else { continue };
+                post
             } else {
                 guard_offset(chapter, slot, room, n)
             };
@@ -1356,6 +1522,8 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             let z = i64::from(floor + rz + 1) << 16;
             let id = if boss {
                 boss_id(chapter, slot)
+            } else if boss_room {
+                attendants::id(chapter, slot, n - 1)
             } else {
                 guard_id(chapter, slot, room, n)
             };
@@ -1369,8 +1537,10 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
                 f38: [0, NEVER_KILLED, 0, 0, id as u32, (id >> 32) as u32],
                 ai: Some(if boss {
                     SpawnAi::Combat
+                } else if boss_room {
+                    SpawnAi::Patrol { path: vec![[x, y, z]] }
                 } else {
-                    guard_ai(chapter, slot, room, n, [x, y, z])
+                    guard_ai(chapter, slot, dungeon.variant, room, n, [x, y, z])
                 }),
                 ..Spawn::NEW
             };
@@ -1378,38 +1548,7 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
                 s.appearance.flags |= 0x200;
                 s.b10e8 = 1;
             }
-            world.init_appearance(&mut s);
-            world.init_creature(&mut s);
-            // The native entity constructor doubles every axis of a boss. Fit its live
-            // collision hull through the six-block door, retaining the species' proportions.
-            let [w, d, h] = s.appearance.scale;
-            let multiplier = if boss { 2.0 } else { 1.0 };
-            let reduction = (3.6 / (w.max(d) * multiplier))
-                .min(5.4 / (h * multiplier))
-                .min(1.0);
-            for axis in &mut s.appearance.scale {
-                *axis *= reduction;
-            }
-            // Some species are naturally world bosses (several thousand base HP).
-            // Room sentries and guardians instead use the same base-stat budget across
-            // species, before the normal level curve and levelled equipment bonuses.
-            s.f_f58 = if boss {
-                430.0 + 15.0 * chapter as f32
-            } else {
-                85.0 + 5.0 * chapter as f32
-            };
-            let unarmed = s.equipment[6..=7]
-                .iter()
-                .all(|weapon| weapon.item_type != 3)
-                && s.appearance.flags & 0x18 == 0;
-            s.f_f60 = match (unarmed, boss) {
-                (true, true) => 5.5,
-                (true, false) => 3.5,
-                (false, true) => 1.6,
-                (false, false) => 1.0,
-            };
-            s.f_f64 = s.f_f64.min(if boss { 2.5 } else { 1.5 });
-            s.f_f68 = s.f_f68.min(if boss { 2.5 } else { 1.5 });
+            initialize_resident(world, &mut s, chapter, boss);
             if boss {
                 let reward = crate::dungeon::loot_item(&mut world.rng, dungeon.level, 2);
                 s.inventory.add_item(reward, -1);
@@ -1417,16 +1556,28 @@ pub(crate) fn install(world: &mut World, zone: &mut Zone) {
             build.zone.spawns.push(s);
         }
     }
+    if let Some(marks) = build.marked.as_deref() {
+        landscape::restore_verges(build.zone, marks, verges, floor);
+    }
     build.finish_site(chapter, slot, &stations, native_statics);
     let geometry = build.zone.campaign_site.as_mut().unwrap();
     geometry.radii = halls.iter().map(|hall| hall.radii).collect();
     geometry.village = settlement;
+    treasure::install(&mut build, seed, dungeon);
+    pottery::install(world, &mut build, dungeon);
     set_boss_gate(build.zone, world.visible_dungeon_access().is_open(chapter, slot));
     world.rng = rng;
+    let native_props = landscape::driveway(zone, &dungeon, &site_plan, native_props);
+    outskirts::install(world, zone, &dungeon, &site_plan, native_props);
     // Restore only the authored encounter records from the old site's save.
     // The new zone's own blob, if present, is applied after generation and wins.
+    restore_previous_rooms(world, zone, site);
+}
+
+pub(super) fn restore_previous_rooms(world: &World, zone: &mut Zone, site: usize) {
     if world.has_name {
-        let snapshot = world.saved_blob(&landmark_room_key(site))
+        let snapshot = world.saved_blob(&surveyed_room_key(site))
+            .or_else(|| world.saved_blob(&landmark_room_key(site)))
             .or_else(|| world.saved_blob(&relocated_room_key(site))).or_else(|| {
             (world.seeds.seed() == crate::campaign::SEED)
                 .then(|| world.saved_blob(&legacy_room_key(site)))
@@ -1448,7 +1599,9 @@ const LEGACY_MAGIC: &[u8; 8] = b"CWROOM01";
 const TIER_TRAILER: &[u8; 8] = b"CWROOM02";
 const PAIRS_TRAILER: &[u8; 8] = b"CWROOM03";
 const PREVIOUS_PACK_TRAILER: &[u8; 8] = b"CWROOM04";
-const TRAILER_MAGIC: &[u8; 8] = b"CWROOM05";
+const HALL_TRAILER: &[u8; 8] = b"CWROOM05";
+const ATTENDANT_TRAILER: &[u8; 8] = b"CWROOM06";
+const TRAILER_MAGIC: &[u8; 8] = b"CWROOM07";
 const LEGACY_BYTES: usize = 10 + 7 * 8;
 fn legacy_room_key(site: usize) -> String {
     format!("expedition_rooms_v1_{site}")
@@ -1478,6 +1631,27 @@ pub(crate) fn migrate_rooms(db: &cw_formats::SaveDb) -> cw_formats::Result<()> {
 
 fn relocated_room_key(site: usize) -> String {
     format!("expedition_rooms_v2_{site}")
+}
+
+fn surveyed_room_key(site: usize) -> String {
+    format!("expedition_survey_v6_{site}")
+}
+
+/// If wider streets or a dry entrance move a map pin, preserve its old roster before
+/// another zone save can replace it. Visited rooms and discovery are already keyed
+/// by expedition, independent of the old map coordinates.
+pub(crate) fn relocate_surveyed_rooms(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::Result<()> {
+    const DONE: &str = "expedition_v6_survey";
+    if db.get(DONE)?.is_some() { return Ok(()); }
+    db.batch(|db| {
+        for (site, [x, y]) in crate::campaign::moved_sites(seed) {
+            if let Some(blob) = db.get(&crate::save::zone_key(x, y))?
+                && let Some((roster, _)) = room_record(&blob, site) {
+                db.put(&surveyed_room_key(site), roster)?;
+            }
+        }
+        db.put(DONE, &[1])
+    })
 }
 
 fn landmark_room_key(site: usize) -> String {
@@ -1534,6 +1708,8 @@ pub(crate) fn relocate_rooms(db: &cw_formats::SaveDb, seed: i32) -> cw_formats::
 fn room_record(blob: &[u8], site: usize) -> Option<(&[u8], &[u8])> {
     if let Some(body) = blob
         .strip_suffix(TRAILER_MAGIC)
+        .or_else(|| blob.strip_suffix(ATTENDANT_TRAILER))
+        .or_else(|| blob.strip_suffix(HALL_TRAILER))
         .or_else(|| blob.strip_suffix(PREVIOUS_PACK_TRAILER))
         .or_else(|| blob.strip_suffix(PAIRS_TRAILER))
     {
@@ -1568,7 +1744,7 @@ pub(crate) fn save_rooms(zone: &Zone, out: &mut Vec<u8>) {
     else {
         return;
     };
-    let rows = sentry_count(site / 3, site % 3) + 1;
+    let rows = sentry_count(site / 3, site % 3) + attendants::SLOTS + DISTRICT_SLOTS + 1;
     let mut words = vec![[0, NEVER_KILLED]; rows];
     for s in &zone.spawns {
         if let Some((j, n)) = member(s.id())
@@ -1598,12 +1774,18 @@ pub(crate) fn load_rooms(zone: &mut Zone, blob: &[u8]) -> bool {
     let Some((_, words)) = room_record(blob, site) else {
         return false;
     };
-    let old_guards = words.len() / 8 - 1;
-    let guardian = &words[old_guards * 8..];
+    let districts = blob.ends_with(TRAILER_MAGIC);
+    let attendants = districts || blob.ends_with(ATTENDANT_TRAILER);
+    let additional_rows = usize::from(districts) * DISTRICT_SLOTS + usize::from(attendants) * attendants::SLOTS;
+    let last = words.len() / 8 - 1;
+    let Some(old_guards) = last.checked_sub(additional_rows) else {
+        return false;
+    };
+    let guardian = &words[last * 8..];
     let finished = guardian[4..8] != NEVER_KILLED.to_le_bytes();
     let (chapter, slot) = (site / 3, site % 3);
     let previous_packs = blob.ends_with(PREVIOUS_PACK_TRAILER);
-    let paired = !previous_packs && !blob.ends_with(TRAILER_MAGIC);
+    let paired = !previous_packs && !attendants && !blob.ends_with(HALL_TRAILER);
     let mut offsets = vec![0];
     if previous_packs {
         for r in 0..legacy_room_count(chapter, slot) - 1 {
@@ -1621,6 +1803,25 @@ pub(crate) fn load_rooms(zone: &mut Zone, blob: &[u8]) -> bool {
         if boss_site(id) == Some((chapter, slot)) {
             s.f38[0] = u32::from_le_bytes(guardian[..4].try_into().unwrap());
             s.f38[1] = u32::from_le_bytes(guardian[4..8].try_into().unwrap());
+            continue;
+        }
+        // Each shard restores only its own residents by their site-wide identities.
+        let extra = attendants::member(id).map(|(s, i)| (s, i, attendants))
+            .or_else(|| district_member(id).map(|(s, i)| (s, attendants::SLOTS + i, districts)));
+        if let Some((j, index, has_record)) = extra {
+            if j == site {
+                let saved = if has_record {
+                    let row = old_guards + index;
+                    Some(&words[row * 8..row * 8 + 8])
+                } else {
+                    // An already-defeated household stays defeated after upgrading.
+                    finished.then_some(guardian)
+                };
+                s.f38[..2].copy_from_slice(&saved.map_or([0, NEVER_KILLED], |pair| [
+                    u32::from_le_bytes(pair[..4].try_into().unwrap()),
+                    u32::from_le_bytes(pair[4..8].try_into().unwrap()),
+                ]));
+            }
             continue;
         }
         let Some((j, room, index)) = guard_member(id) else {
@@ -1757,44 +1958,96 @@ mod tests {
     }
 
     #[test]
-    fn hall_patrols_have_one_circuit_leader_and_two_stationary_posts() {
-        use std::collections::BTreeSet;
+    fn patrols_share_real_lanes_and_leave_a_separately_posted_group() {
         for site in 0..18 {
             let (ch, slot) = (site / 3, site % 3);
-            for room in 0..room_count(ch, slot) - 1 {
-                let guards = guard_count(ch, slot, room);
-                let mut sizes = [0; 3];
-                let mut leaders = 0;
-                for index in 0..guards {
-                    let (pack, [x, y]) = formation(ch, slot, room, index);
-                    let position = [i64::from(x) << 16, i64::from(y) << 16, 4 << 16];
-                    let ai = guard_ai(ch, slot, room, index, position);
-                    let path = ai.walk_path().unwrap();
-                    assert_eq!(path[0], position);
-                    sizes[pack] += 1;
-                    if pack < 2 {
-                        assert_eq!(path, &[position]);
-                        assert!(ai.leader().is_none());
-                    } else {
-                        assert_eq!(path.iter().collect::<BTreeSet<_>>().len(), 4);
+            for variant in 0..crate::campaign::DESIGNS_PER_SLOT {
+                let settlement = village(ch, slot, variant);
+                let mut moving = 0;
+                for room in 0..room_count(ch, slot) - 1 {
+                    let count = guard_count(ch, slot, room);
+                    let mut leaders = 0;
+                    let mut posted = 0;
+                    for index in 0..count {
+                        let (pack, [x, y]) = formation(ch, slot, room, index);
+                        let position = [i64::from(x) << 16, i64::from(y) << 16, 4 << 16];
+                        let ai = guard_ai(ch, slot, variant, room, index, position);
+                        let path = ai.walk_path().unwrap();
+                        assert_eq!(path[0], position);
+                        if path.len() == 1 {
+                            assert!(ai.leader().is_none());
+                            posted += 1;
+                            continue;
+                        }
+                        moving += 1;
+                        assert_eq!(path.len(), 4);
                         for (a, b) in path.iter().zip(path.iter().cycle().skip(1)) {
                             assert_eq!(a[2], b[2]);
-                            assert!((a[0] - b[0]).abs() + (a[1] - b[1]).abs() >= 5 << 16);
+                            assert!((a[0] - b[0]).abs() + (a[1] - b[1]).abs() >= 3 << 16);
+                            assert!(a[0].abs() <= 14 << 16 && a[1].abs() <= 13 << 16);
                         }
                         if let Some(leader) = ai.leader() {
-                            assert_eq!(leader, guard_id(ch, slot, room, PATROL_LEADER));
+                            assert_eq!(leader, guard_id(ch, slot, room, pack));
                         } else {
                             leaders += 1;
                         }
                     }
+                    assert!(posted > 0 && leaders >= 1);
+                    if settlement && count >= 8 {
+                        assert_eq!(leaders, 2);
+                    }
                 }
-                assert!(sizes.into_iter().all(|n| n <= 4));
-                assert_eq!(leaders, usize::from(guards >= 8));
-                if guards >= 8 {
-                    assert!(sizes.into_iter().all(|n| n >= 2));
+                if settlement {
+                    // Count the stationary chief as well.
+                    assert!(2 * moving >= sentry_count(ch, slot) + 1);
                 }
             }
         }
+    }
+
+    #[test]
+    fn boss_room_attendants_round_trip_separately_from_the_roster_and_old_guardian() {
+        let (chapter, slot) = (0, 2);
+        let boss = boss_id(chapter, slot);
+        let escort = attendants::id(chapter, slot, 0);
+        let mut zone = Zone::new(0, 0);
+        populate(&mut zone, chapter, slot);
+        zone.spawns.push(actor(escort));
+        let fresh = zone.clone();
+
+        let count = sentry_count(chapter, slot);
+        // The old CWROOM05 payload consisted of the sentries followed by just
+        // the guardian. A completed guardian carries over to its new household.
+        for day in [6, NEVER_KILLED] {
+            let mut old = Vec::new();
+            for row in 0..=count {
+                old.extend_from_slice(&0u32.to_le_bytes());
+                let stamp = if row == count { day } else { NEVER_KILLED };
+                old.extend_from_slice(&stamp.to_le_bytes());
+            }
+            old.extend_from_slice(&((count + 1) as u16).to_le_bytes());
+            old.extend_from_slice(&(slot as u16).to_le_bytes());
+            old.extend_from_slice(HALL_TRAILER);
+            assert!(load_rooms(&mut zone, &old));
+            for id in [boss, escort] {
+                assert_eq!(
+                    zone.spawns.iter().find(|s| s.id() == id).unwrap().f38[1],
+                    day
+                );
+            }
+            assert_eq!(defeated_sentries(&zone, chapter, slot), 0);
+        }
+
+        zone.spawns.last_mut().unwrap().f38[..2].copy_from_slice(&[50, 8]);
+        let mut current = Vec::new();
+        save_rooms(&zone, &mut current);
+        let mut loaded = fresh;
+        assert!(load_rooms(&mut loaded, &current));
+        assert_eq!(loaded.spawns, zone.spawns);
+        assert_eq!(defeated_sentries(&loaded, chapter, slot), 0);
+        assert_eq!(boss_site(escort), None);
+        assert_eq!(actor_site(escort), Some((chapter, slot)));
+        assert_eq!(room_of(escort), room_of(boss));
     }
 
     #[test]
@@ -1959,6 +2212,43 @@ mod tests {
             zone.campaign_visit_hint,
             (1 << (room_count(chapter, slot) - 1)) - 1
         );
+    }
+
+    #[test]
+    fn doubled_village_restores_v5_guardian_sentries_and_visited_rooms_after_pin_moves() {
+        let seed = crate::campaign::SEED;
+        let (site, [x,y]) = crate::campaign::moved_sites(seed)[0];
+        let (c,s) = (site/3, site%3);
+        let count = sentry_count(c,s);
+        let mut old = Vec::new();
+        for row in 0..=count {
+            old.extend_from_slice(&0u32.to_le_bytes());
+            let day = if row == 0 || row == count { 9 } else { NEVER_KILLED };
+            old.extend_from_slice(&day.to_le_bytes());
+        }
+        old.extend_from_slice(&((count + 1) as u16).to_le_bytes());
+        old.extend_from_slice(&(site as u16).to_le_bytes());
+        old.extend_from_slice(HALL_TRAILER);
+        let db = cw_formats::SaveDb::in_memory().unwrap();
+        let key = crate::save::zone_key(x,y);
+        db.put(&key,&old).unwrap();
+        let mut visits = [0u8; 76];
+        visits[4*site..4*site+4].copy_from_slice(&3u32.to_le_bytes());
+        db.put("expedition_room_visits_v2",&visits).unwrap();
+        relocate_surveyed_rooms(&db,seed).unwrap();
+        // The old zone is now wilderness. Reopening the save preserves the copy.
+        db.put(&key, &Zone::new(x,y).save_blob()).unwrap();
+        let mut world = World::new(seed);
+        world.has_name = true;
+        world.attach_save(db);
+        assert_eq!(world.dungeon_access.visit_mask(c,s),3);
+        let [nx,ny] = crate::campaign::chapters(seed)[c].dungeons[s].zone;
+        assert_ne!([nx,ny],[x,y]);
+        let mut zone = Zone::new(nx,ny);
+        populate(&mut zone,c,s);
+        restore_previous_rooms(&world,&mut zone,site);
+        assert_eq!(defeated_sentries(&zone,c,s),1);
+        assert_eq!(zone.spawns.iter().find(|a|a.id()==boss_id(c,s)).unwrap().f38[1],9);
     }
 
     #[test]

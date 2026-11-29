@@ -120,6 +120,78 @@ fn a_future_village_requires_a_live_dragon_and_can_be_cleared_again_normally() {
 }
 
 #[test]
+fn outlying_village_watch_shares_one_visit_and_saves_in_its_home_zone() {
+    let mut world = World::new(SEED);
+    world.has_name = true;
+    world.day = 7;
+    world.attach_save(cw_formats::SaveDb::in_memory().unwrap());
+    let site = campaign::chapters(SEED)[1].dungeons[0];
+    let [x, y] = site.zone;
+    let wing = [x + 1, y];
+    world.generate_zone(wing[0], wing[1]);
+    let (guard, post) = world.zone(wing[0], wing[1]).unwrap().spawns.iter()
+        .find(|s| dungeon::village_district(s.id()).is_some())
+        .map(|s| (s.id(), [s.x, s.y, s.z])).expect("east watch");
+    let mut party = Players::default();
+    party.arrive(&mut world, 2, 2, post);
+    assert!(!party.alive(guard));
+    party.arrive(&mut world, 1, cw_world::dragon::ENTITY, post);
+    assert!(party.alive(guard));
+    world.generate_zone(x, y);
+    let central = world.zone(x, y).unwrap();
+    let gate = dungeon::arrival(central, &site);
+    assert!(central.spawns.iter().all(|s| s.id() != guard));
+    let boss = dungeon::boss_id(1, 0);
+    party.spawn(&mut world, site.zone);
+    assert!(party.alive(boss));
+    world.generate_zone(x - 1, y);
+    let west = world.zone(x - 1, y).unwrap().spawns.iter()
+        .find(|s| dungeon::village_district(s.id()).is_some())
+        .map(|s| [s.x, s.y, s.z]).expect("west watch");
+    assert!((west[0] - post[0]).abs() > 220 << 16);
+    party.arrive(&mut world, 2, 2, west);
+    party.arrive(&mut world, 1, cw_world::dragon::ENTITY, west);
+    cw_sim::statics::despawn(&mut world, &mut party.entities, &mut party.states);
+    assert!(party.alive(guard), "an active watch was discarded at the native distance cutoff");
+    party.arrive(&mut world, 2, 2, post);
+    party.arrive(&mut world, 1, cw_world::dragon::ENTITY, post);
+    assert!(party.strike(&mut world, 2, guard).kills.is_empty());
+    assert_eq!(party.strike(&mut world, 1, guard).kills.len(), 1);
+    party.entities.remove(&guard);
+    party.arrive(&mut world, 1, cw_world::dragon::ENTITY, gate);
+    party.spawn(&mut world, wing);
+    assert!(world.dragon_dungeon_defeated((1, 0), guard));
+    assert!(!party.alive(guard));
+    let timer = |w: &World| {
+        w.zone(wing[0], wing[1]).unwrap().spawns.iter().find(|s| s.id() == guard).unwrap().f38[1]
+    };
+    assert_eq!(timer(&world), u32::MAX);
+
+    // Another player is still standing in the eastern watch when the practice dragon leaves.
+    world.players.retain(|p| p.id != 1);
+    party.spawn(&mut world, wing);
+    assert!(!world.has_dragon_dungeons());
+    assert!(!party.entities.contains_key(&boss));
+    world.progress.chapter = 1;
+    party.spawn(&mut world, wing);
+    assert!(party.alive(guard));
+    let record = party.strike(&mut world, 2, guard);
+    assert_eq!(record.kills.len(), 1);
+    assert!(i32::from_le_bytes(record.kills[0].0[0x14..0x18].try_into().unwrap()) > 0);
+    assert_eq!(timer(&world), 7);
+    assert!(world.save_zone(world.zone(wing[0], wing[1]).unwrap()).unwrap());
+    world.remove_zone(wing[0], wing[1]);
+    world.generate_zone(wing[0], wing[1]);
+    assert_eq!(timer(&world), 7);
+    party.entities.remove(&guard);
+    party.spawn(&mut world, wing);
+    assert!(!party.alive(guard));
+    party.spawn(&mut world, site.zone);
+    assert!(party.alive(boss));
+    assert_eq!(world.progress.cleared, 0);
+}
+
+#[test]
 fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kills() {
     let mut world = World::new(SEED);
     world.has_name = true;
@@ -142,9 +214,14 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
         })
         .collect();
     let boss = dungeon::boss_id(c, s);
+    let attendant = zone.spawns.iter().find(|a|
+        a.id() != boss && dungeon::guardian_room_site(a.id()) == Some((c, s))
+    ).expect("mountain hold has a sentry guarding its captain").id();
+    assert!(!dungeon::is_sentry(attendant));
     let mut party = Players::default();
     party.arrive(&mut world, 1, cw_world::dragon::ENTITY, arrival);
     assert!(!party.alive(boss));
+    assert!(!party.alive(attendant));
     let guards = (0..visits.len()).flat_map(|r| {
         (0..dungeon::guard_count(c, s, r)).map(move |n| dungeon::guard_id(c, s, r, n))
     });
@@ -153,15 +230,27 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     }
     party.spawn(&mut world, d.zone);
     assert!(party.alive(boss));
+    assert!(party.alive(attendant));
     assert!(world.guardian_is_sealed(boss));
+    assert!(world.guardian_is_sealed(attendant));
+    assert!(party.strike(&mut world, 1, attendant).hits.is_empty());
 
     // A non-dragon standing in a future room cannot contribute its visit.
     party.arrive(&mut world, 2, 2, visits[0]);
     assert_eq!(world.visible_dungeon_access().visit_mask(c, s), 0);
-    for pos in visits {
+    let required = cw_world::dungeon_access::required_room_visits(visits.len());
+    assert!(required < visits.len());
+    for (i, &pos) in visits.iter().take(required).enumerate() {
         party.arrive(&mut world, 1, cw_world::dragon::ENTITY, pos);
+        assert_eq!(world.guardian_is_sealed(boss), i + 1 < required);
     }
     assert!(!world.guardian_is_sealed(boss));
+    assert!(!world.guardian_is_sealed(attendant));
+    let takedown = party.strike(&mut world, 1, attendant);
+    assert_eq!(takedown.kills.len(), 1);
+    assert_eq!(takedown.kills[0].0[0x14..0x18], [0; 4]);
+    assert!(takedown.pickups.is_empty());
+    assert_eq!(dungeon::defeated_sentries(world.zone(x, y).unwrap(), c, s), 0);
     assert!(world.visible_dungeon_access().is_open(c, s));
     assert!(world.dungeon_access_for(2).is_open(c, s));
     world.players.push(PlayerInfo {
@@ -190,9 +279,103 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     party.arrive(&mut normal, 2, 2, arrival);
     assert!(party.alive(dungeon::guard_id(c, s, 0, 0)));
     assert!(!party.alive(boss));
+    assert!(!party.alive(attendant));
     assert!(normal.guardian_is_sealed(boss));
+    assert_eq!(normal.zone(x,y).unwrap().spawns.iter().find(|a|a.id()==attendant).unwrap().f38[1], u32::MAX);
     assert_eq!(
         dungeon::defeated_sentries(normal.zone(x, y).unwrap(), c, s),
         0
     );
+}
+
+#[test]
+fn castle_vases_shatter_into_coins_and_stay_broken_across_players_and_loads() {
+    let castle = campaign::chapters(SEED)[0].dungeons[2];
+    let [x, y] = castle.zone;
+    let mut world = World::new(SEED);
+    world.has_name = true;
+    world.attach_save(cw_formats::SaveDb::in_memory().unwrap());
+    world.generate_zone(x, y);
+    let zone = world.zone(x, y).unwrap();
+    let vase = zone.spawns.iter().find(|s| dungeon::pottery::site(s.id()) == Some((0, 2)))
+        .expect("the occupied castle has pottery");
+    let id = vase.id();
+    let pos = [vase.x, vase.y, vase.z];
+    assert_eq!(vase.entity_type, 0x8f);
+    assert!((0x841..=0x844).contains(&vase.appearance.body_model));
+    assert!(!dungeon::is_sentry(id));
+    let mut party = Players::default();
+    party.arrive(&mut world, 1, 2, pos);
+    party.arrive(&mut world, 2, 2, pos);
+    assert!(party.alive(id));
+    let initial = world.zone(x, y).unwrap().items.len();
+    let mut out = ServerUpdate::default();
+    let mut dirty = Default::default();
+    // The same weapon resolution used by a melee swing and a wand fireball.
+    cw_sim::combat_ai::creature_attack(&mut world, &mut party.entities, &mut party.states,
+        id, Some(1), 100.0, false, false, 0.0, 0, [0.0; 3], &mut out, &mut dirty, false, false, 0, 0, true);
+    assert!(!party.alive(id));
+    assert!(!out.particles.is_empty() && !out.sounds.is_empty());
+    assert!(out.kills.is_empty() && out.pickups.is_empty());
+    assert!(dirty.contains(&(x, y)));
+    let zone = world.zone(x, y).unwrap();
+    let dropped = &zone.items[initial..];
+    assert!(!dropped.is_empty());
+    assert!(dropped.iter().all(|drop| drop.item.item_type == 0xc && drop.item.level > 0
+        && matches!(drop.item.material, 0xa..=0xc)));
+    let final_items = zone.items.len();
+    assert_eq!(dungeon::defeated_sentries(zone, 0, 2), 0);
+    assert!(party.strike(&mut world, 2, id).hits.is_empty());
+    assert_eq!(world.zone(x, y).unwrap().items.len(), final_items);
+    world.save_zone(world.zone(x, y).unwrap()).unwrap();
+    let db = std::sync::Arc::try_unwrap(world.save.take().unwrap()).unwrap().into_inner().unwrap();
+    drop(world);
+    let mut loaded = World::new(SEED);
+    loaded.has_name = true;
+    loaded.attach_save(db);
+    loaded.day += 2;
+    loaded.progress.chapter = 1;
+    loaded.generate_zone(x, y);
+    let mut party = Players::default();
+    party.arrive(&mut loaded, 1, 2, pos);
+    assert!(!party.entities.contains_key(&id));
+    let zone = loaded.zone(x, y).unwrap();
+    assert!(zone.spawns.iter().any(|vase| vase.id() != id && dungeon::pottery::site(vase.id()) == Some((0, 2)) && party.alive(vase.id())));
+}
+
+#[test]
+fn practice_vases_give_no_loot_and_return_for_the_real_expedition() {
+    let mut world = World::new(SEED);
+    let oasis = campaign::chapters(SEED)[1].dungeons[0];
+    let [ox, oy] = oasis.zone;
+    world.generate_zone(ox, oy);
+    assert!(dungeon::village(1, 0, oasis.variant));
+    assert!(world.zone(ox, oy).unwrap().spawns.iter().all(|s| dungeon::pottery::site(s.id()).is_none()));
+    let pyramid = campaign::chapters(SEED)[1].dungeons[2];
+    let [x, y] = pyramid.zone;
+    world.generate_zone(x, y);
+    let zone = world.zone(x, y).unwrap();
+    let vase = zone.spawns.iter().find(|s| dungeon::pottery::site(s.id()) == Some((1, 2)))
+        .expect("pyramid tombs have grave goods");
+    let id = vase.id();
+    let pos = [vase.x, vase.y, vase.z];
+    let count = zone.items.len();
+    let mut party = Players::default();
+    party.arrive(&mut world, 1, cw_world::dragon::ENTITY, pos);
+    party.arrive(&mut world, 2, 2, pos);
+    assert!(party.alive(id));
+    assert!(party.strike(&mut world, 2, id).hits.is_empty());
+    assert!(party.alive(id));
+    let out = party.strike(&mut world, 1, id);
+    assert!(!party.alive(id));
+    assert!(out.kills.is_empty() && out.pickups.is_empty());
+    assert!(!out.particles.is_empty());
+    assert_eq!(world.zone(x, y).unwrap().items.len(), count);
+    assert!(world.dragon_dungeon_defeated((1, 2), id));
+    let zone = world.zone(x, y).unwrap();
+    assert_eq!(zone.spawns.iter().find(|s| s.id() == id).unwrap().f38[1], u32::MAX);
+    assert_eq!(dungeon::defeated_sentries(zone, 1, 2), 0);
+    world.progress.chapter = 1;
+    party.spawn(&mut world, [x, y]);
+    assert!(party.alive(id));
 }

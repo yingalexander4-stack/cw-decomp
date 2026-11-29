@@ -193,6 +193,10 @@ pub fn ground_items_equal(a: &[GroundItem], b: &[GroundItem]) -> bool {
         })
 }
 
+fn native_spawn(id: i64) -> bool {
+    crate::campaign_dungeon::actor_site(id).is_none()
+}
+
 impl Zone {
     /// `Zone::serialize(writer)`, `Server.exe 0x0041faa0`: the `zone<zx>_<zy>` blob. The ground
     /// items are only written for a dirty zone (`+0x75`); an untouched zone writes a zero
@@ -222,7 +226,7 @@ impl Zone {
         for m in &self.modified {
             w.bytes(&m.to_bytes());
         }
-        let native = self.spawns.iter().filter(|s| crate::campaign_dungeon::room_of(s.id()).is_none());
+        let native = self.spawns.iter().filter(|s| native_spawn(s.id()));
         w.u32(native.clone().count() as u32);
         for s in native {
             w.u32(s.f38[0]);
@@ -233,6 +237,7 @@ impl Zone {
             w.u8(s.b30);
         }
         let mut bytes = w.into_bytes();
+        crate::campaign_dungeon::treasure::save_site(self, &mut bytes);
         crate::campaign_dungeon::save_rooms(self, &mut bytes);
         bytes
     }
@@ -249,6 +254,7 @@ impl World {
         if self.campaign_terrain
             && let Err(error) = crate::campaign_dungeon::relocate_rooms(&db, self.seeds.seed())
                 .and_then(|()| crate::campaign_dungeon::relocate_landmark_rooms(&db, self.seeds.seed()))
+                .and_then(|()| crate::campaign_dungeon::relocate_surveyed_rooms(&db, self.seeds.seed()))
         {
             eprintln!("Could not migrate dungeon room progress: {error}");
         }
@@ -391,9 +397,9 @@ impl World {
     /// spawn words and static bytes when the counts still match.
     pub fn apply_zone_blob(&mut self, zone: &mut Zone, blob: &[u8]) {
         crate::campaign_dungeon::load_rooms(zone, blob);
-        let native_count = zone.spawns.iter().filter(|s| crate::campaign_dungeon::room_of(s.id()).is_none()).count();
+        let native_count = zone.spawns.iter().filter(|s| native_spawn(s.id())).count();
         let permanent = (native_count != zone.spawns.len()).then(|| {
-            zone.spawns.iter().take(zone.gen_spawn_count).filter(|s| crate::campaign_dungeon::room_of(s.id()).is_none()).count()
+            zone.spawns.iter().take(zone.gen_spawn_count).filter(|s| native_spawn(s.id())).count()
         });
         // Furniture is appended after the Alpha residents. Older checkpoint saves
         // still carry valid flags for that prefix (including doors and chests).
@@ -428,7 +434,7 @@ impl World {
 
         // Spawn words +0x38/+0x3c and static bytes +0x30, only when the counts still matched.
         if let Some(words) = parsed.spawn_words {
-            for (s, (a, b)) in zone.spawns.iter_mut().filter(|s| crate::campaign_dungeon::room_of(s.id()).is_none()).zip(words) {
+            for (s, (a, b)) in zone.spawns.iter_mut().filter(|s| native_spawn(s.id())).zip(words) {
                 if let Some(v) = a {
                     s.f38[0] = v;
                 }
@@ -444,6 +450,7 @@ impl World {
                 }
             }
         }
+        crate::campaign_dungeon::treasure::load_site(zone, blob, self.seeds.seed());
     }
 }
 
@@ -524,11 +531,20 @@ impl ZoneBlob {
             r.take((n as usize - fixed) * 8);
             Some(saved)
         } else {
+            if native_statics.is_some() && n > 0 {
+                r.take(n as usize * 8);
+            }
             None
         };
         let n = r.i32().unwrap_or(0);
-        let static_bytes = if n > 0 && (static_count.is_none_or(|c| c == n as usize) || native_statics == Some(n as usize)) {
+        let static_bytes = if n > 0 && static_count.is_none_or(|c| c == n as usize) {
             Some((0..n).map(|_| r.u8()).collect())
+        } else if let Some(prefix) = native_statics
+            && n > 0 && n as usize >= prefix
+        {
+            // An older authored layout may have fewer furnishings. Only its
+            // native, positionally stable prefix can be matched in that case.
+            Some((0..prefix).map(|_| r.u8()).collect())
         } else {
             None
         };

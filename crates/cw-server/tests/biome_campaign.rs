@@ -1,5 +1,8 @@
 //! A complete solo expedition through generated terrain, using the same spawn and
 //! hit handlers as the live game. Run explicitly because it generates 24 whole zones.
+#[path = "biome_campaign/arrivals.rs"]
+mod arrivals;
+
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use cw_net::{EntityData, ServerUpdate, packet::Hit};
@@ -184,15 +187,42 @@ fn check_layout(
     };
     let [cx, cy] = dungeon.center();
     let mut faults = Vec::new();
+    let mut chest_positions = Vec::new();
+    for chest in zone.statics.iter().filter(|s| campaign_dungeon::treasure::ordinal(s).is_some()) {
+        let pos = [chest.x, chest.y, chest.z].map(|v| (v >> 16) as i32);
+        let [dx, dy] = [[0, -2], [-2, 0], [0, 2], [2, 0]][chest.rotation as usize];
+        let approach = [pos[0] + dx, pos[1] + dy, pos[2]];
+        if !open.contains(&approach) {
+            faults.push(format!("treasure chest at {pos:?} lacks a walkable approach"));
+        }
+        if chest_positions.iter().any(|&other| dist2(other, pos) < 8 * 8) {
+            faults.push(format!("treasure chests overlap at {pos:?}"));
+        }
+        chest_positions.push(pos);
+        assert_eq!(chest.b30, 2);
+        let loot: Vec<_> = chest.inventory.pages.iter().flatten().filter(|slot| slot.count > 0).collect();
+        assert_eq!(loot.len(), 1);
+        assert_eq!(loot[0].count, 1);
+        assert!((3..=9).contains(&loot[0].item.item_type));
+    }
     let mut ordinary = 0;
     let mut guardians = 0;
+    let mut attendants = 0;
     for s in &zone.spawns {
+        // The settlement sweep traverses the surrounding districts across zone seams.
+        // The original room-count and inner-court checks here remain scoped to the core.
+        if campaign_dungeon::village_district(s.id()).is_some() { continue; }
         let Some(room) = campaign_dungeon::room_of(s.id()) else {
             continue;
         };
         let boss = campaign_dungeon::boss_site(s.id()).is_some();
+        let boss_room = campaign_dungeon::guardian_room_site(s.id()).is_some();
         if boss {
             guardians += 1
+        } else if boss_room {
+            attendants += 1;
+            assert_eq!(s.b10e8, 0, "attendant has a boss stat boost");
+            assert_eq!(s.level, dungeon.level);
         } else {
             ordinary += 1
         }
@@ -200,7 +230,7 @@ fn check_layout(
         let feet = pos.map(|v| (v >> 16) as i32);
         let [x, y, z] = feet;
         let label = format!("room {room}, spawn ({}, {}, {z})", x - cx, y - cy);
-        if boss {
+        if boss_room {
             if closed.contains(&feet) != village || !open.contains(&feet) {
                 faults.push(format!(
                     "{label} guardian reachable closed={} opened={}",
@@ -269,6 +299,7 @@ fn check_layout(
     }
     check_encounters(zone, dungeon, &closed, &mut faults);
     assert_eq!(ordinary, campaign_dungeon::sentry_count(chapter, slot));
+    assert_eq!(attendants, campaign_dungeon::attendant_count(chapter, slot, dungeon.variant));
     assert_eq!(guardians, 1);
     if faults.is_empty() {
         Ok(visits.into_iter().map(Option::unwrap).collect())
@@ -340,6 +371,26 @@ fn can_pull(
     false
 }
 
+/// On a graded street, test whether someone on foot can cross the edge, with
+/// clearance for their head on each one-block step both into and out of the lot.
+fn crosses_plaza_edge(zone: &cw_world::zone::Zone, reached: &HashSet<[i32; 3]>, [x,y,z]: [i32;3], dx: i32, dy: i32) -> bool {
+    let mut heights: Vec<_> = (z-12..=z+12).filter(|&h| reached.contains(&[x-2*dx, y-2*dy, h])).collect();
+    for step in -1..=2 {
+        let (xx, yy) = (x+step*dx, y+step*dy);
+        let mut next = Vec::new();
+        for &from in &heights {
+            for h in [from, from+1, from-1] {
+                if !next.contains(&h) && reached.contains(&[xx,yy,h])
+                    && (h <= from || zone.block(xx-dx, yy-dy, h+2)[3]&31 == 0)
+                    && (h >= from || zone.block(xx, yy, from+2)[3]&31 == 0) { next.push(h); }
+            }
+        }
+        if next.is_empty() { return false; }
+        heights = next;
+    }
+    true
+}
+
 fn check_encounters(
     zone: &cw_world::zone::Zone,
     dungeon: &cw_world::campaign::Dungeon,
@@ -351,6 +402,7 @@ fn check_encounters(
     let mut groups = BTreeMap::<_, Patrol>::new();
     let furniture = blocking_statics(zone);
     for spawn in &zone.spawns {
+        if campaign_dungeon::village_district(spawn.id()).is_some() { continue; }
         let Some(pack) = campaign_dungeon::guard_pack(spawn.id()) else {
             continue;
         };
@@ -401,6 +453,11 @@ fn check_encounters(
         }
     }
     if campaign_dungeon::village(dungeon.chapter, dungeon.slot, dungeon.variant) {
+        let total_guards: usize = groups.values().map(|g| g.members.len()).sum();
+        let mobile: usize = groups.values().filter(|g| g.moving).map(|g| g.members.len()).sum();
+        if mobile * 2 < total_guards + 1 {
+            faults.push(format!("only {mobile} of {} village residents patrol", total_guards + 1));
+        }
         let arrival = campaign_dungeon::arrival(zone, dungeon).map(|v| (v >> 16) as i32);
         let [x, y, z] = geom.gate_center;
         let boss = [x, y, z + 1];
@@ -514,7 +571,14 @@ fn check_encounters(
                         !matches!(zone.block(x, y, z + 2)[3] & 31, 0 | 2)
                     })
                     .count() as i32;
-                if 2 * solid < 2 * span + 1 {
+                if !enclosed && geom.village {
+                    let (dx, dy) = if axis == 0 { (side, 0) } else { (0, side) };
+                    let lanes = (-span..=span).filter(|&n| {
+                        let (x, y) = (cx + dx * radius + dy * n, cy + dy * radius + dx * n);
+                        crosses_plaza_edge(zone, reached, [x, y, z + 1], dx, dy)
+                    }).count() as i32;
+                    if 2 * lanes >= 2 * span + 1 { open_sides += 1; }
+                } else if 2 * solid < 2 * span + 1 {
                     open_sides += 1;
                 }
                 if enclosed && 2 * solid < 2 * span + 1 {
@@ -550,7 +614,7 @@ fn check_encounters(
             .map(|(_, group)| group.members.len())
             .sum();
         let circuits = room_groups.iter().filter(|(_, group)| group.moving).count();
-        if inhabitants >= 8 && (circuits != 1 || room_groups.len() != 3) {
+        if inhabitants >= 8 && (!(1..=2).contains(&circuits) || room_groups.len() != 3) {
             faults.push(format!(
                 "large room {room} has {} packs and {circuits} circuits",
                 room_groups.len()
@@ -576,6 +640,256 @@ fn check_encounters(
     }
 }
 
+/// An outer route may cross a native zone seam. Check the full creature hull on both sides.
+fn check_district_circuit(
+    world: &World,
+    dungeon: &cw_world::campaign::Dungeon,
+    guard: &cw_world::zone::Spawn,
+    ward: usize,
+    furniture: &HashSet<[i32; 3]>,
+) {
+    let [width, depth, height] = guard.appearance.scale;
+    let rx = ((width + 0.998) * 0.5).floor() as i32;
+    let ry = ((depth + 0.998) * 0.5).floor() as i32;
+    let path = guard.ai.as_ref().unwrap().walk_path().unwrap();
+    assert!(path.len() >= 4);
+    for (a, b) in path.iter().zip(path.iter().cycle().skip(1)) {
+        let a = a.map(|p| (p >> 16) as i32);
+        let b = b.map(|p| (p >> 16) as i32);
+        for [x, y, z] in leg(a, b) {
+            for xx in x - rx..=x + rx {
+                for yy in y - ry..=y + ry {
+                    let tile = world.zone(xx.div_euclid(256), yy.div_euclid(256)).unwrap();
+                    assert!(!matches!(tile.block(xx, yy, z - 1)[3] & 31, 0 | 2),
+                        "{} ward {ward} missing road surface {xx},{yy},{}", dungeon.name, z - 1);
+                    assert!((z..z + height.ceil() as i32).all(|zz|
+                        matches!(tile.block(xx, yy, zz)[3] & 31, 0 | 2)
+                        && !furniture.contains(&[xx, yy, zz])),
+                        "{} ward {ward} obstructed patrol at {xx},{yy},{z}", dungeon.name);
+                }
+            }
+        }
+    }
+}
+
+/// Walk through native zone boundaries and check the farthest streets and loot from the
+/// actual teleport arrival, including collisions with native furniture and ceiling height.
+#[test]
+#[ignore = "generates every settlement district in nine native zones"]
+fn enlarged_settlements_connect_all_four_wards_to_the_gate() {
+    let seeds = layout_seeds();
+    for (site, variants) in seeds.iter().enumerate() {
+        let (chapter, slot) = (site / 3, site % 3);
+        for (variant, &seed) in variants.iter().enumerate() {
+            if !campaign_dungeon::village(chapter, slot, variant) {
+                continue;
+            }
+            let mut world = World::new(seed);
+            let d = chapters(seed)[chapter].dungeons[slot];
+            let [cx, cy] = d.center();
+            let [w, h] = campaign_dungeon::footprint(chapter, slot, variant);
+            assert_eq!(
+                [w, h],
+                campaign_dungeon::core_footprint(chapter, slot, variant).map(|r| r * 2)
+            );
+            let mut furniture = HashSet::new();
+            let mut goals = Vec::new();
+            let mut city_zones = 0;
+            for zx in (cx - w) >> 8..=(cx + w) >> 8 {
+                for zy in (cy - h) >> 8..=(cy + h) >> 8 {
+                    world.generate_zone(zx, zy);
+                    let z = world.zone(zx, zy).unwrap();
+                    city_zones += 1;
+                    assert_eq!(
+                        cw_world::campaign::village_shard_at(seed, zx, zy),
+                        Some((chapter, slot))
+                    );
+                    assert_eq!(
+                        z.campaign_site.as_ref().map(|g| g.site),
+                        Some((chapter, slot))
+                    );
+                    furniture.extend(blocking_statics(z));
+                    for chest in z
+                        .statics
+                        .iter()
+                        .filter(|s| campaign_dungeon::treasure::ordinal(s).is_some())
+                    {
+                        let [dx, dy] = [[0, -2], [-2, 0], [0, 2], [2, 0]][chest.rotation as usize];
+                        goals.push([
+                            ((chest.x >> 16) as i32) + dx,
+                            ((chest.y >> 16) as i32) + dy,
+                            (chest.z >> 16) as i32,
+                        ]);
+                    }
+                }
+            }
+            assert!(city_zones > 1);
+            assert_eq!(
+                goals.len(),
+                campaign_dungeon::treasure::count(seed, chapter, slot)
+            );
+            for ward in 0..4 {
+                let [x, y] = campaign_dungeon::district_center(chapter, slot, variant, ward);
+                let edge = [[0, -h + 3], [w - 3, 0], [0, h - 3], [-w + 3, 0]][ward];
+                for [x, y] in [[x, y], edge] {
+                    let (x, y) = (cx + x, cy + y);
+                    let z = world.zone(x >> 8, y >> 8).unwrap();
+                    assert!(campaign_dungeon::discovered_at(Some(z), &d, x, y));
+                    goals.push([x, y, z.top(x, y)]);
+                }
+            }
+            let start = campaign_dungeon::arrival(world.zone(d.zone[0], d.zone[1]).unwrap(), &d)
+                .map(|p| (p >> 16) as i32);
+            let mut unseen: HashSet<_> = goals.into_iter().collect();
+            let mut seen = HashSet::from([start]);
+            let mut queue = VecDeque::from([start]);
+            while let Some(p @ [x, y, z]) = queue.pop_front() {
+                unseen.remove(&p);
+                if unseen.is_empty() {
+                    break;
+                }
+                for [dx, dy] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+                    let (xx, yy) = (x + dx, y + dy);
+                    if (xx - cx).abs() > w || (yy - cy).abs() > h {
+                        continue;
+                    }
+                    let zone = world.zone(xx >> 8, yy >> 8).unwrap();
+                    let col = zone.column(xx, yy);
+                    let kind = |h| col.block_at(h - col.height)[3] & 31;
+                    for zz in [z, z + 1, z - 1] {
+                        let at = [xx, yy, zz];
+                        if seen.contains(&at)
+                            || matches!(kind(zz - 1), 0 | 2)
+                            || !(zz..zz + 3)
+                                .all(|k| kind(k) == 0 && !furniture.contains(&[xx, yy, k]))
+                            || zz < z && kind(z + 2) != 0
+                            || zz > z && world.block(x, y, zz + 2)[3] & 31 != 0
+                        {
+                            continue;
+                        }
+                        seen.insert(at);
+                        queue.push_back(at);
+                    }
+                }
+            }
+            assert!(
+                unseen.is_empty(),
+                "{} seed {seed}, {} inaccessible destinations: {:?}",
+                d.name,
+                unseen.len(),
+                unseen
+                    .iter()
+                    .map(|p| [p[0] - cx, p[1] - cy, p[2]])
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// Exercise the same AI, path search and physics as an unattended live settlement.
+#[test]
+#[ignore = "simulates patrols at all eight settlement layouts"]
+fn village_residents_actually_walk_their_rounds() {
+    let seeds = layout_seeds();
+    for (site, variants) in seeds.iter().enumerate() {
+        let (chapter, slot) = (site / 3, site % 3);
+        for (variant, &seed) in variants.iter().enumerate() {
+            if !campaign_dungeon::village(chapter, slot, variant) {
+                continue;
+            }
+            let mut world = World::new(seed);
+            let dest = chapters(seed)[chapter].dungeons[slot];
+            let [cx, cy] = dest.center();
+            let [w, h] = campaign_dungeon::footprint(chapter, slot, variant);
+            let mut shards = Vec::new();
+            let mut furniture = HashSet::new();
+            for zx in (cx - w).div_euclid(256)..=(cx + w).div_euclid(256) {
+                for zy in (cy - h).div_euclid(256)..=(cy + h).div_euclid(256) {
+                    world.generate_zone(zx, zy);
+                    furniture.extend(blocking_statics(world.zone(zx, zy).unwrap()));
+                    shards.push((zx, zy));
+                }
+            }
+            world.progress.chapter = chapter;
+            let mut party = Party::default();
+            let mut homes = BTreeMap::new();
+            let mut district_members = HashSet::new();
+            let mut watches = [0usize; 4];
+            for (zx, zy) in shards {
+                let zone = world.zone(zx, zy).unwrap();
+                let mut visitor = None;
+                for s in &zone.spawns {
+                    if campaign_dungeon::guard_pack(s.id()).is_none() {
+                        continue;
+                    }
+                    let path = s.ai.as_ref().unwrap().walk_path().unwrap();
+                    visitor = Some([s.x, s.y, s.z]);
+                    assert!(homes.insert(s.id(), ([s.x, s.y], path.len() > 1)).is_none(),
+                        "guard {} appears in two shards of {}", s.id(), dest.name);
+                    let Some(ward) = campaign_dungeon::village_district(s.id()) else { continue };
+                    assert_eq!(s.level, dest.level);
+                    assert_eq!(s.b10e8, 0);
+                    watches[ward] += 1;
+                    district_members.insert(s.id());
+                    check_district_circuit(&world, &dest, s, ward, &furniture);
+                }
+                if let Some(pos) = visitor {
+                    party.approach(&mut world, pos);
+                }
+            }
+            assert!(watches.iter().all(|n| (2..=3).contains(n)), "{} {watches:?}", dest.name);
+            assert_eq!(homes.len(), campaign_dungeon::sentry_count(chapter, slot) + 10);
+            // Only the authored residents stay in the simulation during a quiet round.
+            party.entities.retain(|id, _| homes.contains_key(id));
+            party.states.retain(|id, _| homes.contains_key(id));
+            world.players.clear();
+            let mut moved = HashSet::new();
+            let mut projectiles = Vec::new();
+            let mut dirty = Default::default();
+            for _ in 0..400 {
+                let mut out = ServerUpdate::default();
+                for (&id, &(home, mobile)) in &homes {
+                    if cw_sim::update::update_creature(
+                        &mut world,
+                        &mut party.entities,
+                        &mut party.states,
+                        &mut projectiles,
+                        &mut dirty,
+                        id,
+                        50,
+                        &mut out,
+                    ) {
+                        cw_sim::physics::move_creature(
+                            &mut world,
+                            &mut party.entities,
+                            &mut party.states,
+                            id,
+                            50,
+                            &mut out,
+                        );
+                    }
+                    let e = &party.entities[&id].0;
+                    let pos: [i64; 2] = std::array::from_fn(|axis| {
+                        i64::from_le_bytes(e[axis * 8..axis * 8 + 8].try_into().unwrap())
+                    });
+                    if mobile && (pos[0] - home[0]).abs().max((pos[1] - home[1]).abs()) >= 3 << 16 {
+                        moved.insert(id);
+                    }
+                }
+            }
+            assert!(district_members.is_subset(&moved), "{} outer guards stayed at their posts: {:?}",
+                dest.name, district_members.difference(&moved).collect::<Vec<_>>());
+            assert!(
+                2 * moved.len() >= homes.len() + 1,
+                "{}: {} of {} residents travelled at least three blocks",
+                dest.name,
+                moved.len(),
+                homes.len() + 1
+            );
+        }
+    }
+}
+
 /// Seed selection exercises each of the four authored choices at every slot.
 fn layout_seeds() -> [[i32; cw_world::campaign::DESIGNS_PER_SLOT]; 18] {
     let mut selected = [[None; cw_world::campaign::DESIGNS_PER_SLOT]; 18];
@@ -591,6 +905,56 @@ fn layout_seeds() -> [[i32; cw_world::campaign::DESIGNS_PER_SLOT]; 18] {
     selected.map(|variants| variants.map(|seed| seed.expect("four reachable layouts per slot")))
 }
 
+fn check_seeded_chests(world: &mut World, seed: i32, dungeon: &cw_world::campaign::Dungeon) {
+    let [x, y] = dungeon.zone;
+    let mut treasure_ids = Vec::new();
+    let radius = i32::from(campaign_dungeon::village(
+        dungeon.chapter,
+        dungeon.slot,
+        dungeon.variant,
+    ));
+    for dx in -radius..=radius {
+        for dy in -radius..=radius {
+            let (zx, zy) = (x + dx, y + dy);
+            world.generate_zone(zx, zy);
+            let zone = world.zone(zx, zy).unwrap();
+            for (index, chest) in zone.statics.iter().enumerate().filter(|(_, s)| {
+                campaign_dungeon::treasure::owner(s) == Some((dungeon.chapter, dungeon.slot))
+            }) {
+                treasure_ids.push(campaign_dungeon::treasure::ordinal(chest).unwrap());
+                let [px, py, pz] = [chest.x, chest.y, chest.z].map(|v| (v >> 16) as i32);
+                assert!(zone.contains(px, py));
+                let [nx, ny] = [[0, -2], [-2, 0], [0, 2], [2, 0]][chest.rotation as usize];
+                assert!(zone.contains(px + nx, py + ny));
+                let aim = [
+                    chest.x + (i64::from(nx) << 16),
+                    chest.y + (i64::from(ny) << 16),
+                    chest.z,
+                ];
+                assert_eq!(
+                    cw_sim::client::nearest_static(world, aim),
+                    (zx, zy, index as i32),
+                    "treasure interaction prompt in {}",
+                    dungeon.name
+                );
+                assert!(!matches!(
+                    zone.block(px + nx, py + ny, pz - 1)[3] & 31,
+                    0 | 2
+                ));
+                assert!((pz..pz + 3).all(|h| zone.block(px + nx, py + ny, h)[3] & 31 == 0));
+            }
+        }
+    }
+    treasure_ids.sort_unstable();
+    let count = campaign_dungeon::treasure::count(seed, dungeon.chapter, dungeon.slot);
+    assert_eq!(
+        treasure_ids,
+        (0..count).collect::<Vec<_>>(),
+        "{}",
+        dungeon.name
+    );
+}
+
 #[test]
 #[ignore = "generates and traverses all 72 seeded dungeon layouts"]
 fn all_authored_layouts_have_walkable_encounters_and_their_intended_guardian_access() {
@@ -602,6 +966,7 @@ fn all_authored_layouts_have_walkable_encounters_and_their_intended_guardian_acc
             assert_eq!(dungeon.variant, variant);
             let [x, y] = dungeon.zone;
             world.generate_zone(x, y);
+            check_seeded_chests(&mut world, seed, &dungeon);
             if let Err(errors) = check_layout(world.zone_mut(x, y).unwrap(), &dungeon) {
                 failures.push(format!(
                     "{} variant {variant} seed {seed}: {}",
@@ -662,17 +1027,12 @@ fn run_campaign(seed: i32) {
                 );
             } else {
                 let mut killed = 0;
-                // Explore from the far end to exercise the freedom to choose a route.
-                // Leave the first room until last and stop fighting at the threshold.
-                // Even a three-room site then has a sealed, populated boss chamber.
+                // Leave a wing unexplored. Visit the most heavily defended rooms first
+                // so the party can reach the guard requirement without that detour.
+                let required = cw_world::dungeon_access::required_room_visits(visits.len());
                 let mut order: Vec<_> = (0..visits.len()).rev().collect();
-                let unvisited = order
-                    .iter()
-                    .rposition(|&r| world.dungeon_access.visit_mask(chapter, slot) & (1 << r) == 0)
-                    .unwrap();
-                let last = order.len() - 1;
-                order.swap(last, unvisited);
-                for (n, &room) in order.iter().enumerate() {
+                order.sort_by_key(|&r| std::cmp::Reverse(campaign_dungeon::guard_count(chapter, slot, r)));
+                for &room in order.iter().take(required) {
                     let pos = visits[room];
                     party.approach(&mut world, pos);
                     assert_ne!(
@@ -704,17 +1064,21 @@ fn run_campaign(seed: i32) {
                         );
                         assert_eq!(party.entities.contains_key(&boss), killed == threshold);
                         if killed == threshold {
-                            assert!(n < last);
-                            assert!(world.guardian_is_sealed(boss));
-                            assert!(!party.strike(&mut world, boss));
+                            let visited = world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize;
+                            assert_eq!(world.guardian_is_sealed(boss), visited < required);
+                            if visited < required {
+                                assert!(!party.strike(&mut world, boss));
+                            }
                         }
                     }
                     assert_eq!(
                         world.dungeon_access.is_open(chapter, slot),
-                        n == last && killed == threshold
+                        world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize >= required
+                            && killed == threshold
                     );
                 }
                 assert_eq!(killed, threshold);
+                assert!((world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize) < visits.len());
             }
             assert!(!world.guardian_is_sealed(boss));
             let z = world.zone(x, y).unwrap();

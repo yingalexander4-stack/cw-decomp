@@ -4162,7 +4162,12 @@ mod tests {
         let flight = build_pose_with(&e, 0, &inp, &mut state);
         e.0[off::MODE] = cw_sim::dragon::FIREBOLT;
         wf(&mut e, 0x3c, cw_sim::dragon::DASH_IMPULSE);
+        let mut dive_state = state.clone();
         let dash = build_pose_with(&e, cw_sim::dragon::WINDUP_MS, &inp, &mut state);
+        wf(&mut e, 0x3c, 0.0);
+        wf(&mut e, 0x44, -cw_sim::dragon::DASH_IMPULSE);
+        let dive = build_pose_with(&e, cw_sim::dragon::WINDUP_MS, &inp, &mut dive_state);
+        assert_eq!(part(&dive, PartSlot::WingRight).matrix, part(&dash, PartSlot::WingRight).matrix);
         let tip = glam::Vec3::new(24.0, 10.0, 3.0);
         let wing_span = |pose: &Pose| {
             let right = part(pose, PartSlot::WingRight).matrix.transform_point3(tip);

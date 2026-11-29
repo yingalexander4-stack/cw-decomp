@@ -1,19 +1,45 @@
 //! Survey candidate zones before the innkeeper publishes any destination. Only the
 //! native region records and terrain functions are needed, not a generated voxel zone.
+mod approach;
+
 use super::{Chapter, Dungeon, biome_center, region, regional_chapter};
-use crate::{World, campaign_dungeon::footprint};
+use crate::{
+    World,
+    campaign_dungeon::{core_footprint, footprint},
+};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-#[derive(Clone, Copy)]
+/// A settlement's streets can extend into the eight zones beside its central landmark.
+#[derive(Clone)]
 pub(crate) struct Foundation {
     pub zone: [i32; 2],
     pub half_size: [i32; 2],
     pub floor: i32,
-    /// Nine by nine native height samples, 32 blocks apart. Rigid monuments
-    /// instead use a single masonry datum.
-    grades: Option<[i16; 81]>,
+    /// Gate to dry native ground. Local X/Y with absolute floor Z; ships have no land road.
+    pub(crate) driveway: Vec<[i32; 3]>,
+    /// Surveyed extent, including the outlying streets of quest settlements.
+    pub(crate) reserved_half_size: [i32; 2],
+    grades: Option<Arc<Grades>>,
+}
+
+struct Grades {
+    side: usize,
+    heights: Vec<i16>,
+    /// Excavation or fill against the native height field in the surveyed streets.
+    p95_earthwork: i32,
+    max_earthwork: i32,
+}
+
+impl Grades {
+    fn gentle(&self) -> bool {
+        self.p95_earthwork <= 12 && self.max_earthwork <= 38
+    }
+
+    fn earthwork_score(&self) -> f32 {
+        (self.p95_earthwork * 12 + self.max_earthwork * 2) as f32
+    }
 }
 
 impl Foundation {
@@ -24,26 +50,29 @@ impl Foundation {
     /// Absolute surface elevation at a local block; the same deterministic survey
     /// is shared by buildings, roads, encounter records, and neighbouring zones.
     pub(crate) fn floor_at(&self, x: i32, y: i32) -> i32 {
-        let Some(samples) = &self.grades else {
+        let Some(grades) = &self.grades else {
             return self.floor;
         };
         let axis = |n: i32| {
-            let offset = (n + 128).clamp(0, 256);
-            let i = (offset / 32).min(7);
+            let radius = (grades.side as i32 / 2) * 32;
+            let offset = (n + radius).clamp(0, radius * 2);
+            let i = (offset / 32).min(grades.side as i32 - 2);
             (i as usize, (offset - i * 32) as f32 / 32.0)
         };
         let (i, fx) = axis(x);
         let (j, fy) = axis(y);
-        let a = j * 9 + i;
+        let samples = &grades.heights;
+        let a = j * grades.side + i;
         let lerp = |k: usize| f32::from(samples[k]) * (1.0 - fx) + f32::from(samples[k + 1]) * fx;
-        (lerp(a) * (1.0 - fy) + lerp(a + 9) * fy).round() as i32
+        (lerp(a) * (1.0 - fy) + lerp(a + grades.side) * fy).round() as i32
     }
 
     /// A loose surface rock crossing a future enclosure would leave half a rock
     /// sticking through the outer wall when the builder grades its interior.
-    pub(crate) fn intersects_rock(self, x: i32, y: i32, rx: i32, ry: i32) -> bool {
+    pub(crate) fn intersects_rock(&self, x: i32, y: i32, rx: i32, ry: i32) -> bool {
         let [cx, cy] = self.zone.map(|z| z * 256 + 128);
-        (x - cx).abs() <= self.half_size[0] + rx + 6 && (y - cy).abs() <= self.half_size[1] + ry + 6
+        (x - cx).abs() <= self.reserved_half_size[0] + rx + 6
+            && (y - cy).abs() <= self.reserved_half_size[1] + ry + 6
     }
 }
 
@@ -51,6 +80,8 @@ pub(super) struct Atlas {
     pub chapters: [Chapter; 6],
     foundations: [[Foundation; 3]; 6],
     pub(super) towns: [Option<super::FrontierTown>; 5],
+    moved_sites: Vec<(usize, [i32; 2])>,
+    pub(super) landing_banks: [Option<[i32; 2]>; 2],
 }
 
 // The simulation, generator and renderer ask about the same seed. The fast path
@@ -89,11 +120,16 @@ pub(crate) fn foundation(seed: i32, zx: i32, zy: i32) -> Option<Foundation> {
         return None;
     }
     with_atlas(seed, |a| {
-        a.foundations.iter().flatten().copied().find(|site| {
-            let [w, h] = site.half_size;
-            let [x, y] = site.zone;
-            (zx - x).abs() * 256 <= w + SHOULDER + 128 && (zy - y).abs() * 256 <= h + SHOULDER + 128
-        })
+        a.foundations
+            .iter()
+            .flatten()
+            .find(|site| {
+                let [w, h] = site.reserved_half_size;
+                let [x, y] = site.zone;
+                (zx - x).abs() * 256 <= w + SHOULDER + 128
+                    && (zy - y).abs() * 256 <= h + SHOULDER + 128
+            })
+            .cloned()
     })
 }
 
@@ -113,16 +149,20 @@ fn survey(seed: i32) -> Atlas {
     // The dungeon survey reads the same town cells and shore as actual terrain.
     let mut world = World::without_frontiers(seed, true);
     world.install_frontiers(towns);
-    let foundations = std::array::from_fn(|chapter| {
+    // Reconstruct the previous edition before reserving the new streets. A village
+    // can move only if its extension conflicts with existing terrain or landmarks.
+    let mut foundations: [[Foundation; 3]; 6] = std::array::from_fn(|chapter| {
         let center = biome_center(seed, chapter);
         let mut used = chapters[chapter].dungeons.map(|d| d.zone);
         std::array::from_fn(|slot| {
             let dungeon = chapters[chapter].dungeons[slot];
-            let extent = footprint(chapter, slot, dungeon.variant);
+            let extent = core_footprint(chapter, slot, dungeon.variant);
             let mut site = Foundation {
                 zone: dungeon.zone,
                 half_size: extent,
+                reserved_half_size: extent,
                 floor: 0,
+                driveway: Vec::new(),
                 grades: None,
             };
             // The ship already has a permanent deepwater anchorage. Survey the
@@ -138,6 +178,7 @@ fn survey(seed: i32) -> Atlas {
                     &used,
                     chapters[chapter].arena,
                     chapters[chapter].hub,
+                    false,
                 );
                 used[slot] = site.zone;
                 chapters[chapter].dungeons[slot].zone = site.zone;
@@ -145,11 +186,151 @@ fn survey(seed: i32) -> Atlas {
             site
         })
     });
+    let old_zones = chapters.map(|ch| ch.dungeons.map(|d| d.zone));
+    let mut moved_sites = Vec::new();
+    for c in 0..6 {
+        for slot in 0..3 {
+            if (c, slot) == (4, 1) {
+                continue;
+            }
+            let mut dungeon = chapters[c].dungeons[slot];
+            let extent = footprint(c, slot, dungeon.variant);
+            let site = &mut foundations[c][slot];
+            let core = site.half_size;
+            let used = chapters[c].dungeons.map(|d| d.zone);
+            if extent != core {
+                let fits =
+                    settlement_fits(&mut world, dungeon, site.zone, extent, chapters[c].arena);
+                site.reserved_half_size = extent;
+                site.drape(&world, c == 4);
+                if !fits || !site.grades.as_ref().unwrap().gentle() {
+                    *site = choose(
+                        &mut world,
+                        dungeon,
+                        extent,
+                        biome_center(seed, c),
+                        &used,
+                        chapters[c].arena,
+                        chapters[c].hub,
+                        false,
+                    );
+                    site.half_size = core;
+                    dungeon.zone = site.zone;
+                }
+            }
+            let mut road = approach::driveway(&world, dungeon, site.zone, extent);
+            if road.is_none() && c == 4 {
+                // Some maritime sectors are entirely offshore. Grow a tidal spit off
+                // the existing island before native terrain generation, preserving the
+                // harbor, the other ocean sectors and deep water beside the landing.
+                let [x, y] = dungeon.center();
+                let gate = if extent != core {
+                    -extent[1]
+                } else {
+                    -extent[1] - 2
+                };
+                world.campaign_shores.landing_banks[slot / 2] = Some([x, y + gate - 28]);
+                road = approach::driveway(&world, dungeon, site.zone, extent);
+                if road.is_none() {
+                    world.campaign_shores.landing_banks[slot / 2] = None;
+                }
+                if road.is_some() && site.follows_terrain() {
+                    site.drape(&world, true);
+                }
+            }
+            if let Some(path) = road {
+                site.driveway = path;
+            } else {
+                *site = choose(
+                    &mut world,
+                    dungeon,
+                    extent,
+                    biome_center(seed, c),
+                    &used,
+                    chapters[c].arena,
+                    chapters[c].hub,
+                    true,
+                );
+                site.half_size = core;
+            }
+            chapters[c].dungeons[slot].zone = site.zone;
+            if old_zones[c][slot] != site.zone {
+                moved_sites.push((c * 3 + slot, old_zones[c][slot]));
+            }
+        }
+    }
     Atlas {
+        landing_banks: world.campaign_shores.landing_banks,
+        moved_sites,
         chapters,
         foundations,
         towns,
     }
+}
+
+/// Old central-zone roster sources needed by the one-time save migration.
+pub(crate) fn moved_sites(seed: i32) -> Vec<(usize, [i32; 2])> {
+    with_atlas(seed, |atlas| atlas.moved_sites.clone())
+}
+
+/// Keep the entire built district inside its climate and out of the Alpha's town,
+/// dungeon, canyon and boss reservations. The generators share these region records.
+fn settlement_fits(
+    world: &mut World,
+    dungeon: Dungeon,
+    zone: [i32; 2],
+    extent: [i32; 2],
+    arena: [i32; 2],
+) -> bool {
+    let [x, y] = zone.map(|z| z * 256 + 128);
+    let [w, h] = extent;
+    let biome = region(world.seeds.seed(), dungeon.chapter);
+    if squared([
+        ((x - arena[0]).abs() - w).max(0),
+        ((y - arena[1]).abs() - h).max(0),
+    ]) < 180 * 180
+    {
+        return false;
+    }
+    for zx in (x - w - SHOULDER) >> 8..=(x + w + SHOULDER) >> 8 {
+        for zy in (y - h - SHOULDER) >> 8..=(y + h + SHOULDER) >> 8 {
+            world.create_region(zx >> 6, zy >> 6);
+            let r = world.region(zx >> 6, zy >> 6).unwrap();
+            if r.zones[((zx & 63) * 64 + (zy & 63)) as usize].kind != 0 {
+                return false;
+            }
+            if let Some(cell) = world.cell_at_block(zx * 256 + 128, zy * 256 + 128)
+                && cell.kind != 0
+                && (cell.x >> 24, cell.y >> 24) == (i64::from(zx), i64::from(zy))
+            {
+                return false;
+            }
+        }
+    }
+    if overlaps_canyon(world, x, y, extent) {
+        return false;
+    }
+    if dungeon.chapter == 4 {
+        // The waterfront needs a dry bank for houses and an approach from the sea.
+        // A uniformly shallow shoal would lift the whole town to one artificial plane.
+        let mut bank = f32::MIN;
+        for dx in [-w / 2, -w / 4, 0, w / 4, w / 2] {
+            for dy in [-h / 2, -h / 4, 0, h / 4, h / 2] {
+                bank = bank.max(ground(world, x + dx, y + dy));
+            }
+        }
+        if bank < 5.0 {
+            return false;
+        }
+    }
+    for dx in [-w, 0, w] {
+        for dy in [-h, 0, h] {
+            if world.nearest_climate_region(x + dx, y + dy) != (biome[0], biome[1]) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn squared([x, y]: [i32; 2]) -> i32 {
@@ -216,34 +397,61 @@ fn open_landscape(d: Dungeon) -> bool {
         )
 }
 
-fn native_grades(world: &World, zone: [i32; 2], shore: bool) -> [i16; 81] {
+fn native_grades(world: &World, zone: [i32; 2], shore: bool, extent: [i32; 2]) -> Grades {
+    let half = (extent[0].max(extent[1]).max(128) + 31) / 32;
+    let side = (half * 2 + 1) as usize;
     let [cx, cy] = zone.map(|v| v * 256 + 128);
-    let mut samples = std::array::from_fn(|i| {
-        let x = cx + (i as i32 % 9 - 4) * 32;
-        let y = cy + (i as i32 / 9 - 4) * 32;
-        // In a fishing village the bottom landing is a pier above mean tide.
-        (ground(world, x, y).round() as i16).max(if shore { 1 } else { i16::MIN })
-    });
+    let terrain: Vec<_> = (0..side * side)
+        .map(|i| {
+            let x = cx + ((i % side) as i32 - half) * 32;
+            let y = cy + ((i / side) as i32 - half) * 32;
+            // In a fishing village the bottom landing is a pier above mean tide.
+            ground(world, x, y).round() as i16
+        })
+        .collect();
+    let mut samples: Vec<_> = terrain
+        .iter()
+        .map(|&z| if shore { z.max(1) } else { z })
+        .collect();
     // A high point may be a tiny rock outcrop. Limit its contribution to the
     // grade of a street (one rise per four blocks), leaving that outcrop among
     // the undisturbed verges. Two raster sweeps compute the neighbour envelope.
-    for i in 0..81 {
-        if i % 9 > 0 {
+    for i in 0..samples.len() {
+        if i % side > 0 {
             samples[i] = samples[i].min(samples[i - 1] + 8);
         }
-        if i >= 9 {
-            samples[i] = samples[i].min(samples[i - 9] + 8);
+        if i >= side {
+            samples[i] = samples[i].min(samples[i - side] + 8);
         }
     }
-    for i in (0..81).rev() {
-        if i % 9 < 8 {
+    for i in (0..samples.len()).rev() {
+        if i % side + 1 < side {
             samples[i] = samples[i].min(samples[i + 1] + 8);
         }
-        if i < 72 {
-            samples[i] = samples[i].min(samples[i + 9] + 8);
+        if i + side < samples.len() {
+            samples[i] = samples[i].min(samples[i + side] + 8);
         }
     }
-    samples
+    let mut cuts: Vec<_> = samples
+        .iter()
+        .zip(terrain)
+        .map(|(street, ground)| i32::from(*street).abs_diff(i32::from(ground)) as i32)
+        .collect();
+    cuts.sort_unstable();
+    Grades {
+        side,
+        heights: samples,
+        p95_earthwork: cuts[cuts.len() * 95 / 100],
+        max_earthwork: cuts[cuts.len() - 1],
+    }
+}
+
+impl Foundation {
+    fn drape(&mut self, world: &World, shore: bool) {
+        let samples = native_grades(world, self.zone, shore, self.reserved_half_size);
+        self.floor = i32::from(samples.heights[samples.heights.len() / 2]);
+        self.grades = Some(Arc::new(samples));
+    }
 }
 
 fn choose(
@@ -254,18 +462,26 @@ fn choose(
     used: &[[i32; 2]; 3],
     arena: [i32; 2],
     hub: [i32; 2],
+    require_approach: bool,
 ) -> Foundation {
     let [ax, ay] = dungeon.zone;
     let biome = region(world.seeds.seed(), dungeon.chapter);
     let mut coarse = Vec::new();
+    let mut roads = std::collections::HashMap::new();
     let [w, h] = extent;
     let follows = open_landscape(dungeon);
-    for radius in [5i32, 10, 24] {
+    let expanded = extent != core_footprint(dungeon.chapter, dungeon.slot, dungeon.variant);
+    let radii: &[i32] = if require_approach || expanded {
+        &[5, 10, 24, 25]
+    } else {
+        &[5, 10, 24]
+    };
+    for &radius in radii {
         for dx in -radius..=radius {
             for dy in -radius..=radius {
                 let [zx, zy] = [ax + dx, ay + dy];
                 let [x, y] = [zx * 256 + 128, zy * 256 + 128];
-                let apart = if radius < 24 {
+                let apart = if radius < 24 || ((require_approach || expanded) && radius == 24) {
                     spaced([zx, zy], dungeon.slot, used, center)
                 } else {
                     // On a very constrained coast, relax the ideal triangle before
@@ -300,6 +516,9 @@ fn choose(
                     }
                 }
                 if overlaps_canyon(world, x, y, extent) {
+                    continue;
+                }
+                if expanded && !settlement_fits(world, dungeon, [zx, zy], extent, arena) {
                     continue;
                 }
                 let corners = [[-w, -h], [w, -h], [-w, h], [w, h]];
@@ -350,7 +569,36 @@ fn choose(
                 coarse.push((score + if beside_landmark { 240.0 } else { 0.0 }, [zx, zy]));
             }
         }
+        if require_approach {
+            // Survey only promising zones first. If necessary try the next group
+            // before expanding the search; never lower the dry endpoint requirement.
+            coarse.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for &(_, zone) in &coarse {
+                if roads.contains_key(&zone) {
+                    continue;
+                }
+                if let Some(road) = approach::driveway(world, dungeon, zone, extent) {
+                    roads.insert(zone, road);
+                    if roads.len() >= 18 {
+                        break;
+                    }
+                }
+            }
+            coarse.retain(|(_, zone)| roads.contains_key(zone));
+        }
         if !coarse.is_empty() {
+            if expanded && radius < 24 {
+                // Widen the search if each nearby buildable district would need
+                // deep cuts or fill. Candidate selection favours gentle streets.
+                coarse.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if !coarse.iter().take(12).any(|(_, zone)| {
+                    native_grades(world, *zone, dungeon.chapter == 4, extent).gentle()
+                }) {
+                    coarse.clear();
+                    roads.clear();
+                    continue;
+                }
+            }
             break;
         }
     }
@@ -431,14 +679,26 @@ fn choose(
         } else {
             range
         };
-        let score = terrain + elevation + coarse_score * 0.2 + ecology + lake_samples as f32 * 12.0;
-        if best.is_none_or(|(s, _)| score < s) {
+        let earthwork = if expanded {
+            native_grades(world, zone, dungeon.chapter == 4, extent).earthwork_score()
+        } else {
+            0.0
+        };
+        let score = terrain
+            + elevation
+            + coarse_score * 0.2
+            + ecology
+            + lake_samples as f32 * 12.0
+            + earthwork;
+        if best.as_ref().is_none_or(|(s, _)| score < *s) {
             best = Some((
                 score,
                 Foundation {
                     zone,
                     grades: None,
+                    driveway: Vec::new(),
                     half_size: extent,
+                    reserved_half_size: extent,
                     // The Alpha layers stone and soil above its height field. Set
                     // construction near the upper shoulder of the patch, keeping
                     // an uphill wall from disappearing into a cut.
@@ -450,12 +710,18 @@ fn choose(
     // The last search includes the entire compact biome, retaining only hard
     // exclusions and separation from its other two landmarks.
     let mut plan = best
-        .expect("quest biome has unreserved terrain outside its canyons")
+        .unwrap_or_else(|| {
+            panic!(
+                "quest survey failed for seed {} range {extent:?} dungeon {dungeon:?}",
+                world.seeds.seed()
+            )
+        })
         .1;
+    if require_approach {
+        plan.driveway = roads.remove(&plan.zone).expect("surveyed land approach");
+    }
     if follows {
-        let samples = native_grades(world, plan.zone, dungeon.chapter == 4);
-        plan.floor = i32::from(samples[4 * 9 + 4]);
-        plan.grades = Some(samples);
+        plan.drape(world, dungeon.chapter == 4);
     }
     plan
 }
@@ -472,6 +738,59 @@ mod tests {
                 .iter()
                 .rposition(|b| !matches!(b[3] & 31, 0 | 2 | 7 | 8))
                 .map_or(-1, |i| i as i32)
+    }
+
+    /// Compare the actual ground in each owning zone before and after construction.
+    /// A settlement's original single-zone boundary can now run through a street.
+    fn survey_built_ground(
+        world: &mut World,
+        site: Dungeon,
+        [w, h]: [i32; 2],
+    ) -> (Vec<([i32; 2], i32, i32)>, Vec<([i32; 2], i32, i32)>) {
+        let [cx, cy] = site.center();
+        let mut samples = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let mut add = |dx, dy, rim| {
+            samples
+                .entry(((cx + dx) >> 8, (cy + dy) >> 8))
+                .or_default()
+                .push(([dx, dy], rim));
+        };
+        for dx in (-w..=w).step_by(4) {
+            for dy in (-h..=h).step_by(4) {
+                add(dx, dy, false);
+            }
+            for dy in [-h - 2, h + 2] {
+                add(dx, dy, true);
+            }
+        }
+        for dy in (-h..=h).step_by(4) {
+            for dx in [-w - 2, w + 2] {
+                add(dx, dy, true);
+            }
+        }
+        let (mut interior, mut rim) = (Vec::new(), Vec::new());
+        for ((zx, zy), points) in samples {
+            let mut native = Vec::new();
+            world.generate_zone_stages(zx, zy, &mut |stage, z| {
+                if stage == Stage::Decor2 {
+                    native.extend(
+                        points
+                            .iter()
+                            .map(|([a, b], _)| ground_surface(z, cx + a, cy + b)),
+                    );
+                }
+            });
+            let zone = world.zone(zx, zy).unwrap();
+            for (([dx, dy], is_rim), before) in points.into_iter().zip(native) {
+                let after = ground_surface(zone, cx + dx, cy + dy);
+                if is_rim {
+                    rim.push(([dx, dy], before, after));
+                } else {
+                    interior.push(([dx, dy], before, after));
+                }
+            }
+        }
+        (interior, rim)
     }
 
     #[test]
@@ -554,6 +873,164 @@ mod tests {
     }
 
     #[test]
+    fn surveyed_land_approaches_continue_into_native_dry_terrain() {
+        let mut prev_failed = 0;
+        let mut total = 0;
+        for seed in [26879, 1, 4, -9173, 17, 92] {
+            let mut world = World::new(seed);
+            let mut previous = World::without_frontiers(seed, true);
+            previous.install_frontiers(world.frontier_towns);
+            let moved = moved_sites(seed);
+            for ch in super::super::chapters(seed) {
+                for d in ch.dungeons {
+                    let [cx, cy] = d.center();
+                    let plan = foundation(seed, d.zone[0], d.zone[1]).unwrap();
+                    if (d.chapter, d.slot) == (4, 1) {
+                        assert!(plan.driveway.is_empty());
+                        continue;
+                    }
+                    let old = moved
+                        .iter()
+                        .find(|(site, _)| *site == d.chapter * 3 + d.slot)
+                        .map_or(d.zone, |(_, old)| *old);
+                    for xx in -1..=1 {
+                        for yy in -1..=1 {
+                            previous.create_region((old[0] + xx) >> 6, (old[1] + yy) >> 6);
+                        }
+                    }
+                    if approach::driveway(&previous, d, old, plan.reserved_half_size).is_none() {
+                        prev_failed += 1;
+                    }
+                    total += 1;
+                    let &[x, y, z] = plan.driveway.last().unwrap();
+                    let start = plan.driveway[0];
+                    assert_eq!(start[0], 0);
+                    assert_eq!(
+                        start[1],
+                        -plan.reserved_half_size[1]
+                            - if plan.reserved_half_size == plan.half_size {
+                                2
+                            } else {
+                                0
+                            }
+                    );
+                    assert!((x.abs().max((y - start[1]).abs())) >= 40);
+                    for p in plan.driveway.windows(2) {
+                        assert!(p[1][2].abs_diff(p[0][2]) <= 5);
+                    }
+                    for dx in [-3, 0, 3] {
+                        for dy in [0, -4, -8] {
+                            let [wx, wy] = [cx + x + dx, cy + y + dy];
+                            world.create_region(wx >> 14, wy >> 14);
+                            let (h, water) =
+                                crate::generate::natural_surfaces(&world, wx, wy).unwrap();
+                            assert_eq!(water, None, "seed {seed}, {} terminal verge", d.name);
+                            if dx == 0 && dy == 0 {
+                                assert_eq!(h, z);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            prev_failed > 0,
+            "sample must include improvised or missing legacy landings"
+        );
+        eprintln!(
+            "dry routes at legacy pins: {}/{}; surveyed destinations: {total}/{total}",
+            total - prev_failed,
+            total
+        );
+    }
+
+    #[test]
+    #[ignore = "compares the field survey with actual generated Alpha water and dry ground"]
+    fn field_samples_match_the_native_voxel_terrain_pass() {
+        for (seed, chapter, slot) in [(26879, 1, 0), (4, 4, 0), (-9173, 3, 2)] {
+            let mut world = World::new(seed);
+            let d = super::super::chapters(seed)[chapter].dungeons[slot];
+            let [cx, cy] = d.center();
+            let [zx, zy] = d.zone;
+            world.create_region(zx >> 6, zy >> 6);
+            let mut samples = Vec::new();
+            for x in (-120..120).step_by(9) {
+                for y in (-120..120).step_by(9) {
+                    let (floor, water) =
+                        crate::generate::natural_surfaces(&world, cx + x, cy + y).unwrap();
+                    samples.push((cx + x, cy + y, floor, water));
+                }
+            }
+            world.generate_zone_stages(zx, zy, &mut |stage, z| {
+                if stage != Stage::Terrain {
+                    return;
+                }
+                for &(x, y, expected, water) in &samples {
+                    let floor = ground_surface(z, x, y);
+                    assert_eq!(floor, expected, "native ground at ({x},{y}) seed {seed}");
+                    assert_eq!(
+                        z.block(x, y, floor + 1)[3] & 31 == 2,
+                        water.is_some(),
+                        "native water at ({x},{y}) seed {seed}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn expanded_villages_reserve_their_outer_districts_and_survey_the_far_street_grades() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut relocated = 0;
+        for seed in [26879, 1, 4, -9173, 17, 92, 2, 3, 5, 6, 7, 8] {
+            let mut world = World::new(seed);
+            for chapter in super::super::chapters(seed) {
+                for dungeon in chapter.dungeons {
+                    let [zx, zy] = dungeon.zone;
+                    let plan = foundation(seed, zx, zy).unwrap();
+                    let core = core_footprint(dungeon.chapter, dungeon.slot, dungeon.variant);
+                    assert_eq!(plan.half_size, core);
+                    if !crate::campaign_dungeon::village(
+                        dungeon.chapter,
+                        dungeon.slot,
+                        dungeon.variant,
+                    ) {
+                        assert_eq!(plan.reserved_half_size, core);
+                        continue;
+                    }
+                    seen.insert((dungeon.chapter, dungeon.slot, dungeon.variant));
+                    let extent = core.map(|r| r * 2);
+                    assert_eq!(plan.reserved_half_size, extent);
+                    assert!(settlement_fits(
+                        &mut world,
+                        dungeon,
+                        dungeon.zone,
+                        extent,
+                        chapter.arena
+                    ));
+                    let [w, h] = extent;
+                    let [cx, cy] = dungeon.center();
+                    // A skirt is sampled in the same frame whether the centre, edge or corner zone loads first.
+                    for x in [-w, -w / 2, 0, w / 2, w] {
+                        for y in [-h, -h / 2, 0, h / 2, h] {
+                            let neighbor = foundation(seed, (cx + x) >> 8, (cy + y) >> 8).unwrap();
+                            assert_eq!(neighbor.zone, dungeon.zone);
+                            assert_eq!(neighbor.floor_at(x, y), plan.floor_at(x, y));
+                        }
+                    }
+                    let grades = plan.grades.as_ref().unwrap();
+                    assert!(grades.side as i32 / 2 * 32 >= w.max(h));
+                }
+            }
+            let moved = moved_sites(seed);
+            eprintln!("village relocations on {seed}: {moved:?}");
+            relocated += moved.len();
+        }
+        assert_eq!(seen.len(), 8);
+        assert!(relocated > 0);
+    }
+
+    #[test]
     fn grassland_watches_overlook_their_approaches_and_stockades_are_wooded() {
         for seed in [26879, 1, 4, -9173, 17, 92] {
             let chapter = super::super::chapters(seed)[0];
@@ -598,33 +1075,7 @@ mod tests {
             let [zx, zy] = d.zone;
             let f = foundation(seed, zx, zy).unwrap();
             assert!(f.follows_terrain());
-            let [cx, cy] = d.center();
-            let [w, h] = f.half_size;
-            let mut land = Vec::new();
-            let mut verge = Vec::new();
-            world.generate_zone_stages(zx, zy, &mut |stage, z| {
-                if stage != Stage::Decor2 {
-                    return;
-                }
-                for dx in (-w..=w).step_by(4) {
-                    for dy in (-h..=h).step_by(4) {
-                        land.push((dx, dy, ground_surface(z, cx + dx, cy + dy)));
-                    }
-                }
-                for k in (-w..=w).step_by(4) {
-                    if k.abs() < 12 {
-                        continue;
-                    }
-                    for dy in [-h - 2, h + 2] {
-                        verge.push(([k, dy], ground_surface(z, cx + k, cy + dy)));
-                    }
-                }
-                for k in (-h..=h).step_by(4) {
-                    for dx in [-w - 2, w + 2] {
-                        verge.push(([dx, k], ground_surface(z, cx + dx, cy + k)));
-                    }
-                }
-            });
+            let (land, verge) = survey_built_ground(&mut world, d, f.reserved_half_size);
             let z = world.zone(zx, zy).unwrap();
             let geom = z.campaign_site.as_ref().unwrap();
             let mut per_room = Vec::new();
@@ -637,13 +1088,11 @@ mod tests {
             let relief = per_room.last().unwrap() - per_room[0];
             let unchanged = land
                 .iter()
-                .filter(|(x, y, original)| ground_surface(z, cx + x, cy + y) == *original)
+                .filter(|(_, before, after)| before == after)
                 .count();
             let undisturbed = verge
                 .iter()
-                .filter(|([x, y], original)| {
-                    (ground_surface(z, cx + x, cy + y) - original).abs() <= 1
-                })
+                .filter(|(_, before, after)| before.abs_diff(*after) <= 1)
                 .count();
             eprintln!(
                 "open built {seed}/{chapter}/{slot}: station relief {relief}, native columns {unchanged}/{}, native verge {undisturbed}/{}",
@@ -672,30 +1121,13 @@ mod tests {
                 let [zx, zy] = site.zone;
                 let [cx, cy] = site.center();
                 let f = foundation(seed, zx, zy).unwrap();
-                let [w, h] = f.half_size;
                 let mut world = World::new(seed);
-                let mut native = Vec::new();
-                let mut native_rim = std::collections::HashMap::new();
-                world.generate_zone_stages(zx, zy, &mut |stage, z| {
-                    if stage == Stage::Decor2 {
-                        for dx in (-w..=w).step_by(4) {
-                            for dy in (-h..=h).step_by(4) {
-                                native
-                                    .push(ground_surface(z, cx + dx, cy + dy) - f.floor_at(dx, dy));
-                            }
-                        }
-                        for dx in (-w..=w).step_by(5) {
-                            for dy in [-h - 2, h + 2] {
-                                native_rim.insert([dx, dy], ground_surface(z, cx + dx, cy + dy));
-                            }
-                        }
-                        for dy in (-h..=h).step_by(5) {
-                            for dx in [-w - 2, w + 2] {
-                                native_rim.insert([dx, dy], ground_surface(z, cx + dx, cy + dy));
-                            }
-                        }
-                    }
-                });
+                let (interior, native_rim) =
+                    survey_built_ground(&mut world, site, f.reserved_half_size);
+                let mut native: Vec<_> = interior
+                    .into_iter()
+                    .map(|([dx, dy], native, _)| native - f.floor_at(dx, dy))
+                    .collect();
                 native.sort_unstable();
                 let p95 = native[native.len() * 95 / 100];
                 let terrain = world.zone(zx, zy).unwrap();
@@ -703,13 +1135,9 @@ mod tests {
                 let arrival = ground_surface(terrain, x, y);
                 let mut rim: Vec<_> = native_rim
                     .into_iter()
-                    .map(|([dx, dy], original)| {
-                        let expected = if f.follows_terrain() {
-                            original
-                        } else {
-                            f.floor
-                        };
-                        (ground_surface(terrain, cx + dx, cy + dy) - expected).abs()
+                    .map(|(_, native, after)| {
+                        let expected = if f.follows_terrain() { native } else { f.floor };
+                        (after - expected).abs()
                     })
                     .collect();
                 rim.sort_unstable();

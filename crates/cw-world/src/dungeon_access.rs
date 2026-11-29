@@ -6,6 +6,11 @@ const SAVE_KEY: &str = "expedition_room_visits_v2";
 const OLD_SAVE_KEY: &str = "expedition_room_visits_v1";
 pub const SITE_BITS: u32 = (1 << 18) - 1;
 
+/// Seven rooms in ten, rounded to the nearest whole room (two of three at the first watchtower).
+pub fn required_room_visits(ordinary_rooms: usize) -> usize {
+    (7 * ordinary_rooms + 5) / 10
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct DungeonAccess {
     visited: [u32; 18],
@@ -126,13 +131,13 @@ impl World {
     /// Return the ended sites so the simulator also replaces their old actors.
     pub fn end_dragon_dungeons(
         &mut self,
-        occupied: impl Fn([i32; 2]) -> bool,
+        occupied: impl Fn((usize, usize)) -> bool,
     ) -> Vec<(usize, usize)> {
         let ended: Vec<_> = self
             .dragon_dungeons
             .iter()
             .filter_map(|(&site, practice)| {
-                (site.0 <= self.progress.chapter || !occupied(practice.zone))
+                (site.0 <= self.progress.chapter || !occupied(site))
                     .then_some((site, practice.zone))
             })
             .collect();
@@ -163,17 +168,22 @@ impl World {
         let Some(zone) = self.zone(at[0], at[1]) else {
             return false;
         };
+        let dungeon = crate::campaign::chapters(self.seeds.seed())[chapter].dungeons[slot];
+        if campaign_dungeon::village(chapter, slot, dungeon.variant) {
+            // A single visit owns deaths throughout the settlement, regardless of
+            // which streamed quarter first saw the dragon or currently holds it.
+            self.dragon_dungeons.entry(site).or_insert_with(|| DragonDungeon {
+                zone: dungeon.zone,
+                ..Default::default()
+            });
+            return true;
+        }
         let rooms = campaign_dungeon::room_count(chapter, slot) - 1;
         let visits = visitors
             .iter()
             .filter_map(|&p| campaign_dungeon::visit_room(zone, chapter, slot, p))
             .filter(|&room| room < rooms)
             .fold(0, |mask, room| mask | 1 << room);
-        let village = campaign_dungeon::village(
-            chapter,
-            slot,
-            crate::campaign::layout_variant(self.seeds.seed(), chapter, slot),
-        );
         let practice = self
             .dragon_dungeons
             .entry(site)
@@ -181,14 +191,10 @@ impl World {
                 zone: at,
                 ..Default::default()
             });
-        if village {
-            return true;
-        }
         practice.visits |= visits;
-        let guardian = campaign_dungeon::boss_id(chapter, slot);
-        let count = practice.defeated.len() - usize::from(practice.defeated.contains(&guardian));
+        let count = practice.defeated.iter().filter(|&&id| campaign_dungeon::is_sentry(id)).count();
         let ready = count >= campaign_dungeon::sentry_count(chapter, slot).div_ceil(2);
-        practice.opened |= ready && practice.visits == (1 << rooms) - 1;
+        practice.opened |= ready && practice.visits.count_ones() as usize >= required_room_visits(rooms);
         let open = practice.opened;
         if let Some(zone) = self.zone_mut(at[0], at[1]) {
             campaign_dungeon::set_boss_gate(zone, open);
@@ -226,7 +232,7 @@ impl World {
     }
 
     /// Returns whether the guardian may materialize. A guardian behind the closed
-    /// door waits there until the party has also visited every ordinary room.
+    /// door waits there until the party has explored enough distinct ordinary rooms.
     pub fn update_dungeon_access(
         &mut self,
         chapter: usize,
@@ -266,7 +272,7 @@ impl World {
                 >= campaign_dungeon::sentry_count(chapter, slot).div_ceil(2);
         let site = chapter * 3 + slot;
         self.dungeon_access.visited[site] = visits & all;
-        if ready && visits & all == all {
+        if ready && (visits & all).count_ones() as usize >= required_room_visits(rooms) {
             self.dungeon_access.opened |= 1 << site;
         }
         if self.dungeon_access != old {
@@ -282,7 +288,7 @@ impl World {
 
     pub fn guardian_is_sealed(&self, id: i64) -> bool {
         self.campaign_terrain
-            && campaign_dungeon::boss_site(id)
+            && campaign_dungeon::guardian_room_site(id)
                  .is_some_and(|(chapter, slot)| {
                     let variant = crate::campaign::layout_variant(self.seeds.seed(), chapter, slot);
                     !campaign_dungeon::village(chapter, slot, variant)

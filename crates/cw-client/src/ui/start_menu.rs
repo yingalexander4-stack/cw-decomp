@@ -88,7 +88,7 @@ pub fn system_items(state: &mut MenuState, cursor: Vec2, width: f32, dragon: boo
     if dragon {
         let hover = cursor.x >= 0. && cursor.x < width && (100. .. 120.).contains(&cursor.y);
         if hover { state.hovered = 3; }
-        items.push(MenuItem { text: "Dungeon travel [J]".into(), pos: Vec2::new(width * 0.5, 112.),
+        items.push(MenuItem { text: "Dragon travel [J]".into(), pos: Vec2::new(width * 0.5, 112.),
             size: 11., outline: 2., color: if hover { [0.2, 1., 1., 1.] } else { [1.;4] } });
     }
     items

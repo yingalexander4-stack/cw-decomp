@@ -80,7 +80,7 @@ fn hit_record(attacker: i64, target: i64, damage: f32, pos: [i64; 3], dir: [f32;
 
 /// A particle record (0x48 bytes): position +0, velocity +0x18, colour +0x24, scale +0x34,
 /// count +0x38, kind +0x3c, spread +0x40; +0x44 is left uninitialised by the original (0 here).
-fn particle(pos: [i64; 3], vel: [f32; 3], color: [f32; 4], scale: f32, count: i32, kind: i32, spread: f32) -> Particle {
+pub(crate) fn particle(pos: [i64; 3], vel: [f32; 3], color: [f32; 4], scale: f32, count: i32, kind: i32, spread: f32) -> Particle {
     let mut p = [0u8; 0x48];
     for (i, v) in pos.iter().enumerate() {
         w64(&mut p, i * 8, *v);

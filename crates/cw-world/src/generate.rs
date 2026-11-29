@@ -40,6 +40,10 @@ fn rgb_bytes(c: [f32; 3], kind: u8) -> Block {
     [c[0] as i32 as u8, c[1] as i32 as u8, c[2] as i32 as u8, kind]
 }
 
+mod terrain;
+pub(crate) use terrain::natural_surfaces;
+use terrain::{terrain_shape, valley_section, Shape, Valley};
+
 /// Statistics the terrain pass leaves for the later passes.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TerrainStats {
@@ -139,13 +143,6 @@ impl World {
 
         for x in x0..x0 + 256 {
             let xd = f64::from(x);
-            let c_4234 = xd * 0.08 + 4234.0;
-            let c_432a = xd * 0.08 + 432.0;
-            let x01 = xd * 0.01;
-            let c_423432 = xd * 0.05 + 423432.0;
-            let c_34432 = x01 + 34432.0;
-            let c_435 = x01 + 435.0;
-            let c_432b = xd * 0.04 + 432.0;
             for y in y0..y0 + 256 {
                 let hi = ((y - y0) * 257 + (x - x0)) as usize;
                 let hbase = heights[hi];
@@ -155,41 +152,7 @@ impl World {
                     stats.mountain_columns += 1;
                 }
                 let yd = f64::from(y);
-                let y08 = yd * 0.08;
-                let n = noise(c_432b, yd * 0.04 + 432.0);
-                let n2 = noise(c_432a, y08 + 432.0);
-                // Both shaping factors form `1 - |n + n' * 0.05|` in double (Server.exe 0x518d27).
-                let t = (1.0 - (f64::from(n) + f64::from(n2) * 0.05).abs()) as f32;
-                let t = 1.0 - t * t * t;
-                let a = t * t + 0.0;
-                let n3 = noise(c_4234, y08 + 234.0);
-                let n3d = f64::from(n3) * 0.05;
-                let n4 = noise(c_423432, yd * 0.05 + 54352.0);
-                let t = (1.0 - (n3d + f64::from(n4)).abs()) as f32;
-                let t = 1.0 - t * t * t;
-                let bfac = t * t + a;
-                let mut mf2 = mf;
-                if cell.kind == 6 || cell.kind == 13 {
-                    let nd = cell.norm_distance(i64::from(x) << 16, i64::from(y) << 16);
-                    let t = 1.0 - nd;
-                    let t = if t > 0.0 { t * t } else { 0.0 };
-                    let mut t = t * 2.0;
-                    if t > 1.0 {
-                        t = 1.0;
-                    }
-                    let t = 1.0 - t * t;
-                    let cfac = 1.0 - t * t;
-                    let n5 = noise(x01 + 985.0, yd * 0.01 + 98584.0);
-                    let t = clamp01(n5 * 1.3 + 1.0);
-                    mf2 = smooth(t) * cfac * 0.4 + mf;
-                }
-                let m = mf2 * bfac;
-                let mask = smooth(clamp01(m * 1.25));
-                let y01 = yd * 0.01;
-                let n6 = noise(c_34432, y01 + 8992.0);
-                // `(n6 + 1.5) * 60` is evaluated in double and rounded to float before the
-                // multiplication by `mf` (`cvtps2pd`/`addsd`/`mulsd`/`cvtpd2ps`, Server.exe 0x519089).
-                let height_f = ((f64::from(n6) + 1.5) * 60.0) as f32 * mf + m * 8.0 + hbase;
+                let Shape { height: height_f, enhanced_mountain: mf2, roughness: bfac, mask } = terrain_shape(x, y, hbase, mf, &cell);
                 let height = height_f as i32;
                 let (ca, cb) = {
                     let col = zone.column(x, y);
@@ -244,29 +207,18 @@ impl World {
                 }
 
                 // Valleys, rivers and lakes.
-                let n7 = noise(c_435, y01 + 847.0);
+                let y01 = yd * 0.01;
+                let n7 = noise(xd * 0.01 + 435.0, y01 + 847.0);
                 let valley_h = (n7 + 1.0) * 20.0 + hbase;
                 let mut skip_cell4 = false;
                 if valley_h < height_f {
                     let n8 = noise(xd * 0.005 + s178, yd * 0.005 + s17c);
-                    let n9 = noise(s178 + x01, s17c + y01);
+                    let n9 = noise(s178 + xd * 0.01, s17c + y01);
                     let t = 1.0 - (n8 + n9).abs() * 4.0;
                     if t < 0.0 {
                         skip_cell4 = true;
                     } else {
-                        let t2 = 1.0 - t * t;
-                        let v = 1.0 - t2 * t2;
-                        let t3 = 1.0 - t * t;
-                        let w = 1.0 - t3 * t3 * t3 * t3;
-                        let n10 = noise(xd * 0.03 + 7635.0, yd * 0.03 + 123847.0);
-                        let d = clamp01((n10 * 10.0 + ((height_f - valley_h) - 20.0)) / 10.0);
-                        let e0 = 1.0 - d * d;
-                        let dd = 1.0 - d;
-                        let e = 1.0 - e0 * e0;
-                        let dd7 = dd * dd * dd * dd * dd * dd * dd;
-                        let water_h = ((mf * 20.0 + 4.0) * v + valley_h) * (1.0 - dd7) + (height_f + 2.0) * dd7;
-                        let f = bfac * mf * 6.0 + valley_h;
-                        let floor_h = (1.0 - w) * height_f + w * f + 2.0;
+                        let Valley { water: water_h, floor: floor_h, bed: f, erosion: e } = valley_section(xd, yd, t, mf, height_f, bfac, valley_h);
                         if f < height_f - 2.0 {
                             let inv_e = 1.0 - e;
                             let mut hcur = height;
@@ -404,7 +356,7 @@ impl World {
         let center_in_zone = div_trunc(cell_center.0, 256) == zx && div_trunc(cell_center.1, 256) == zy;
 
         let foundation = self.campaign_terrain.then(|| crate::campaign::foundation(self.seeds.seed(), zx, zy)).flatten();
-        let clear_of_dungeon = |px, py, sx, sy| !foundation.is_some_and(|f| f.intersects_rock(px, py, sx, sy));
+        let clear_of_dungeon = |px, py, sx, sy| !foundation.as_ref().is_some_and(|f| f.intersects_rock(px, py, sx, sy));
         // Boulder field (cell kind 6): a 3x3 grid across the zone (the loop counters are
         // `float*` locals in the decompilation, so their `+ 0x40` step is 256).
         if cell.kind == 6 {

@@ -243,14 +243,55 @@ pub const CHARACTER_SAVE_MS: i32 = 60_000;
 // ---------------------------------------------------------------------------------------------
 // The controller.
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DragonRoute {
+    Dungeon(cw_world::campaign::Dungeon),
+    Inn {
+        chapter: usize,
+        hub: [i32; 2],
+        landing: Option<[i64; 3]>,
+    },
+}
+
+impl DragonRoute {
+    fn resolve(seed: i32, chapter: usize, slot: usize) -> Option<Self> {
+        let regions = cw_world::campaign::chapters(seed);
+        let region = regions.get(chapter)?;
+        if slot == usize::from(cw_net::packet::DRAGON_INN_SLOT) {
+            Some(Self::Inn {
+                chapter,
+                hub: region.hub,
+                landing: None,
+            })
+        } else {
+            region.dungeons.get(slot).copied().map(Self::Dungeon)
+        }
+    }
+
+    fn route_point(self) -> [i32; 2] {
+        match self {
+            Self::Dungeon(site) => site.entrance(),
+            Self::Inn { hub, .. } => hub,
+        }
+    }
+
+    fn zone(self) -> [i32; 2] {
+        match self {
+            Self::Dungeon(site) => site.zone,
+            Self::Inn { hub, .. } => hub.map(|v| v >> 8),
+        }
+    }
+}
+
 fn dragon_travel_available(world: &World, nw: &net::NetWorld, id: i64, connected: bool) -> bool {
     world.campaign_terrain
-        && (!(connected || world.is_client) || nw.dragon_travel_supported && nw.campaign_server
-            && nw.remote_campaign.is_some() && nw.world_seed as i32 == world.seeds.seed())
+        && (!(connected || world.is_client)
+            || nw.dragon_travel_supported
+                && nw.campaign_server
+                && nw.remote_campaign.is_some()
+                && nw.world_seed as i32 == world.seeds.seed())
         && nw.local_player == id
-        && nw.entities.get(&id).is_some_and(|e| {
-            cw_sim::dragon::is_dragon(e) && crate::player::f32_at(&e.0, crate::player::ent::HP) > 0.0
-        })
+        && nw.entities.get(&id).is_some_and(cw_sim::dragon::living)
 }
 
 /// `cube::GameController`.
@@ -377,7 +418,7 @@ pub struct Controller {
     /// (destination chapter, departure inn position) while its zone loads in the background.
     inn_passage: Option<(usize, [i64; 3])>,
     /// Keep streaming the player's current zone while preparing the selected entrance.
-    dragon_destination: Option<(i32, cw_world::campaign::Dungeon)>,
+    dragon_destination: Option<(i32, DragonRoute)>,
     /// `GC+0x800dd4` (hovered) and `GC+0x800ddc` (picked): the teleporter zones of the map
     /// screen ([`crate::map_screen`]).
     pub teleport_pick: crate::map_screen::TeleportPick,
@@ -2447,51 +2488,100 @@ impl Controller {
     fn request_dragon_travel(&mut self, chapter: usize, slot: usize) {
         {
             let cs = self.shared.lock_world_cs();
-            if !cs.matches() || cs.requested_name.is_empty() { return; }
+            if !cs.matches() || cs.requested_name.is_empty() {
+                return;
+            }
         }
-        let biome = {
+        let message = {
             let world = self.shared.read_world();
             let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
-            if !dragon_travel_available(&world, &nw, self.player.id, self.game.connected) { return; }
-            let seed = world.seeds.seed();
-            let route = cw_world::campaign::chapters(seed);
-            let Some(biome) = route.get(chapter) else { return };
-            let Some(&dungeon) = biome.dungeons.get(slot) else { return };
-            self.inn_passage = None;
-            if world.is_client || self.game.connected {
-                self.dragon_destination = None;
-                if !nw.request_dragon_travel(chapter, slot) { return; }
-            } else {
-                self.dragon_destination = Some((seed, dungeon));
-            }
-            biome.name
-        };
-        self.print(&format!("Travelling to {biome}, dungeon {}.\n", slot + 1), [255, 215, 125]);
-    }
-
-    fn finish_dragon_travel(&mut self) {
-        let world = self.shared.read_world();
-        let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
-        let nw = &mut *nw;
-        if let Some((chapter, slot, approved)) = nw.take_dragon_travel_reply() {
-            if !approved {
-                self.dragon_destination = None;
+            if !dragon_travel_available(&world, &nw, self.player.id, self.game.connected) {
                 return;
             }
             let seed = world.seeds.seed();
-            self.dragon_destination = cw_world::campaign::chapters(seed)
-                .get(chapter).and_then(|ch| ch.dungeons.get(slot)).map(|&d| (seed, d));
+            let Some(route) = DragonRoute::resolve(seed, chapter, slot) else {
+                return;
+            };
+            self.inn_passage = None;
+            if world.is_client || self.game.connected {
+                self.dragon_destination = None;
+                if !nw.request_dragon_travel(chapter, slot) {
+                    return;
+                }
+            } else {
+                self.dragon_destination = Some((seed, route));
+            }
+            let biome = cw_world::campaign::chapters(seed)[chapter].name;
+            match route {
+                DragonRoute::Inn { .. } => format!("Travelling to the {biome} innkeeper.\n"),
+                DragonRoute::Dungeon(_) => format!("Travelling to {biome}, dungeon {}.\n", slot + 1),
+            }
+        };
+        self.print(&message, [255, 215, 125]);
+    }
+
+    fn finish_dragon_travel(&mut self) -> bool {
+        use cw_net::packet::DragonTravelReply;
+        let world = self.shared.read_world();
+        let mut nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
+        let nw = &mut *nw;
+        if let Some(reply) = nw.take_dragon_travel_reply() {
+            let (request, landing) = match reply {
+                DragonTravelReply::Decision(r, true) => (r, None),
+                DragonTravelReply::InnLanding(r, p) => (r, Some(p)),
+                _ => {
+                    self.dragon_destination = None;
+                    return false;
+                }
+            };
+            let route = DragonRoute::resolve(request.seed, request.chapter.into(), request.slot.into());
+            self.dragon_destination = route.and_then(|route| match route {
+                DragonRoute::Inn { chapter, hub, .. } if landing.is_some() => Some((
+                    request.seed,
+                    DragonRoute::Inn {
+                        chapter,
+                        hub,
+                        landing,
+                    },
+                )),
+                DragonRoute::Dungeon(_) if landing.is_none() => Some((request.seed, route)),
+                _ => None,
+            });
         }
-        let Some((seed, dungeon)) = self.dragon_destination else { return };
-        if seed != world.seeds.seed() || !dragon_travel_available(&world, nw, self.player.id, self.game.connected) {
+        let Some((seed, route)) = self.dragon_destination else {
+            return false;
+        };
+        if seed != world.seeds.seed()
+            || !dragon_travel_available(&world, nw, self.player.id, self.game.connected)
+        {
             self.dragon_destination = None;
-            return;
+            return false;
         }
-        let [x, y] = dungeon.zone;
-        let Some(zone) = world.zone(x, y) else { return };
+        let [x, y] = route.zone();
+        let Some(zone) = world.zone(x, y) else {
+            return false;
+        };
         self.dragon_destination = None;
-        if zone.campaign_site.as_ref().map(|g| g.site) != Some((dungeon.chapter, dungeon.slot)) { return; }
-        let landing = cw_world::campaign_dungeon::arrival(zone, &dungeon);
+        let landing = match route {
+            DragonRoute::Dungeon(site) => {
+                if zone.campaign_site.as_ref().map(|g| g.site) != Some((site.chapter, site.slot)) {
+                    return false;
+                }
+                cw_world::campaign_dungeon::arrival(zone, &site)
+            }
+            DragonRoute::Inn {
+                chapter, landing, ..
+            } => {
+                let Some(p) = landing.or_else(|| cw_world::campaign::inn_arrival(&world, chapter))
+                else {
+                    return false;
+                };
+                if !zone.contains((p[0] >> 16) as i32, (p[1] >> 16) as i32) {
+                    return false;
+                }
+                p
+            }
+        };
         let id = self.player.id;
         if let Some(e) = nw.entities.get_mut(&id) {
             crate::player::arrive_on_foot(e, nw.states.entry(id).or_default(), landing);
@@ -2499,7 +2589,9 @@ impl Controller {
             self.player.aimed_creature = 0;
             self.player.menu_creature = 0;
             nw.render_snapshots.remove(&id);
+            return matches!(route, DragonRoute::Inn { .. });
         }
+        false
     }
 
     fn finish_inn_passage(&mut self) {
@@ -2542,7 +2634,10 @@ impl Controller {
     /// centres (the local player's zone). Also the landscape thread's centre and the map's
     /// visited mark of the player's zone.
     fn publish_thread_inputs(&mut self) {
-        self.finish_dragon_travel();
+        if self.finish_dragon_travel() {
+            // Persist the landing through the ordinary per-world character save.
+            self.save_character(self.game.selected_character);
+        }
         self.finish_inn_passage();
         let p = {
             let nw = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
@@ -2564,12 +2659,12 @@ impl Controller {
                 let [x, y] = cw_world::campaign::chapters(cs.requested_seed)[chapter].hub;
                 cs.centres.push((x >> 8, y >> 8));
                 cs.player_block = [x, y];
-            } else if let Some((seed, dungeon)) = self.dragon_destination
+            } else if let Some((seed, route)) = self.dragon_destination
                 && seed == cs.requested_seed
             {
-                let [zx, zy] = dungeon.zone;
+                let [zx, zy] = route.zone();
                 cs.centres.push((zx, zy));
-                cs.player_block = dungeon.entrance();
+                cs.player_block = route.route_point();
             }
         }
         if let Some(l) = &self.landscape {
@@ -3284,7 +3379,7 @@ mod tests {
         c.request_dragon_travel(0, 0);
         c.request_dragon_travel(5, 2);
         let site = cw_world::campaign::chapters(seed)[5].dungeons[2];
-        assert_eq!(c.dragon_destination, Some((seed,site)));
+        assert_eq!(c.dragon_destination, Some((seed,DragonRoute::Dungeon(site))));
         c.publish_thread_inputs();
         let nw = c.net.world.lock().unwrap();
         assert_eq!(scene::entity_pos(&nw.entities[&c.player.id]),start);
@@ -3306,6 +3401,24 @@ mod tests {
         assert_eq!(world.dungeon_access.opened, 0);
         assert_eq!(ui::campaign_map::visit(&world, landing).map(|p|p.0),Some(1<<17));
         drop(world);
+        c.game.selected_character = 0;
+        for (chapter, biome) in cw_world::campaign::chapters(seed).iter().enumerate() {
+            c.request_dragon_travel(chapter, usize::from(cw_net::packet::DRAGON_INN_SLOT));
+            c.publish_thread_inputs();
+            let [zx, zy] = biome.hub.map(|v| v >> 8);
+            assert!(c.shared.lock_world_cs().centres.contains(&(zx,zy)));
+            let p = {
+                let mut world = c.shared.write_world();
+                world.generate_zone(zx, zy);
+                cw_world::campaign::inn_arrival(&world, chapter).unwrap()
+            };
+            c.publish_thread_inputs();
+            assert!(c.dragon_destination.is_none());
+            assert_eq!(scene::entity_pos(&c.net.world.lock().unwrap().entities[&c.player.id]), p);
+            let rec = CharacterRecord::from_blob(&c.characters[0].to_blob());
+            assert_eq!(rec.positions.get(&(seed,b"Test".to_vec())), Some(&p));
+            assert_eq!(c.shared.read_world().progress, Default::default());
+        }
         drop(c);
         let _ = std::fs::remove_dir_all(dir);
     }

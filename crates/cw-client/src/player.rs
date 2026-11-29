@@ -952,32 +952,7 @@ pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
     }
 }
 
-/// Move a character as the bed teleport does, settling its motion, path and render
-/// interpolation immediately at the destination.
-pub(crate) fn teleport(e: &mut EntityData, state: Option<&mut CreatureState>, p: [i64; 3]) {
-    set_pos(e, p);
-    e.0[ent::VEL..ent::EXTRA_VEL + 12].fill(0);
-    if let Some(st) = state {
-        st.modes.mount = 0;
-        st.clear_path();
-        st.path.current = [-1; 3];
-        st.step_offset = 0.0;
-        st.riding.render_pos = p;
-    }
-}
-
-/// An overland trip ends on foot and must not count as a fall from the departure biome.
-pub(crate) fn arrive_on_foot(e: &mut EntityData, st: &mut CreatureState, p: [i64; 3]) {
-    teleport(e, Some(st), p);
-    st.ground_z = p[2] as f32 / 65536.0;
-    st.riding.smoothing = 0;
-    st.dragon_flight = Default::default();
-    st.ignored_statics.clear();
-    set_flag(e, 0x10 | 1, false);
-    e.0[ent::MODE] = 0;
-    wi32(&mut e.0, ent::MODE_TIME, 0);
-    wi32(&mut e.0, ent::PHYS, 0);
-}
+pub(crate) use cw_sim::creature::arrive_on_foot;
 
 /// `0x00447110` (`Creature::resetForRespawn`): the creature fields a respawn clears, with
 /// [`respawn_entity`] (0x00447270) on the entity block after the ground z, the hit-counter
@@ -1791,7 +1766,8 @@ impl LocalPlayer {
                 return;
             }
             if dash_pressed {
-                cw_sim::dragon::dash(e, states.entry(id).or_default());
+                let sight = self.camera.rotation().mul_dir([0.0, 0.0, 1.0]);
+                cw_sim::dragon::dash_toward(e, states.entry(id).or_default(), sight);
             }
             if input.left_mouse() {
                 cw_sim::combat_ai::choose_basic(e, guard, haste);
@@ -2211,7 +2187,7 @@ mod tests {
                 set_vec3(&mut e.0, ent::RAY_HIT, [1.0, 0.0, 0.0]);
                 cw_sim::dragon::dash(e, states.get_mut(&1).unwrap());
                 assert!((vec3_at(&e.0, ent::VEL)[0] - airspeed).abs() < 0.001);
-                assert_eq!(vec3_at(&e.0, ent::VEL)[2], 18.0);
+                assert_eq!(vec3_at(&e.0, ent::VEL)[2], 0.0);
             }
             (airspeed, distance[0].hypot(distance[1]))
         };
@@ -2221,6 +2197,44 @@ mod tests {
         assert!((normal_speed - 23.4).abs() < 0.15, "glider {normal_speed}");
         assert!((dragon_speed - 2.0 * normal_speed).abs() < 0.15, "dragon {dragon_speed}");
         assert!((dragon_distance / normal_distance - 2.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn dragon_dash_follows_camera_at_both_poles_and_between_them() {
+        for pitch in [0.0f32, 35.0, 90.0, 120.0, 180.0] {
+            let (mut world, mut start) = flat_world();
+            world.local_player = Some(1);
+            start[2] += 80 << 16;
+            let mut e = player_at(start);
+            wi32(&mut e.0, 0x54, cw_world::dragon::ENTITY);
+            wf32(&mut e.0, ent::HP, cw_sim::dragon::MAX_HP);
+            wf32(&mut e.0, 0x20, 37.0);
+            set_vec3(&mut e.0, ent::RAY_HIT, [0., 50., 2.]);
+            set_vec3(&mut e.0, ent::VEL, [3., 4., 7.]);
+            set_flag(&mut e, 0x10, true);
+            let mut entities = BTreeMap::from([(1, e)]);
+            let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
+            let mut player = LocalPlayer::new(1);
+            player.camera.rot = [pitch, 0., 90.];
+            let mut buttons = ControllerBytes::default();
+            buttons.bytes[6] = true;
+            player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut ServerUpdate::default());
+            let e = &entities[&1];
+            let (horizontal, vertical) = pitch.to_radians().sin_cos();
+            for (field, speed) in [(ent::VEL, 12.0), (0x3c, cw_sim::dragon::DASH_IMPULSE)] {
+                let [x, y, z] = vec3_at(&e.0, field);
+                assert!((x - horizontal * speed).abs() < 1e-4 && y.abs() < 1e-4 && (z - vertical * speed).abs() < 1e-4,
+                        "pitch {pitch}, velocity {:?}", [x, y, z]);
+            }
+            if pitch == 0. || pitch == 180. { assert_eq!(f32_at(&e.0, 0x20), 37.); }
+            assert!(cw_sim::dragon::wings_open(e));
+            assert_eq!(states[&1].cooldowns[&cw_sim::dragon::DASH], 2000);
+            tick(&mut world, &mut entities, &mut states, 1);
+            let delta = blocks3(sub3(pos_of(&entities[&1]), start));
+            if pitch == 0. || pitch == 180. {
+                assert!(delta[0].hypot(delta[1]) < 0.01 && delta[2] * vertical > 0.5, "pitch {pitch}: {delta:?}");
+            }
+        }
     }
 
     #[test]
@@ -2287,6 +2301,7 @@ mod tests {
         let mut states = BTreeMap::from([(1, crate::controller::fresh_player_state())]);
         let mut player = LocalPlayer::new(1);
         let mut buttons = ControllerBytes::default();
+        player.camera.rot = [90.0, 0.0, 90.0]; // level, toward +X
         buttons.bytes[4] = true; // M1
         let mut shoots = Vec::new();
         let mut dirty = Default::default();
@@ -2324,13 +2339,13 @@ mod tests {
         buttons.bytes[4] = false;
         buttons.bytes[6] = false;
         player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
-        set_vec3(&mut entities.get_mut(&1).unwrap().0, ent::RAY_HIT, [-4.0, 0.0, -20.0]);
+        player.camera.rot = [155.0, 0.0, -90.0]; // dive toward -X while the fireball cursor still points east
         buttons.bytes[6] = true;
         player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
         assert_eq!(states[&1].cooldowns[&dragon::DASH], 2000);
         assert_eq!(states[&1].dragon_flight.progress(), 1.0);
         let vel = vec3_at(&entities[&1].0, ent::VEL);
-        assert!(vel[0] < 0.0 && vel[2] > 0.0, "downward aim must still lift the dragon");
+        assert!(vel[0] < 0.0 && vel[2] < 0.0, "downward camera should dive: {vel:?}");
         for _ in 0..300 { tick(&mut world, &mut entities, &mut states, 1); }
         assert_ne!(u32_at(&entities[&1].0, ent::PHYS) & 1, 0);
         assert!(!dragon::wings_open(&entities[&1]));

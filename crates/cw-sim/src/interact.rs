@@ -446,7 +446,17 @@ pub fn handle_interacts(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
                     if idx < 0 || idx as usize >= zone.statics.len() {
                         continue;
                     }
-                    (zone.statics.len(), zone.statics[idx as usize].clone())
+                    let s = &zone.statics[idx as usize];
+                    if let Some((chapter, _)) = cw_world::campaign_dungeon::treasure::owner(s) {
+                        let hp = f32_at(&entities[&player].0, 0x15c);
+                        if !hp.is_finite() || hp <= 0.0
+                            || dist_sq(ppos, [s.x, s.y, s.z]) > 16.0
+                            || chapter > world.progress.chapter
+                        {
+                            continue;
+                        }
+                    }
+                    (zone.statics.len(), s.clone())
                 };
                 match s.kind {
                     // A bed is used through the client's own world only.
@@ -472,7 +482,14 @@ pub fn handle_interacts(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
                                     while s.inventory.pages[page][slot].count != 0 {
                                         let ox = 2.0f32 - world.rng.rand() as f32 * 4.0f32 / 32767.0f32;
                                         let oy = 2.0f32 - world.rng.rand() as f32 * 4.0f32 / 32767.0f32;
-                                        let off = fixed3([ox, oy, 1.0]);
+                                        let off = if cw_world::campaign_dungeon::treasure::ordinal(&s).is_some() {
+                                            // Authored alcoves reserve a standing tile in front
+                                            // of the lid. Scatter to that tile, clear of masonry.
+                                            let [dx, dy] = [[0., -2.], [-2., 0.], [0., 2.], [2., 0.]][s.rotation.rem_euclid(4) as usize];
+                                            fixed3([dx, dy, 0.])
+                                        } else {
+                                            fixed3([ox, oy, 1.0])
+                                        };
                                         let rot = world.rng.rand() as f32 * 360.0f32 / 32767.0f32;
                                         let pos = [s.x.wrapping_add(off[0]), s.y.wrapping_add(off[1]), s.z.wrapping_add(off[2])];
                                         let item = s.inventory.pages[page][slot].item;
@@ -522,6 +539,9 @@ pub fn handle_interacts(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
                     }
                 }
                 if let Some(z) = world.zone_mut(zx, zy) {
+                    if cw_world::campaign_dungeon::treasure::ordinal(&s).is_some() {
+                        z.dirty = true;
+                    }
                     z.statics[idx as usize] = s;
                 }
             }
@@ -691,6 +711,122 @@ mod tests {
     use super::*;
     use crate::combat::CreatureState;
     use cw_world::zone::Zone;
+
+    #[test]
+    fn campaign_chest_requires_reached_chapter_and_nearby_live_player_and_survives_reload() {
+        let seed = 26879;
+        let desert = cw_world::campaign::chapters(seed)[1];
+        verify_claim(seed, desert.dungeons[2].zone, 0);
+        let oasis = desert.dungeons[0];
+        let [cx, cy] = oasis.center();
+        let [dx, dy] = cw_world::campaign_dungeon::district_center(1, 0, oasis.variant, 1);
+        let east = [(cx + dx + 13) >> 8, (cy + dy + 13) >> 8];
+        assert_ne!(east, oasis.zone);
+        verify_claim(seed, east, 1);
+    }
+
+    fn verify_claim(seed: i32, [zx, zy]: [i32; 2], ordinal: usize) {
+        let mut world = World::new(seed);
+        world.generate_zone(zx, zy);
+        let zone = world.zone(zx, zy).unwrap();
+        let fresh = zone.clone();
+        let (idx, chest) = zone
+            .statics
+            .iter()
+            .enumerate()
+            .find(|(_, s)| cw_world::campaign_dungeon::treasure::ordinal(s) == Some(ordinal))
+            .unwrap();
+        let pos = [chest.x, chest.y, chest.z];
+        let item = chest
+            .inventory
+            .pages
+            .iter()
+            .flatten()
+            .find(|s| s.count > 0)
+            .unwrap()
+            .item;
+        let mut it = [0; Interact::SIZE];
+        it[0x128] = 3;
+        for (i, v) in [zx, zy, idx as i32].into_iter().enumerate() {
+            w32(&mut it, 0x118 + i * 4, v as u32);
+        }
+        let mut player = EntityData::constructed();
+        w32(&mut player.0, 0x15c, 100f32.to_bits());
+        set_pos(&mut player, pos);
+        let mut entities = BTreeMap::from([(1, player)]);
+        let mut open = |world: &mut World, hp: f32, pos: [i64; 3]| {
+            let player = entities.get_mut(&1).unwrap();
+            set_pos(player, pos);
+            w32(&mut player.0, 0x15c, hp.to_bits());
+            let mut out = ServerUpdate::default();
+            let mut dirty = BTreeSet::new();
+            handle_interacts(
+                world,
+                &mut entities,
+                &mut BTreeMap::new(),
+                1,
+                &[Interact(it)],
+                &mut out,
+                &mut dirty,
+                false,
+            );
+            tail(world, &dirty, &mut out);
+            out
+        };
+        assert!(open(&mut world, 100., pos).statics.is_empty());
+        world.progress.chapter = 1;
+        assert!(
+            open(&mut world, 100., [pos[0] + (5 << 16), pos[1], pos[2]])
+                .statics
+                .is_empty()
+        );
+        assert!(open(&mut world, 0., pos).statics.is_empty());
+        let before = world.zone(zx, zy).unwrap().items.len();
+        let out = open(&mut world, 100., pos);
+        assert_eq!(out.statics.len(), 1);
+        assert_eq!(out.zone_items.len(), 1);
+        let zone = world.zone(zx, zy).unwrap();
+        assert!(zone.dirty);
+        assert_eq!(zone.items.len(), before + 1);
+        assert_eq!(zone.items.last().unwrap().item, item);
+        let blob = zone.save_blob();
+        // A district shard can contain a reward without its own authored NPC
+        // roster or discovery geometry. The claim follows that physical shard.
+        let mut isolated = Zone::new(zx, zy);
+        isolated.statics.push(fresh.statics[idx].clone());
+        let mut claimed_shard = isolated.clone();
+        claimed_shard.statics[0].b30 = 0;
+        let shard_blob = claimed_shard.save_blob();
+        world.apply_zone_blob(&mut isolated, &shard_blob);
+        assert_eq!(isolated.statics[0].b30, 0);
+        assert!(isolated.statics[0].inventory.pages.is_empty());
+        let mut regenerated = fresh.clone();
+        // Moving a furnishing must not transfer the claimed bit to a different chest.
+        regenerated.statics.insert(0, Static::NEW);
+        world.apply_zone_blob(&mut regenerated, &blob);
+        let claimed = &regenerated.statics[idx + 1];
+        assert_eq!(claimed.b30, 0);
+        assert!(claimed.inventory.pages.is_empty());
+        assert_eq!(regenerated.items.last().unwrap().item, item);
+        let opened = open(&mut world, 100., pos);
+        assert!(opened.zone_items.is_empty());
+        // Legacy blobs lack the tagged claim record. The same positional zero
+        // might previously have belonged to a native door or a seat.
+        let mut legacy = blob;
+        let end = legacy.windows(8).position(|p| p == b"CWLOOT01").unwrap();
+        legacy.drain(end - 6..end + 8);
+        let mut upgraded = fresh;
+        world.apply_zone_blob(&mut upgraded, &legacy);
+        assert_eq!(upgraded.statics[idx].b30, 2);
+        assert!(
+            upgraded.statics[idx]
+                .inventory
+                .pages
+                .iter()
+                .flatten()
+                .any(|s| s.count == 1)
+        );
+    }
 
     #[test]
     fn campaign_talk_requires_a_live_nearby_keeper_and_the_correct_spawn_slot() {

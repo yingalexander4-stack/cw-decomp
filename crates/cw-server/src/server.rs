@@ -33,7 +33,10 @@ pub const MAX_PLAYERS: i64 = 10;
 pub struct Pending {
     pub campaign_subscribed: bool,
     pub dragon_travel_subscribed: bool,
+    pub dragon_travel_nonce: u64,
     pub dragon_travel_reply: Option<cw_net::packet::DragonTravelReply>,
+    /// Old movement deltas may arrive while the requesting client loads the new inn.
+    pub inn_landing: Option<[i64; 3]>,
     pub update: ServerUpdate,
     pub chat: VecDeque<(i64, Vec<u16>)>,
     pub zones: Vec<(i32, i32)>,
@@ -473,9 +476,13 @@ fn retire_dragon_dungeons(
                 .get(&p.id)
                 .is_some_and(|e| living_player(e) && cw_sim::dragon::is_dragon(e))
         })
-        .map(|p| [zone_of(p.pos[0]), zone_of(p.pos[1])])
+        .map(|p| p.pos)
         .collect();
-    let ended = world.end_dragon_dungeons(|zone| occupied.contains(&zone));
+    let chapters = cw_world::campaign::chapters(world.seeds.seed());
+    let ended = world.end_dragon_dungeons(|(chapter, slot)| {
+        let dungeon = &chapters[chapter].dungeons[slot];
+        occupied.iter().any(|&pos| cw_world::campaign_dungeon::visiting(dungeon, pos))
+    });
     if ended.is_empty() {
         return;
     }
@@ -516,8 +523,9 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
     if let Some((chapter, slot)) = site {
         chapter_active = chapter <= world.progress.chapter;
         cleared = chapter < world.progress.chapter || (chapter == world.progress.chapter && world.progress.cleared & (1 << slot) != 0);
+        let dungeon = cw_world::campaign::chapters(world.seeds.seed())[chapter].dungeons[slot];
         let visitors: Vec<_> = world.players.iter()
-            .filter(|p| (zone_of(p.pos[0]), zone_of(p.pos[1])) == (zx, zy))
+            .filter(|p| cw_world::campaign_dungeon::visiting(&dungeon, p.pos))
             .filter(|p| entities.get(&p.id).is_some_and(|e| {
                 living_player(e) && (chapter_active || cw_sim::dragon::is_dragon(e))
             })).map(|p| p.pos).collect();
@@ -537,15 +545,15 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
         let Some(spawn) = world.zone(zx, zy).and_then(|z| z.spawns.get(k)) else { return };
         let id = spawn.id();
         if entities.contains_key(&id) { continue; }
-        let authored = site.filter(|_| cw_world::campaign_dungeon::room_of(id).is_some());
+        let authored = site.filter(|&home| cw_world::campaign_dungeon::actor_site(id) == Some(home));
         if let Some(home) = authored {
-            let boss = cw_world::campaign_dungeon::boss_site(id).is_some();
+            let in_boss_room = cw_world::campaign_dungeon::guardian_room_site(id).is_some();
             let available = if chapter_active {
-                cleared || spawn.f38[1] == u32::MAX
+                spawn.f38[1] == u32::MAX || (cleared && cw_world::campaign_dungeon::pottery::site(id).is_none())
             } else {
                 party_here && !world.dragon_dungeon_defeated(home, id)
             };
-            if !available || (boss && !guardian_ready) {
+            if !available || (in_boss_room && !guardian_ready) {
                 continue;
             }
         }

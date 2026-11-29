@@ -136,6 +136,7 @@ impl World {
         let mut w = Self::without_frontiers(seed, campaign_terrain);
         if campaign_terrain {
             w.install_frontiers(crate::campaign::frontier_towns(seed));
+            w.campaign_shores.landing_banks = crate::campaign::landing_banks(seed);
         }
         w
     }

@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use cw_world::campaign::SEED;
-use cw_world::campaign::{DungeonName, chapters, dungeon_at};
+use cw_world::campaign::{DungeonName, chapters, dungeon_at, village_shard_at};
 use cw_world::campaign_encounter::BOSS_NAMES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ pub struct Destination {
 
 /// Replaced zone labels may also be present in saved native map tiles.
 pub fn replaces_zone_site(world: &cw_world::World, zx: i32, zy: i32) -> bool {
-    world.campaign_terrain && dungeon_at(world.seeds.seed(), zx, zy).is_some()
+    world.campaign_terrain && dungeon_at(world.seeds.seed(), zx, zy).or_else(|| village_shard_at(world.seeds.seed(),zx,zy)).is_some()
 }
 
 /// A site is reached at its gate or inside its footprint. Loading a neighbouring chunk,
@@ -61,7 +61,7 @@ pub fn visit(world: &cw_world::World, pos: [i64; 3]) -> Option<(u32, DungeonName
         return None;
     }
     let [x, y, _] = pos.map(|v| (v >> 16) as i32);
-    let (chapter, slot) = dungeon_at(world.seeds.seed(), x >> 8, y >> 8)?;
+    let (chapter, slot) = dungeon_at(world.seeds.seed(), x >> 8, y >> 8).or_else(|| village_shard_at(world.seeds.seed(), x >> 8, y >> 8))?;
     let site = chapters(world.seeds.seed())[chapter].dungeons[slot];
     cw_world::campaign_dungeon::discovered_at(world.zone(x >> 8, y >> 8), &site, x, y)
         .then_some((1 << (chapter * 3 + slot), site.name))
@@ -123,10 +123,11 @@ pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination
                     } else {
                         let visited = world.dungeon_access.visit_mask(c, i).count_ones();
                         let rooms = cw_world::campaign_dungeon::room_count(c, i) - 1;
-                        if visited as usize == rooms {
+                        let required = cw_world::dungeon_access::required_room_visits(rooms);
+                        if visited as usize >= required {
                             label.push_str(" - Defeat half the guards");
                         } else {
-                            label.push_str(&format!(" - {visited}/{rooms} rooms explored"));
+                            label.push_str(&format!(" - {visited}/{required} rooms explored"));
                         }
                     }
                 }
@@ -204,6 +205,22 @@ mod tests {
             world.campaign_terrain = false;
             assert!(visit(&world, pos).is_none());
         }
+    }
+
+    #[test]
+    fn the_watchtower_map_shows_the_exploration_target_then_the_guard_requirement() {
+        let mut world = cw_world::World::new(SEED);
+        world.progress.revealed = true;
+        let label = |w: &cw_world::World| destinations(w, 1)[0].label.clone().unwrap();
+        assert!(label(&world).ends_with("0/2 rooms explored"));
+        let mut record = world.dungeon_access.encode();
+        // The first and last ordinary rooms count, regardless of which wing was skipped.
+        record[..4].copy_from_slice(&0b101u32.to_le_bytes());
+        world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&record).unwrap();
+        assert!(label(&world).ends_with("Defeat half the guards"));
+        record[72..].copy_from_slice(&1u32.to_le_bytes());
+        world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&record).unwrap();
+        assert!(label(&world).ends_with("Guardian door open"));
     }
 
     #[test]

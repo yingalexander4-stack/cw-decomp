@@ -285,6 +285,26 @@ fn drop_scattered(world: &mut World, item: Item, base: [i64; 3], scale: f32, dir
     }
 }
 
+fn drop_coins(world: &mut World, base: [i64; 3], level: i32, power: i32, boss: bool, dirty: &mut std::collections::BTreeSet<(i32, i32)>) {
+    // Coins: `itemPower(level, power) * 10`, scaled by `1 + rand * 2 / 32767`, tenfold
+    // for a boss, split into copper, silver and gold.
+    let base_amount = item_power(level as f32, power) * 10.0f32;
+    let mut amount = (world.rng.rand() as f32 * 2.0f32 / 32767.0f32 + 1.0f32) * base_amount;
+    if boss {
+        amount *= 10.0f32;
+    }
+    let amount = amount as i32;
+    let copper = amount % 100;
+    let silver = (amount / 100) % 100;
+    let gold = amount / 100 / 100;
+    for (count, material) in [(copper, 0xau8), (silver, 0xc), (gold, 0xb)] {
+        if count != 0 {
+            let item = Item { item_type: 0xc, material, level: count as u16, ..Item::NEW };
+            drop_scattered(world, item, base, 0.75, dirty);
+        }
+    }
+}
+
 /// `Server.exe 0x004d2ae0`: the loot of a dead creature, all of it `dropItem`s around it.
 #[allow(clippy::too_many_lines)]
 fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
@@ -442,23 +462,7 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
             }
         }
         if flags & 0x18 == 0 {
-            // Coins: `itemPower(level, power) * 10`, scaled by `1 + rand * 2 / 32767`, tenfold
-            // for a boss, split into copper, silver and gold.
-            let base_amount = item_power(level as f32, power) * 10.0f32;
-            let mut amount = (world.rng.rand() as f32 * 2.0f32 / 32767.0f32 + 1.0f32) * base_amount;
-            if flags & 0x200 != 0 {
-                amount *= 10.0f32;
-            }
-            let amount = amount as i32;
-            let copper = amount % 100;
-            let silver = (amount / 100) % 100;
-            let gold = amount / 100 / 100;
-            for (count, material) in [(copper, 0xau8), (silver, 0xc), (gold, 0xb)] {
-                if count != 0 {
-                    let item = Item { item_type: 0xc, material, level: count as u16, ..Item::NEW };
-                    drop_scattered(world, item, base, 0.75, dirty);
-                }
-            }
+            drop_coins(world, base, level, power, flags & 0x200 != 0, dirty);
         } else {
             let r = world.rng.rand() % 1000 + power * 20;
             let mut rarity = if r < 700 {
@@ -509,6 +513,9 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
 pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, hit: &Hit, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
+    if cw_world::campaign_dungeon::pottery::site(tid).is_some() && contributing_player(entities, aid).is_none() {
+        return;
+    }
     if world.has_dragon_dungeons() {
         let is_dragon = |id| {
             contributing_player(entities, id)
@@ -753,6 +760,23 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let tpos = pos_of(&t);
     out.sounds.push(sound(tpos, 0x1b));
     let (zx, zy, sidx) = (i32_at(&t.0, 0x1a0), i32_at(&t.0, 0x1a4), i32_at(&t.0, 0x1a8));
+    if cw_world::campaign_dungeon::pottery::site(tid).is_some() {
+        let [x, y, z] = tpos;
+        out.particles.push(crate::combat_ai::particle([x, y, z + 32768], [0., 0., 4.], [0.68, 0.38, 0.22, 1.], 0.16, 9, 0, 3.));
+        if world.is_dragon_dungeon_actor(tid) {
+            world.defeat_dragon_dungeon_actor(tid);
+        } else {
+            if let Some(zone) = world.zone_mut(zx, zy)
+                && let Some(spawn) = zone.spawns.get_mut(sidx as usize)
+                && spawn.id() == tid
+            {
+                spawn.f38[1] = 0;
+                zone.dirty = true;
+            }
+            drop_coins(world, tpos, i32_at(&t.0, 0x180), i32::from(t.0[0x198]), false, dirty);
+        }
+        return;
+    }
     // The kind-5 static the creature owns closes.
     let owned = world.zone(zx, zy).and_then(|z| z.statics.iter().position(|s| s.kind == 5 && s.tail[2] as i32 == sidx && s.b30 != 0));
     if let Some(k) = owned {
@@ -780,7 +804,7 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let mut xp = ordinary_kill_xp(i32_at(&t.0, 0x180) + i32::from(t.0[0x198]));
     // Campaign bosses use the ordinary boss reward across all six biomes. Stacking
     // an elite species' extra 20x on the 10x boss reward would skip several checkpoints.
-    if objective.is_none() && cw_world::campaign_dungeon::guard_pack(tid).is_none() && elite(&t) {
+    if objective.is_none() && cw_world::campaign_dungeon::room_of(tid).is_none() && elite(&t) {
         xp *= 20.0f32;
     }
     if tflags & 0x200 != 0 {

@@ -393,7 +393,19 @@ pub fn walk_path_update(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
         // 0x004c6192: reached; wait, then the next waypoint.
         clear_all(path, states, id);
         set_accel(entities.get_mut(&id).expect("creature"), [0.0; 3]);
-        this.timer = world.rng.rand() % 4000 + 2000;
+        if n > 1 && cw_world::campaign_dungeon::guard_pack(id).is_some() {
+            // A patrol normally repeats its round. Occasionally it makes its
+            // next circuit in the opposite direction from the same home post.
+            if this.index == 0 && world.rng.rand() % 8 == 0 {
+                this.path[1..].reverse();
+            }
+            this.timer = 400 + world.rng.rand() % 950;
+            if this.index == 0 {
+                this.timer += world.rng.rand() % 1800;
+            }
+        } else {
+            this.timer = world.rng.rand() % 4000 + 2000;
+        }
         advance(this);
         return false;
     }
@@ -700,7 +712,15 @@ pub fn companion_update(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
     let _ = out;
     // 0x004057b9: the leader in the world's creature map.
     let Some(leader) = entities.get(&this.leader).cloned() else { return false };
-    let lp = pos_at(&leader.0);
+    let formation = cw_world::campaign_dungeon::patrol_formation_offset(id, this.leader);
+    if formation.is_some() && f32_at(&leader.0, 0x15c) <= 0.0 {
+        return false;
+    }
+    let mut lp = pos_at(&leader.0);
+    if let Some([dx, dy]) = formation {
+        lp[0] += i64::from(dx) << 16;
+        lp[1] += i64::from(dy) << 16;
+    }
     let (me, scale) = {
         let e = entities.get_mut(&id).expect("creature");
         let me = pos_at(&e.0);
@@ -726,10 +746,13 @@ pub fn companion_update(world: &mut World, entities: &mut BTreeMap<i64, EntityDa
     // 0x00405903
     let d = blocks3(sub3(lp, me));
     let dsq = d[1] * d[1] + d[0] * d[0] + d[2] * d[2];
-    if 16.0f32 > dsq {
+    // Each guard follows its own clear lane alongside the leader. The shorter
+    // tolerance lets smaller patrols finish their turns without crowding.
+    let arrived = if formation.is_some() { 2.25 } else { 16.0 };
+    if arrived > dsq {
         // Campaign patrol followers hold formation while their leader pauses at
         // each turn. The fallback circuit is for survivors that lost the leader.
-        if cw_world::campaign_dungeon::guard_pack(id).is_some() {
+        if formation.is_some() {
             if path.has_path() {
                 clear_all(path, states, id);
             }
@@ -938,11 +961,15 @@ mod patrol_formation_tests {
         let follower = cw_world::campaign_dungeon::guard_id(0, 1, 0, 5);
         let mut world = World::new(26879);
         let mut entities = BTreeMap::from([(leader, EntityData::default()), (follower, EntityData::default())]);
+        wf32(&mut entities.get_mut(&leader).unwrap().0, 0x15c, 100.0);
+        w64(&mut entities.get_mut(&follower).unwrap().0, 0, -3 << 16);
         let mut states = BTreeMap::new();
         let mut path = path::PathState::default();
         let mut follow = CompanionBehavior { leader };
         let mut out = ServerUpdate::default();
         assert!(companion_update(&mut world, &mut entities, &mut states, &mut path, follower, 20, &mut follow, &mut out));
+        wf32(&mut entities.get_mut(&leader).unwrap().0, 0x15c, 0.0);
+        assert!(!companion_update(&mut world, &mut entities, &mut states, &mut path, follower, 20, &mut follow, &mut out));
         entities.remove(&leader);
         assert!(!companion_update(&mut world, &mut entities, &mut states, &mut path, follower, 20, &mut follow, &mut out));
     }
