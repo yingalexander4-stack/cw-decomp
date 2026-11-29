@@ -30,7 +30,11 @@ impl Finish {
         block
     }
 
-    /// Material slot in an opaque face vertex; zero is the native flat finish.
+    pub const fn slot(self) -> u8 {
+        self as u8 - Self::Ashlar as u8 + 1
+    }
+
+    /// Material slot carried by an explicitly finished expedition voxel.
     pub fn face_slot(block: Block) -> u8 {
         match block[3] & 31 {
             kind @ 24..=28 => kind - 23,

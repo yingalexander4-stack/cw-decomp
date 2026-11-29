@@ -91,7 +91,7 @@ pub fn apply_incoming(world: &mut World, entities: &mut BTreeMap<i64, EntityData
         }
     }
     if !passives.is_empty() {
-        apply_passives(entities, states, passives);
+        apply_passives(world, entities, states, passives);
         if world.is_client {
             out.passives.clear();
         }

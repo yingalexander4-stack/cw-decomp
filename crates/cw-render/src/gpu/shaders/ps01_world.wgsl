@@ -57,10 +57,27 @@ fn surface_finish(kind: u32, uv: vec2<f32>, footprint: f32) -> f32 {
             relief = -0.18 * (1.0 - smoothstep(0.025-aa, 0.045+aa, edge))
                      + fine * rivet * (0.07 + 0.12 * clamp((rivet_delta.x-rivet_delta.y)*9., -1., 1.));
         }
+        case 6u: {
+            // A shallow, wavering furrow, with the edge catching a little light.
+            // All waves wrap across 32-block chunks and four-block Z phases.
+            let drift = 0.095 * sin(uv.y * 1.570796 + uv.x * 0.785398)
+                      + 0.036 * sin(uv.y * 3.141593 - uv.x * 1.178097);
+            let grain = fract(uv.x * 0.75 + drift);
+            let furrow = 1.0 - smoothstep(0.01, 0.15 + aa, abs(grain - 0.46));
+            let edge = 1.0 - smoothstep(0.015, 0.12 + aa, abs(grain - 0.62));
+            let depth = 0.090 + 0.025 * cos(uv.x * 0.785398 + uv.y * 1.570796);
+            relief = -depth * furrow + 0.038 * fine * edge;
+        }
         case 5u: {
             let joints = joint(uv, vec2(2., 1.), 0.033, aa);
             let facet = abs(fract(uv.x * 0.5 + uv.y * 0.25) - 0.5);
             relief = -0.18 * joints.x + 0.11 * joints.y + 0.055 * (0.25-facet);
+        }
+        case 7u: {
+            // Original stonework keeps its painted moss and colour variation.
+            // A shallow, staggered joint catches the light at walking distance.
+            let joints = joint(uv, vec2(2., 1.), 0.048, aa);
+            relief = -0.15 * joints.x + 0.05 * joints.y;
         }
         default: {}
     }

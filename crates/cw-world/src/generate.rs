@@ -411,6 +411,7 @@ impl World {
             let _ = self.rng.rand();
             let z = zone.top(px, py);
             self.generate_tree(&mut zone, px, py, z, 0x50, 0x50, 6);
+            zone.giant_tree = true;
             placed_landmark = true;
         }
         if !placed_landmark && !matches!(zone.record.kind, 4 | 1 | 3) {

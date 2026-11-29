@@ -39,6 +39,11 @@ pub fn set_flag(e: &mut EntityData, mask: u16, on: bool) {
 /// dead (HP <= 0), which skips the rest of its update (0x0053789b).
 #[allow(clippy::too_many_lines)]
 pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, projectiles: &mut Vec<crate::projectile::Projectile>, dirty: &mut BTreeSet<(i32, i32)>, id: i64, dt: i32, out: &mut ServerUpdate) -> bool {
+    // The vault inhabitants already exist at their posts. Hold their complete
+    // behavior and physics until the door opens, including wander and flight AI.
+    if world.guardian_is_sealed(id) {
+        return false;
+    }
     let dt_f = dt as f32;
     let (hostile, stun) = {
         let e = entities.get_mut(&id).expect("creature");

@@ -1271,6 +1271,9 @@ fn hit_creatures(cx: &mut Cx, center: [i64; 3], r: f32, has_charge: bool, reset_
     // Performance note: the id snapshot and entity clones keep the borrows simple.
     let ids: Vec<i64> = cx.entities.keys().copied().collect();
     for oid in ids {
+        if cx.world.guardian_is_sealed(oid) {
+            continue;
+        }
         let Some(other) = cx.entities.get(&oid).cloned() else { continue };
         if 0.0 >= f32_at(&other.0, 0x15c) {
             continue;
@@ -1669,6 +1672,9 @@ fn case_beam(cx: &mut Cx) {
         loop {
             let ids: Vec<i64> = cx.entities.keys().copied().collect();
             for oid in ids {
+                if cx.world.guardian_is_sealed(oid) {
+                    continue;
+                }
                 let Some(other) = cx.entities.get(&oid).cloned() else { continue };
                 if oid == id {
                     continue;

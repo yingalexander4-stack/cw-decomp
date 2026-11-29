@@ -564,6 +564,12 @@ pub struct Zone {
     pub markers: Vec<Marker>,
     /// `+0x88`: the settlement houses (`cube::House*`), filled by generateSettlement.
     pub houses: Vec<crate::settlement::House>,
+    /// The native cell actually planted its kind-6 landmark in this zone.
+    /// Regenerated with the terrain; the original block bytes stay untouched.
+    pub(crate) giant_tree: bool,
+    /// Original dungeon wall palette and town plaza rims used only by the terrain renderer.
+    pub native_masonry: Option<crate::dungeon::DungeonMasonry>,
+    pub native_plazas: Vec<[i32; 3]>,
     /// Present only while generating terrain reserved for an expedition landmark.
     pub(crate) site_trees: Option<Box<crate::tree::construction::Stand>>,
     /// Outdoor counter for a campaign town whose hub zone has no native innkeeper.
@@ -599,6 +605,9 @@ impl Zone {
             props: Vec::new(),
             markers: Vec::new(),
             houses: Vec::new(),
+            native_masonry: None,
+            native_plazas: Vec::new(),
+            giant_tree: false,
             site_trees: None,
             campaign_inn: None,
             campaign_visit_hint: 0,

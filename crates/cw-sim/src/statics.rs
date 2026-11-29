@@ -350,14 +350,16 @@ fn update_spawn(s: &mut Spawn, tod: i32, dt: i32) {
 /// sees those removals); the deletions follow the scan.
 pub fn despawn(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>) {
     let players: Vec<[i64; 3]> = player_ids(entities).iter().map(|k| pos_at(&entities[k].0)).collect();
-    // Residents on the other side of a large settlement may exceed Alpha's
-    // distance cutoff. Keep their patrol/HP while the same site is still active.
-    let active_villages: BTreeSet<_> = players.iter().filter_map(|&pos| {
+    // The far side of a settlement or a guardian vault can exceed the native
+    // despawn radius. Keep its live residents while the party is at the site.
+    let occupied_sites: BTreeMap<_, _> = players.iter().filter_map(|&pos| {
         let geom = world.zone((pos[0] >> 24) as i32, (pos[1] >> 24) as i32)?.campaign_site.as_ref()?;
-        if !geom.village { return None; }
-        let (chapter, slot) = geom.site;
-        let dungeon = cw_world::campaign::chapters(world.seeds.seed())[chapter].dungeons[slot];
-        cw_world::campaign_dungeon::visiting(&dungeon, pos).then_some(geom.site)
+        if geom.village {
+            let (chapter, slot) = geom.site;
+            let dungeon = cw_world::campaign::chapters(world.seeds.seed())[chapter].dungeons[slot];
+            if !cw_world::campaign_dungeon::visiting(&dungeon, pos) { return None; }
+        }
+        Some((geom.site, geom.village))
     }).collect();
     let mut gone = Vec::new();
     let ids: Vec<i64> = entities.keys().copied().collect();
@@ -400,8 +402,9 @@ pub fn despawn(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, stat
         }
         let r = states.get(&id).map_or(200.0, |s| s.extra.spawn_radius) + 20.0f32;
         if min > r * r {
-            if !active_villages.is_empty() && cw_world::campaign_dungeon::actor_site(id)
-                .is_some_and(|site| active_villages.contains(&site)) {
+            if cw_world::campaign_dungeon::actor_site(id)
+                .and_then(|site| occupied_sites.get(&site))
+                .is_some_and(|&village| village || cw_world::campaign_dungeon::guardian_room_site(id).is_some()) {
                 continue;
             }
             gone.push(id);

@@ -231,8 +231,8 @@ impl World {
         }
     }
 
-    /// Returns whether the guardian may materialize. A guardian behind the closed
-    /// door waits there until the party has explored enough distinct ordinary rooms.
+    /// Record room visits and update the vault. The return value reports whether
+    /// the sentry requirement has been met, independently of the visit requirement.
     pub fn update_dungeon_access(
         &mut self,
         chapter: usize,

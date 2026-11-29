@@ -343,6 +343,9 @@ pub fn update_projectiles(world: &mut World, entities: &mut BTreeMap<i64, Entity
 
 /// One projectile; false when it is to be removed (0x546b28), true to keep it (0x546b3a).
 fn update_one(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, p: &mut Projectile, dt: i32, dt_s: f32, out: &mut ServerUpdate, dirty: &mut BTreeSet<(i32, i32)>) -> bool {
+    if world.guardian_is_sealed(p.owner_id) {
+        return false;
+    }
     // 0x546880: proj = &*it; kind 1: the velocity is untouched.
     if p.kind == 1 {
     } else if p.kind == 2 {
@@ -425,6 +428,9 @@ fn step_body(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states
         let mut cur: Option<i64> = None;
         while let Some(tid) = next_id(entities, cur) {
             cur = Some(tid);
+            if world.guardian_is_sealed(tid) {
+                continue;
+            }
             let t = &entities[&tid];
             // 0x5473bc: dead targets are skipped (a NaN HP is not).
             if 0.0f32 >= f32_at(&t.0, 0x15c) {
@@ -676,6 +682,9 @@ fn step_body(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states
             let mut cur: Option<i64> = None;
             'area: while let Some(tid) = next_id(entities, cur) {
                 cur = Some(tid);
+                if world.guardian_is_sealed(tid) {
+                    continue;
+                }
                 // 0x54832f: on the server a player-owned projectile does no area damage
                 // (`ownerA && world+0xb4 == 0 && ownerA.hostile == 0 && ownerA != world+0xb8`).
                 if let Some(a) = owner_a

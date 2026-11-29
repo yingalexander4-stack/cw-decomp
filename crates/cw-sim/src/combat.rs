@@ -211,10 +211,13 @@ pub fn add_buff(state: &mut CreatureState, buff: &Buff) {
 
 /// The client's Passive packets (`World::tick` 0x00532be0): each becomes a buff of its target.
 /// They are not relayed.
-pub fn apply_passives(entities: &BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, passives: &[Passive]) {
+pub fn apply_passives(world: &World, entities: &BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, passives: &[Passive]) {
     for p in passives {
         let target = i64_at(&p.0, 8);
-        if entities.contains_key(&target) {
+        if entities.contains_key(&target)
+            && !world.guardian_is_sealed(target)
+            && !world.guardian_is_sealed(i64_at(&p.0, 0))
+        {
             let buff: Buff = p.0[0x10..0x28].try_into().unwrap();
             add_buff(states.entry(target).or_default(), &buff);
         }

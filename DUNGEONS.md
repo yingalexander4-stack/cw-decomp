@@ -2,11 +2,13 @@
 
 Each seed draws one of four layouts at each of the three quest levels in every biome. That gives 18 main dungeons to explore per world and 72 authored layouts across seeds. Each entry below is a real place in the indicated seed. Its fantasy name appears when you discover it.
 
-In the eight entries marked **settlement**, the guardian is present on arrival. Several approaches let you choose which defenders to fight. In the other 64, explore roughly 70% of the ordinary rooms and defeat at least half of the ordinary enemies to open the guardian chamber. Speak to the innkeeper after completing all three landmarks to take on the separate biome boss.
+Every main dungeon has a guardian from the moment its area loads. The map marks the guardian separately from the crossed swords at the entrance and shows how many more rooms you need to visit. In the eight entries marked **settlement**, several open approaches let you choose which defenders to fight. In the other 64, the guardian waits behind a sealed door. Explore roughly 70% of the ordinary rooms and defeat at least half of the ordinary enemies to open it. Speak to the innkeeper after completing all three landmarks to take on the separate biome boss.
 
 The eight settlements now span twice their former width and length. The principal gate leads into the original central quarter. Follow the outer roads to working neighborhoods, and look for small watch patrols circulating around the four ward squares. More than half the defenders can be on the move at once.
 
 Every landmark has one or two treasure chests, with a third in about one dungeon in twenty. Use **R** beside a chest to open it. Across many chests, equipment averages between ordinary enemy and guardian loot. Each chest has a 15% chance to match typical guardian gear, a 4% chance to beat it, and a 1% chance at a much stronger item. In tombs, storerooms and similar interiors, smash clay vases for coins. Some guardians also bring up to three ordinary defenders into their chamber.
+
+Press **Escape** to see your current main quest and progress in this biome.
 
 As a living dragon, press **J** or choose **Escape → Dragon travel**. Each biome lists its three dungeon entrances and an **Innkeeper** destination. Choosing the inn lands you on foot near its keeper and saves your new position. On the ground or in flight, aim the camera and press **1** to dash, including straight up or down. The wings recharge in two seconds. Future-biome fights are temporary playtests and award no loot or quest credit.
 

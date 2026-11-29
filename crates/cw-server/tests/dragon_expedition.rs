@@ -220,8 +220,8 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     assert!(!dungeon::is_sentry(attendant));
     let mut party = Players::default();
     party.arrive(&mut world, 1, cw_world::dragon::ENTITY, arrival);
-    assert!(!party.alive(boss));
-    assert!(!party.alive(attendant));
+    assert!(party.alive(boss));
+    assert!(party.alive(attendant));
     let guards = (0..visits.len()).flat_map(|r| {
         (0..dungeon::guard_count(c, s, r)).map(move |n| dungeon::guard_id(c, s, r, n))
     });
@@ -278,8 +278,8 @@ fn future_dungeon_practices_the_real_gate_rules_without_saving_its_visits_or_kil
     let mut party = Players::default();
     party.arrive(&mut normal, 2, 2, arrival);
     assert!(party.alive(dungeon::guard_id(c, s, 0, 0)));
-    assert!(!party.alive(boss));
-    assert!(!party.alive(attendant));
+    assert!(party.alive(boss));
+    assert!(party.alive(attendant));
     assert!(normal.guardian_is_sealed(boss));
     assert_eq!(normal.zone(x,y).unwrap().spawns.iter().find(|a|a.id()==attendant).unwrap().f38[1], u32::MAX);
     assert_eq!(
@@ -378,4 +378,116 @@ fn practice_vases_give_no_loot_and_return_for_the_real_expedition() {
     world.progress.chapter = 1;
     party.spawn(&mut world, [x, y]);
     assert!(party.alive(id));
+}
+
+#[test]
+fn vault_guardian_and_attendants_live_at_their_posts_before_the_door_opens() {
+    use cw_sim::{combat::apply_passives, combat_ai::creature_attack, update::update_creature};
+    use std::collections::BTreeSet;
+
+    let hp = |actor: &EntityData| f32::from_le_bytes(actor.0[0x15c..0x160].try_into().unwrap());
+    let position = |actor: &EntityData| -> [i64; 3] {
+        std::array::from_fn(|i| i64::from_le_bytes(actor.0[i * 8..i * 8 + 8].try_into().unwrap()))
+    };
+
+    let mut world = World::new(SEED);
+    let (chapter, slot) = (2, 0);
+    world.progress.chapter = chapter;
+    let dungeon = campaign::chapters(SEED)[chapter].dungeons[slot];
+    let [x, y] = dungeon.zone;
+    world.generate_zone(x, y);
+    let zone = world.zone(x, y).unwrap();
+    let entrance = dungeon::arrival(zone, &dungeon);
+    let vault: Vec<_> = zone
+        .spawns
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| dungeon::guardian_room_site(s.id()) == Some((chapter, slot)))
+        .map(|(k, s)| {
+            let at_post = cw_sim::creature::entity_from_spawn(s, (x, y), k as i32);
+            (s.id(), position(&at_post))
+        })
+        .collect();
+    assert!(vault.len() >= 2);
+    let mut party = Players::default();
+    party.arrive(&mut world, 1, 2, entrance);
+    let mut out = ServerUpdate::default();
+    let mut dirty = BTreeSet::new();
+    let mut shots = Vec::new();
+    for &(id, post) in &vault {
+        assert!(party.alive(id));
+        assert!(world.guardian_is_sealed(id));
+        let health = hp(&party.entities[&id]);
+        assert_eq!(position(&party.entities[&id]), post);
+        let hits = party.strike(&mut world, 1, id);
+        assert!(hits.kills.is_empty() && hits.hits.is_empty() && hits.pickups.is_empty());
+        assert!(party.strike(&mut world, id, 1).hits.is_empty());
+        assert!(!creature_attack(
+            &mut world,
+            &mut party.entities,
+            &mut party.states,
+            id,
+            Some(1),
+            health * 2.,
+            false,
+            true,
+            1.,
+            0,
+            [1., 0., 0.],
+            &mut out,
+            &mut dirty,
+            false,
+            true,
+            0,
+            0,
+            true
+        ));
+        let mut poison = cw_net::packet::Passive::default();
+        poison.0[..8].copy_from_slice(&1i64.to_le_bytes());
+        poison.0[8..16].copy_from_slice(&id.to_le_bytes());
+        poison.0[16] = 1;
+        apply_passives(&world, &party.entities, &mut party.states, &[poison]);
+        assert!(party.states[&id].buffs.is_empty());
+        shots.push(cw_sim::projectile::Projectile {
+            owner_id: id,
+            pos: post,
+            ..Default::default()
+        });
+        cw_sim::projectile::update_projectiles(
+            &mut world,
+            &mut party.entities,
+            &mut party.states,
+            &mut shots,
+            32,
+            &mut out,
+            &mut dirty,
+        );
+        assert!(shots.is_empty());
+        assert!(!update_creature(
+            &mut world,
+            &mut party.entities,
+            &mut party.states,
+            &mut shots,
+            &mut dirty,
+            id,
+            1000,
+            &mut out
+        ));
+        assert!(party.states[&id].threat.is_empty());
+        assert_eq!(hp(&party.entities[&id]), health);
+        assert_eq!(position(&party.entities[&id]), post);
+        // Force the distance rule to run even on this moderately sized layout.
+        party.states.get_mut(&id).unwrap().extra.spawn_radius = 0.;
+    }
+    cw_sim::statics::despawn(&mut world, &mut party.entities, &mut party.states);
+    party.spawn(&mut world, dungeon.zone);
+    for &(id, _) in &vault {
+        assert!(party.alive(id));
+        assert_eq!(
+            party.states[&id].extra.spawn_radius, 0.,
+            "resident was replaced"
+        );
+    }
+    assert_eq!(world.progress.cleared, 0);
+    assert!(shots.is_empty() && out.hits.is_empty() && out.kills.is_empty());
 }

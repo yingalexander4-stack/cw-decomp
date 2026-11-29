@@ -11,22 +11,32 @@ pub enum Symbol {
     Cleared,
     Inn,
     Boss,
+    SealedGuardian,
+    Guardian,
 }
 
 impl Symbol {
+    pub fn is_guardian(self) -> bool {
+        matches!(self, Self::Guardian | Self::SealedGuardian)
+    }
+
+    pub fn size(self) -> f32 {
+        if self.is_guardian() { 21.0 } else { super::map_overlay::QUEST_ICON_SIZE }
+    }
+
     pub fn texture(self) -> cw_render::frame::TextureRef {
         match self {
             Self::Swords | Self::Cleared => crate::assets::CHECKPOINT_TEXTURE,
             Self::Inn => crate::assets::INN_TEXTURE,
-            Self::Boss => crate::assets::CAMPAIGN_BOSS_TEXTURE,
+            Self::Boss | Self::Guardian | Self::SealedGuardian => crate::assets::CAMPAIGN_BOSS_TEXTURE,
         }
     }
 
     pub fn tint(self) -> [f32; 4] {
-        if self == Self::Cleared {
-            [0.57, 0.85, 0.60, 0.82]
-        } else {
-            [1.0; 4]
+        match self {
+            Self::Cleared => [0.57, 0.85, 0.60, 0.82],
+            Self::SealedGuardian => [0.72, 0.75, 0.90, 0.95],
+            _ => [1.0; 4],
         }
     }
 
@@ -35,7 +45,8 @@ impl Symbol {
             Self::Swords => [1.0, 0.82, 0.35, 1.0],
             Self::Cleared => [0.59, 0.93, 0.65, 1.0],
             Self::Inn => [0.59, 0.90, 1.00, 1.0],
-            Self::Boss => [1.0, 0.57, 0.43, 1.0],
+            Self::Boss | Self::Guardian => [1.0, 0.57, 0.43, 1.0],
+            Self::SealedGuardian => [0.80, 0.83, 0.96, 1.0],
         }
     }
 }
@@ -67,12 +78,17 @@ pub fn visit(world: &cw_world::World, pos: [i64; 3]) -> Option<(u32, DungeonName
         .then_some((1 << (chapter * 3 + slot), site.name))
 }
 
-pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination> {
+pub fn destinations(
+    world: &cw_world::World, discovered: u32,
+    entities: &std::collections::BTreeMap<i64, cw_net::entity::EntityData>,
+) -> Vec<Destination> {
     if !world.campaign_terrain {
         return Vec::new();
     }
     let route = chapters(world.seeds.seed());
     let progress = world.progress;
+    let access = world.visible_dungeon_access();
+    let mut guardians = Vec::new();
     let mut markers = Vec::with_capacity(3 * progress.chapter.min(route.len()) + 4);
     let mut mark = |[x, y]: [i32; 2], label, symbol, edge_guidance| {
         // The checkpoint approach may be graded below a hillside or raised over
@@ -107,6 +123,35 @@ pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination
             }
             let cleared =
                 c < progress.chapter || (c == progress.chapter && progress.cleared & (1 << i) != 0);
+            let village = cw_world::campaign_dungeon::village(c, i, dungeon.variant);
+            let open = village || access.is_open(c, i);
+            let rooms_left = (!cleared && !open).then(|| {
+                let ordinary = cw_world::campaign_dungeon::room_count(c, i) - 1;
+                let required = cw_world::dungeon_access::required_room_visits(ordinary);
+                let visited = access.visit_mask(c, i).count_ones() as usize;
+                match required.saturating_sub(visited) {
+                    0 => "0 rooms left - defeat half the guards".into(),
+                    1 => "1 room left".into(),
+                    n => format!("{n} rooms left"),
+                }
+            });
+            // Active quest markers exist before their zones stream in. While a
+            // guardian is in combat, use the replicated creature's current position.
+            let id = cw_world::campaign_dungeon::boss_id(c, i);
+            let actor = entities.get(&id);
+            let alive = actor.is_none_or(|e| crate::player::f32_at(&e.0, crate::player::ent::HP) > 0.);
+            if !cleared && alive && (active || known && (c == progress.chapter || actor.is_some())) {
+                guardians.push(Destination {
+                    position: actor.map(crate::scene::entity_pos)
+                        .unwrap_or_else(|| cw_world::campaign_dungeon::guardian_position(world, dungeon)),
+                    edge_guidance: false,
+                    symbol: if open { Symbol::Guardian } else { Symbol::SealedGuardian },
+                    label: Some(match &rooms_left {
+                        Some(left) => format!("Sealed guardian - {left}"),
+                        None => "Dungeon guardian".into(),
+                    }),
+                });
+            }
             let label = (known || active).then(|| {
                 let mut label = if known {
                     format!("{} (Lv. {})", dungeon.name, dungeon.level)
@@ -115,20 +160,14 @@ pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination
                 };
                 if cleared {
                     label.push_str(" - Cleared");
-                } else if known && active {
-                    if cw_world::campaign_dungeon::village(c, i, dungeon.variant) {
+                } else if active || known && actor.is_some() {
+                    if let Some(left) = &rooms_left {
+                        label.push_str(" - ");
+                        label.push_str(left);
+                    } else if village {
                         label.push_str(if (c, i) == (1, 0) { " - Guardian on the bridge" } else { " - Guardian in the centre" });
-                    } else if world.dungeon_access.is_open(c, i) {
-                        label.push_str(" - Guardian door open");
                     } else {
-                        let visited = world.dungeon_access.visit_mask(c, i).count_ones();
-                        let rooms = cw_world::campaign_dungeon::room_count(c, i) - 1;
-                        let required = cw_world::dungeon_access::required_room_visits(rooms);
-                        if visited as usize >= required {
-                            label.push_str(" - Defeat half the guards");
-                        } else {
-                            label.push_str(&format!(" - {visited}/{required} rooms explored"));
-                        }
+                        label.push_str(" - Guardian door open");
                     }
                 }
                 label
@@ -166,12 +205,17 @@ pub fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination
             true,
         );
     }
+    markers.extend(guardians);
     markers
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn destinations(world: &cw_world::World, discovered: u32) -> Vec<Destination> {
+        super::destinations(world, discovered, &Default::default())
+    }
 
     #[test]
     fn only_crossing_the_footprint_reveals_a_dungeon_name() {
@@ -212,15 +256,56 @@ mod tests {
         let mut world = cw_world::World::new(SEED);
         world.progress.revealed = true;
         let label = |w: &cw_world::World| destinations(w, 1)[0].label.clone().unwrap();
-        assert!(label(&world).ends_with("0/2 rooms explored"));
+        assert!(label(&world).ends_with("2 rooms left"));
+        assert!(destinations(&world, 0).iter().any(|m| m.symbol == Symbol::SealedGuardian
+            && m.label.as_deref() == Some("Sealed guardian - 2 rooms left")));
         let mut record = world.dungeon_access.encode();
+        record[..4].copy_from_slice(&1u32.to_le_bytes());
+        world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&record).unwrap();
+        assert!(label(&world).ends_with("1 room left"));
         // The first and last ordinary rooms count, regardless of which wing was skipped.
         record[..4].copy_from_slice(&0b101u32.to_le_bytes());
         world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&record).unwrap();
-        assert!(label(&world).ends_with("Defeat half the guards"));
+        assert!(label(&world).ends_with("0 rooms left - defeat half the guards"));
         record[72..].copy_from_slice(&1u32.to_le_bytes());
         world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&record).unwrap();
         assert!(label(&world).ends_with("Guardian door open"));
+    }
+
+    #[test]
+    fn marked_guardian_tracks_the_live_actor_then_disappears_on_clearance() {
+        use crate::player::ent;
+        use cw_net::EntityData;
+        use std::collections::BTreeMap;
+        let mut world = cw_world::World::new(SEED);
+        world.progress.revealed = true;
+        let d = chapters(SEED)[0].dungeons[0];
+        let id = cw_world::campaign_dungeon::boss_id(0, 0);
+        let guard = |w: &cw_world::World, actors: &BTreeMap<_, _>| {
+            super::destinations(w, 0, actors).into_iter().filter(|m| m.symbol.is_guardian()).collect::<Vec<_>>()
+        };
+        let mut actors = BTreeMap::new();
+        let pins = guard(&world, &actors);
+        assert_eq!(pins.len(), 3);
+        assert_eq!(pins[0].symbol, Symbol::SealedGuardian);
+        assert_eq!(pins[0].position, cw_world::campaign_dungeon::guardian_position(&world, &d));
+        let mut actor = EntityData::default();
+        actor.0[ent::HP..ent::HP + 4].copy_from_slice(&100.0f32.to_le_bytes());
+        let position = [491_331i64, 587_201, 1_897_390];
+        for (i, coordinate) in position.iter().enumerate() {
+            actor.0[i * 8..i * 8 + 8].copy_from_slice(&coordinate.to_le_bytes());
+        }
+        actors.insert(id, actor);
+        let mut state = world.dungeon_access.encode();
+        state[72..].copy_from_slice(&1u32.to_le_bytes());
+        world.dungeon_access = cw_world::dungeon_access::DungeonAccess::decode(&state).unwrap();
+        let moving = guard(&world, &actors);
+        assert_eq!(moving[0].symbol, Symbol::Guardian);
+        assert_eq!(moving[0].position, position);
+        actors.get_mut(&id).unwrap().0[ent::HP..ent::HP + 4].fill(0);
+        assert_eq!(guard(&world, &actors).len(), 2);
+        world.progress.cleared = 1;
+        assert_eq!(guard(&world, &BTreeMap::new()).len(), 2);
     }
 
     #[test]
@@ -258,7 +343,8 @@ mod tests {
             world.progress.revealed = true;
             world.progress.cleared = 1;
             let marks = destinations(&world, 0);
-            let marks = &marks[index * 3..];
+            assert_eq!(marks.iter().filter(|m| matches!(m.symbol, Symbol::Guardian | Symbol::SealedGuardian)).count(), 2);
+            let marks = &marks[index * 3..index * 3 + 3];
             assert_eq!(marks.len(), 3);
             for (i, mark) in marks.iter().enumerate() {
                 let d = &chapter.dungeons[i];

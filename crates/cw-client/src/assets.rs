@@ -180,6 +180,9 @@ pub fn gui_frame(c: &Controller, s: &mut AssetState) -> Vec<GuiCommand> {
     if ui.visible(ui.m.dragon_travel_panel) && let Some(wd) = ui.m.dragon_travel {
         view.widget_texts.insert(wd, menu_texts(&c.ui_out.dragon_travel));
     }
+    if ui.visible(ui.m.main_quest_panel) && let Some(wd) = ui.m.main_quest {
+        view.widget_texts.insert(wd, menu_texts(&c.ui_out.main_quest));
+    }
     crate::ui::present::widget_texts(&c.ui, &c.game, &c.ui_out, &mut view.widget_texts);
     crate::ui::present_panels::widget_rects(&c.ui, &c.ui_out, &mut view.widget_rects);
     view.fill_colors = crate::ui::present_panels::node_colors(&c.ui, &c.ui_out);

@@ -1012,7 +1012,8 @@ fn run_campaign(seed: i32) {
                     .map(move |member| campaign_dungeon::guard_id(chapter, slot, room, member))
             };
             let village = campaign_dungeon::village(chapter, slot, dungeon.variant);
-            assert_eq!(party.entities.contains_key(&boss), village);
+            assert!(party.entities.contains_key(&boss));
+            assert_eq!(world.guardian_is_sealed(boss), !village);
             for room in 0..visits.len() {
                 assert!(
                     ids(room).all(|id| party.entities.contains_key(&id)),
@@ -1062,7 +1063,7 @@ fn run_campaign(seed: i32) {
                             ),
                             killed
                         );
-                        assert_eq!(party.entities.contains_key(&boss), killed == threshold);
+                        assert!(party.entities.contains_key(&boss));
                         if killed == threshold {
                             let visited = world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize;
                             assert_eq!(world.guardian_is_sealed(boss), visited < required);
@@ -1135,7 +1136,8 @@ fn restart_with_every_room_visited_still_requires_half_the_guards() {
     }
     assert_eq!(world.dungeon_access.visit_mask(0, 0), full_mask);
     assert!(!world.dungeon_access.is_open(0, 0));
-    assert!(!party.entities.contains_key(&boss));
+    assert!(party.entities.contains_key(&boss));
+    assert!(!party.strike(&mut world, boss));
 
     let mut ids = (0..visits.len()).flat_map(|room| {
         (0..campaign_dungeon::guard_count(0, 0, room))
@@ -1165,7 +1167,7 @@ fn restart_with_every_room_visited_still_requires_half_the_guards() {
         party.approach(&mut world, visits[room]);
         party.defeat(&mut world, target, dungeon.level);
         party.approach(&mut world, visits[room]);
-        assert_eq!(party.entities.contains_key(&boss), count == threshold);
+        assert!(party.entities.contains_key(&boss));
         assert_eq!(world.dungeon_access.is_open(0, 0), count == threshold);
     }
 }

@@ -220,8 +220,8 @@ pub fn widget_rects(ui: &GameUi, out: &FrameOutput, rects: &mut BTreeMap<WidgetI
     if let Some(map) = &out.map_overlay
         && let Some(w) = ui.hud_state.nodes.as_ref().and_then(|nodes| nodes.overlay)
     {
-        let size = Vec2::splat(super::map_overlay::QUEST_ICON_SIZE);
         for &(symbol, pin) in &map.quest_icons {
+            let size = Vec2::splat(symbol.size());
             rects.entry(w).or_default().push(WidgetRect {
                 pos: (Vec2::from_array(pin) - size * 0.5).round(), size,
                 color: symbol.tint(), texture: Some(symbol.texture()),

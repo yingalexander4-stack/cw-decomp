@@ -538,6 +538,31 @@ fn station(chapter: usize, slot: usize, variant: usize, room: usize) -> [i32; 3]
     }
 }
 
+/// The first room placed by the hall planner is the guardian's. Its horizontal
+/// position is fixed by the seed even while this zone is unloaded. A built site
+/// supplies the exact foundation elevation after fitting its rooms to the terrain.
+pub fn guardian_position(world: &World, d: &crate::campaign::Dungeon) -> [i64; 3] {
+    let at = world.zone(d.zone[0], d.zone[1])
+        .and_then(|z| z.campaign_site.as_deref())
+        .filter(|g| g.site == (d.chapter, d.slot))
+        .map(|g| g.gate_center)
+        .unwrap_or_else(|| {
+            let anchor = station(d.chapter, d.slot, d.variant, room_count(d.chapter, d.slot) - 1);
+            let plan = crate::campaign::foundation(world.seeds.seed(), d.zone[0], d.zone[1])
+                .expect("a campaign dungeon has a surveyed foundation");
+            let [x, y, z] = if village(d.chapter, d.slot, d.variant) {
+                anchor
+            } else {
+                halls::guardian_center(anchor, plan.half_size)
+            };
+            let [cx, cy] = d.center();
+            let floor = if (d.chapter, d.slot) == (4, 1) { 10 } else { plan.floor_at(x, y) };
+            [cx + x, cy + y, floor + z]
+        });
+    [(i64::from(at[0]) << 16) + 32768, (i64::from(at[1]) << 16) + 32768,
+     i64::from(at[2] + 1) << 16]
+}
+
 pub fn encounter_floor_offset(chapter: usize, slot: usize, variant: usize, room: usize) -> i32 {
     station(chapter, slot, variant, room)[2]
 }

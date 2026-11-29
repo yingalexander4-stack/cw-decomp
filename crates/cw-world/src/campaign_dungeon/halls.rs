@@ -54,6 +54,13 @@ impl Hall {
     }
 }
 
+/// The guardian chooses first, so its nearest valid room position is simply
+/// its authored anchor clipped to the footprint. The map uses the same result.
+pub(super) fn guardian_center([x, y, z]: [i32; 3], extent: [i32; 2]) -> [i32; 3] {
+    let [w, h] = extent.map(|s| (s - gate::RADIUS - 3).max(0));
+    [x.clamp(-w, w), y.clamp(-h, h), z]
+}
+
 pub(super) fn plan(
     chapter: usize,
     slot: usize,
@@ -65,13 +72,17 @@ pub(super) fn plan(
     let mut halls = Vec::with_capacity(anchors.len());
     // Place the guardian on its authored landmark first, then the guardrooms.
     for room in (0..anchors.len()).rev() {
-        let boss = room + 1 == anchors.len();
-        let large = !boss && guard_count(chapter, slot, room) >= 8;
-        let radii = if boss {
-            [gate::RADIUS; 2]
-        } else if chapter == 0 && slot > 0 && variant == 0 {
+        if room + 1 == anchors.len() {
+            halls.push(Hall {
+                center: guardian_center(anchors[room], extent),
+                radii: [gate::RADIUS; 2],
+                doors: [true; 4],
+            });
+            continue;
+        }
+        let radii = if chapter == 0 && slot > 0 && variant == 0 {
             [24, 23]
-        } else if large {
+        } else if guard_count(chapter, slot, room) >= 8 {
             [
                 19 + ((room + variant) % 3) as i32,
                 18 + ((room + site) % 2) as i32,
@@ -94,7 +105,7 @@ pub(super) fn plan(
                 let hall = Hall {
                     center: [x, y, anchor[2]],
                     radii,
-                    doors: [boss; 4],
+                    doors: [false; 4],
                 };
                 if halls.iter().all(|&other| !hall.overlaps(other, site)) {
                     best = Some((dist, hall));

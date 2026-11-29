@@ -152,6 +152,39 @@ fn architectural_finishes_share_a_course_across_adjacent_chunks() {
 }
 
 #[test]
+fn a_town_plaza_textures_only_its_stone_rim() {
+    let rock = [112, 113, 117, 6];
+    let mut world = three_block_world(|zone| {
+        zone.native_plazas.push([BX, BY, 5]);
+        for x in [BX + 4, BX + 8, BX + 10] {
+            put(zone, x, BY, 5, rock);
+        }
+        put(zone, BX + 8, BY, 9, rock);
+    });
+    let textured = build_chunk_mesh(&mut world, CX, CY, false).unwrap();
+    world.zone_mut(ZX, ZY).unwrap().native_plazas.clear();
+    let original = build_chunk_mesh(&mut world, CX, CY, false).unwrap();
+    let a = &textured.buffers[0];
+    let b = &original.buffers[0];
+    assert_eq!(a.indices, b.indices);
+    assert_eq!(a.indices2, b.indices2);
+    assert_eq!(a.vertices.len(), b.vertices.len());
+    let mut tagged = 0;
+    for (decorated, plain) in a.vertices.iter().zip(&b.vertices) {
+        assert_eq!(&decorated.pos[..3], &plain.pos[..3]);
+        assert_eq!(decorated.face(), plain.face());
+        assert_eq!(decorated.rgba(), plain.rgba());
+        if decorated.pos[3] != plain.pos[3] {
+            assert_eq!((decorated.pos[3] >> 3) & 7, 7);
+            assert!([18, 19].contains(&decorated.pos[0]));
+            assert!([5, 6].contains(&decorated.pos[2]));
+            tagged += 1;
+        }
+    }
+    assert_eq!(tagged, 24);
+}
+
+#[test]
 fn three_blocks_light_values() {
     let mut world = three_block_world(|_| {});
     let build = build_chunk_mesh(&mut world, CX, CY, false).unwrap();

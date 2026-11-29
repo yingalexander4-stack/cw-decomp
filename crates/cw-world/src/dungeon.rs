@@ -11,6 +11,9 @@
 //! vector at `zone+0x48`, spawn `+8` and AI, static and ground-item item records) are
 //! collected in a [`DungeonExtras`] passed to [`World::generate_dungeon_ext`].
 
+mod masonry;
+pub use masonry::DungeonMasonry;
+
 use std::cell::Cell;
 
 use cw_math::MsvcRand;
@@ -1273,6 +1276,12 @@ impl World {
         let b1 = (self.rng.rand() % 180 + 50) as u8; // rand @0x00502c5e
         let b0 = (self.rng.rand() % 180 + 50) as u8; // rand @0x00502c66
         let border = [b0, b1, b2];
+        if zone.record.kind == 3 && !special {
+            zone.native_masonry = DungeonMasonry::new(
+                style, wall, floor, roof, carpet, border,
+                model.map_or(&[], |m| m.voxels.as_slice()),
+            );
+        }
         if style == 0 || style == 3 {
             self.rng.rand(); // rand @0x00502ca3 (discarded)
         }

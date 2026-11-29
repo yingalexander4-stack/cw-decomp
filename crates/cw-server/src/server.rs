@@ -363,7 +363,7 @@ pub fn world_tick_with(ctx: &mut TickCtx<'_>, world: &mut World, entities: &mut 
     for h in &hits {
         apply_hit(world, entities, states, h, out, &mut dirty, ctx.verbose);
     }
-    apply_passives(entities, states, &passives);
+    apply_passives(world, entities, states, &passives);
     statics_pass(world, entities, states, &active, dt, play_ms, out, &mut dirty, ctx.verbose);
     // 0x00533b5c..0x00535702: spawn schedules and countdowns, the despawn, the players' pets,
     // orphaned pets and the dead creatures (`cw_sim::statics`).
@@ -516,7 +516,6 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
     let n = world.zone(zx, zy).map_or(0, |z| z.spawns.len());
     let (day, time) = (world.day, world.time_of_day);
     let site = world.zone(zx, zy).and_then(|zone| zone.campaign_site.as_ref()).map(|geometry| geometry.site);
-    let mut guardian_ready = false;
     let mut party_here = false;
     let mut cleared = false;
     let mut chapter_active = false;
@@ -535,11 +534,11 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
         {
             retire_dragon_dungeons(world, entities, states);
         }
-        guardian_ready = if chapter_active {
-            world.update_dungeon_access(chapter, slot, zx, zy, &visitors)
+        if chapter_active {
+            world.update_dungeon_access(chapter, slot, zx, zy, &visitors);
         } else {
-            world.update_dragon_dungeon((chapter, slot), [zx,zy], &visitors)
-        };
+            world.update_dragon_dungeon((chapter, slot), [zx,zy], &visitors);
+        }
     }
     for k in 0..n {
         let Some(spawn) = world.zone(zx, zy).and_then(|z| z.spawns.get(k)) else { return };
@@ -547,13 +546,12 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
         if entities.contains_key(&id) { continue; }
         let authored = site.filter(|&home| cw_world::campaign_dungeon::actor_site(id) == Some(home));
         if let Some(home) = authored {
-            let in_boss_room = cw_world::campaign_dungeon::guardian_room_site(id).is_some();
             let available = if chapter_active {
                 spawn.f38[1] == u32::MAX || (cleared && cw_world::campaign_dungeon::pottery::site(id).is_none())
             } else {
                 party_here && !world.dragon_dungeon_defeated(home, id)
             };
-            if !available || (in_boss_room && !guardian_ready) {
+            if !available {
                 continue;
             }
         }

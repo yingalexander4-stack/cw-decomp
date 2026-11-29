@@ -347,13 +347,23 @@ fn add_destinations(inp: &MapOverlayInputs, pan: [i64; 3], out: &mut MapOverlayF
     let mut pins = Vec::new();
     for dest in &inp.destinations {
         let relative = std::array::from_fn(|i| dest.position[i] - inp.player_pos[i] - pan[i]);
-        let (pin, offscreen) = if dest.edge_guidance {
+        let (mut pin, offscreen) = if dest.edge_guidance {
             project_pin(inp, relative)
         } else if let Some(pin) = project(inp, relative) {
             (pin, false)
         } else {
             continue;
         };
+        // At regional zoom the guardian and entrance can project to the same
+        // pixel. Let the smaller guardian badge sit beside the crossed swords.
+        if dest.symbol.is_guardian()
+            && let Some((_, entry)) = out.quest_icons.iter().find(|(s, p)| {
+                *s == Symbol::Swords && (p[0] - pin[0]).hypot(p[1] - pin[1]) < 18.0
+            })
+        {
+            let dx = if entry[0] < width - 40.0 { 21.0 } else { -21.0 };
+            pin[0] = (entry[0] + dx).clamp(0.0, width);
+        }
         if let Some(label) = &dest.label {
             pins.push((dest.symbol, pin, label, offscreen));
         }

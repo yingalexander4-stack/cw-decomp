@@ -53,6 +53,7 @@
 pub mod adaption;
 pub mod bubbles;
 pub mod campaign_map;
+mod main_quest;
 mod dragon_travel;
 pub mod character_sheet;
 pub mod character_style;
@@ -560,6 +561,8 @@ pub struct FrameInputs<'a> {
     /// The client world (`GC+0x2e4`), for the station test and the map's region names;
     /// `None` without one.
     pub world: Option<&'a cw_world::World>,
+    /// Current expedition and this character's own site discoveries.
+    pub expedition: Option<(cw_world::campaign_progress::Progress, u32)>,
     /// An override of `World::itemName` 0x00598a50; `None` uses [`crate::names::item_name`]
     /// over [`GameUi::text`].
     pub item_name: Option<&'a dyn Fn(&[u8]) -> String>,
@@ -595,6 +598,7 @@ impl<'a> FrameInputs<'a> {
             world_name: "",
             rng,
             world: None,
+            expedition: None,
             item_name: None,
             station_ok: None,
             hud: None,
@@ -780,6 +784,7 @@ impl GameUi {
             move |c: &target::QuestCell| crate::names::objective_text(t.as_deref(), &c.objective_cell())
         };
         flow::frame_rules(self, game, &mut out.actions);
+        main_quest::update(self, inp, &mut out);
         out.previews = previews::frame(&mut self.gui, &self.m, &mut self.previews, game, inp.dt_ms, inp.client);
         if self.visible(self.m.start_menu_node) {
             let w = self.m.start_menu;
@@ -1191,6 +1196,7 @@ pub struct FrameOutput {
     pub start_menu: Vec<start_menu::MenuItem>,
     /// The system menu items (when its panel is visible).
     pub system_menu: Vec<start_menu::MenuItem>,
+    pub main_quest: Vec<start_menu::MenuItem>,
     pub dragon_travel: Vec<start_menu::MenuItem>,
     /// The character style rows (in the creation screen).
     pub style_rows: Vec<character_style::StyleRow>,

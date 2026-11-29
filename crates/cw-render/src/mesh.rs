@@ -23,8 +23,8 @@
 
 use bytemuck::{Pod, Zeroable};
 use cw_world::World;
-use cw_world::surface::Block;
-use cw_world::zone::{Column, Prop};
+use cw_world::surface::{Block, Finish};
+use cw_world::zone::{Column, Prop, Zone};
 
 use crate::light::{block_in_column, compute_light_in_steps, get_block, vertex_light};
 
@@ -345,7 +345,13 @@ fn block_color(world: &World, x: i32, y: i32, z: i32, col: &Column, b: Block) ->
 /// Pass 2 for one column (`Cube.exe 0x0049e0df..0x004a08a5`): every block of the column's z
 /// range that is not air, with its faces tested in the order -x, +x, -y, +y, -z, +z.
 #[allow(clippy::too_many_arguments)]
-fn mesh_column(world: &World, slabs: &mut [ChunkMesh], x0: i32, y0: i32, x: i32, y: i32, col: &Column, min_z: i32) {
+fn mesh_column(world: &World, slabs: &mut [ChunkMesh], x0: i32, y0: i32, x: i32, y: i32, zone: &Zone, min_z: i32) {
+    let col = zone.column(x, y);
+    let house = cw_world::settlement::house_at_column(&zone.houses, x, y);
+    let curb_z = zone.native_plazas.iter().find_map(|&[px, py, z]| {
+        let (dx, dy) = (2 * (x - px) - 1, 2 * (y - py) - 1);
+        ((196..=256).contains(&(dx * dx + dy * dy))).then_some(z)
+    });
     let (lo, top) = column_z_range(world, x, y, col);
     for z in lo - 1..top {
         // 0x0049e380: slab of this z (truncating division).
@@ -368,11 +374,24 @@ fn mesh_column(world: &World, slabs: &mut [ChunkMesh], x0: i32, y0: i32, x: i32,
         }
         // Every face lies in the slab of its block; exposed blocks are always within
         // [min_z, max_z], so the index is in range whenever a face is emitted.
-        let material = cw_world::surface::Finish::face_slot(b);
-        // Keep native vertices byte-identical. For a built finish, bits 6–7
-        // carry the slab height modulo four so courses line up across chunks.
-        let finish_bits = if material == 0 { 0 } else {
-            (material << 3) | ((base_z.rem_euclid(4) as u8) << 6)
+        let encoded = Finish::face_slot(b);
+        let (side, cap) = if encoded != 0 {
+            (encoded, encoded)
+        } else if zone.is_giant_trunk(x, y, b) {
+            (6, 0)
+        } else if b[3] == 6 && curb_z == Some(z) {
+            (7, 7)
+        } else if matches!(b[3], 0x46 | 0xc6) {
+            let house_finish = house.and_then(|h| h.finish_at(x, y, z, b));
+            let stone = zone.native_masonry.and_then(|m| m.finish(b));
+            let slot = |f: Option<Finish>| match f {
+                Some(Finish::Ashlar) => 7,
+                Some(f) => f.slot(),
+                None => 0,
+            };
+            (slot(house_finish.or(stone)), slot(house_finish))
+        } else {
+            (0, 0)
         };
         let wp = [x, y, z];
         let local = [x - x0, y - y0, z - base_z];
@@ -388,7 +407,12 @@ fn mesh_column(world: &World, slabs: &mut [ChunkMesh], x0: i32, y0: i32, x: i32,
                 // top quad in the second buffer, coloured (0, 0, 1, 1), before its normal one.
                 emit_quad(world, slab, Target::Second, face, 0, wp, local, [0.0, 0.0, 1.0, 1.0]);
             }
-            emit_quad(world, slab, target, face, finish_bits, wp, local, color);
+            let material = if face < 4 { side } else { cap };
+            // A textured face carries the slab origin mod four for continuous courses.
+            let bits = if material == 0 { 0 } else {
+                (material << 3) | ((base_z.rem_euclid(4) as u8) << 6)
+            };
+            emit_quad(world, slab, target, face, bits, wp, local, color);
         }
     }
 }
@@ -500,8 +524,8 @@ pub fn build_chunk_mesh_with(access: &mut dyn WorldAccess, cx: i32, cy: i32, dir
     for x in x0..x0 + CHUNK_SIZE {
         for y in y0..y0 + CHUNK_SIZE {
             access.read(&mut |w| {
-                if let Some(col) = w.column(x, y) {
-                    mesh_column(w, &mut slabs, x0, y0, x, y, col, min_z);
+                if let Some(zone) = w.zone(cx >> 3, cy >> 3) {
+                    mesh_column(w, &mut slabs, x0, y0, x, y, zone, min_z);
                 }
             });
         }

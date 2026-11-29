@@ -575,11 +575,11 @@ fn clear_path(path: &mut path::PathState, st: &mut CreatureState) {
 
 /// The creature with the most threat, `Server.exe 0x0040fc30`: the last key (map order) whose
 /// value is at least the best so far, starting from 0 and skipping key 0; 0 for none.
-fn max_threat(st: &CreatureState) -> i64 {
+fn max_threat(world: &World, st: &CreatureState) -> i64 {
     let mut best = 0.0f32;
     let mut id = 0i64;
     for (k, v) in &st.threat {
-        if *k != 0 && best <= *v {
+        if *k != 0 && best <= *v && !world.guardian_is_sealed(*k) {
             id = *k;
             best = *v;
         }
@@ -680,7 +680,7 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         }
     }
     // 0x00403062: the target with the most threat.
-    let top = max_threat(states.entry(id).or_default());
+    let top = max_threat(world, states.entry(id).or_default());
     let mut target: Option<i64> = entities.contains_key(&top).then_some(top);
     let hostile = me.0[0x50];
     let parent = i64_at(&me.0, 0x188);
@@ -693,7 +693,7 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
         let mut best = 0.0f32;
         if let Some(os) = states.get(&parent) {
             for (k, v) in &os.hits_landed {
-                if *v > best && entities.contains_key(k) {
+                if *v > best && entities.contains_key(k) && !world.guardian_is_sealed(*k) {
                     target = Some(*k);
                     best = *v;
                 }
@@ -731,7 +731,7 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
             // with a line-of-sight sweep for each candidate closer than the best so far.
             let ids: Vec<i64> = entities.keys().copied().collect();
             for k in ids {
-                if k == id {
+                if k == id || world.guardian_is_sealed(k) {
                     continue;
                 }
                 let o = &entities[&k];
@@ -1434,6 +1434,9 @@ fn dodge(world: &mut World, e: &mut EntityData, t_pos: [i64; 3], my_pos: [i64; 3
 /// stun (0 with a type-1 buff), and the Hit is recorded and applied with
 /// [`crate::combat::apply_hit`].
 pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, target: i64, attacker: Option<i64>, damage: f32, critical: bool, strong: bool, stun_factor: f32, _p7: u32, dir: [f32; 3], out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool, magic: bool, hit_kind: i32, _p13: u32, show: bool) -> bool {
+    if world.guardian_is_sealed(target) || attacker.is_some_and(|id| world.guardian_is_sealed(id)) {
+        return false;
+    }
     let Some(t0) = entities.get(&target) else { return false };
     // 0x004cfd9f: a dead target takes nothing; 0x004cfdbf (`Cube.exe 0x00596d9f`): in the
     // client's world (`world+0xb4`) neither does the local player (`world+0xb8`), whose hits

@@ -294,6 +294,20 @@ fn dragon_travel_available(world: &World, nw: &net::NetWorld, id: i64, connected
         && nw.entities.get(&id).is_some_and(cw_sim::dragon::living)
 }
 
+/// A multiplayer client's local generator doesn't own quest progress. Snapshot
+/// and terrain must describe the same world, including on same-seed reconnects.
+fn expedition_progress(world: &World, nw: &net::NetWorld, connected: bool, loaded: Option<&(i32, String)>) -> Option<cw_world::campaign_progress::Progress> {
+    let (seed, name) = loaded?;
+    if !world.campaign_terrain || name.is_empty() || *seed != world.seeds.seed() {
+        return None;
+    }
+    if connected || world.is_client {
+        return nw.remote_campaign.filter(|_| connected && nw.campaign_server
+            && *seed == nw.world_seed as i32 && name == &nw.world_name);
+    }
+    Some(world.progress)
+}
+
 /// `cube::GameController`.
 pub struct Controller {
     // --- cube::Controller base (0x0043b4c0) ---
@@ -1751,7 +1765,8 @@ impl Controller {
         self.game.engine_time_ms = self.game.engine_time_ms.wrapping_add(dt);
         self.ui.gui.frame_ms = dt;
         // The CRT `rand()` of the main thread is the client world's stream.
-        let world_name = self.shared.lock_world_cs().loaded.as_ref().map(|l| l.1.clone()).unwrap_or_default();
+        let loaded = self.shared.lock_world_cs().loaded.clone();
+        let world_name = loaded.as_ref().map_or("", |l| l.1.as_str());
         // The world parts of the UI frame read the client world, the creature map and the map
         // tiles (lock order as `simulate`: the world, then lock A, then the tiles).
         let shared = Arc::clone(&self.shared);
@@ -1759,8 +1774,8 @@ impl Controller {
         let mut world_guard = shared.write_world();
         let mut rng: MsvcRand = std::mem::take(&mut world_guard.rng);
         let nw = net.world.lock().unwrap_or_else(|e| e.into_inner());
-        if self.game.connected && world_guard.is_client && world_guard.campaign_terrain && world_guard.seeds.seed() == nw.world_seed as i32
-            && world_name == nw.world_name && let Some(snapshot) = nw.remote_campaign
+        let progress = expedition_progress(&world_guard, &nw, self.game.connected, loaded.as_ref());
+        if self.game.connected && world_guard.is_client && let Some(snapshot) = progress
         {
             world_guard.progress = snapshot;
         }
@@ -1779,11 +1794,12 @@ impl Controller {
                 && self.ui.visible(self.ui.m.gui_root)
                 && !self.ui.visible(self.ui.m.start_root)
                 && !self.ui.visible(self.ui.m.world_select_root)
-                && (!self.game.connected || nw.remote_campaign.is_some());
+                && progress.is_some();
             let visit = expedition.then(|| ui::campaign_map::visit(world, player_pos)).flatten();
             let mut discovered = 0;
             let dragon_travel = expedition && dragon_travel_available(world, &nw, id, self.game.connected);
-            if expedition && (visit.is_some() || self.game.map_open || (dragon_travel && self.ui.visible(self.ui.m.dragon_travel_panel))) {
+            if expedition && (visit.is_some() || self.game.map_open || self.ui.system_menu || self.ui.visible(self.ui.m.system_panel)
+                || (dragon_travel && self.ui.visible(self.ui.m.dragon_travel_panel))) {
                 let key = (world.seeds.seed(), world_name.as_bytes().to_vec());
                 if let Some((site, _)) = visit {
                     let mask = self.discoveries.entry(key).or_default();
@@ -1902,8 +1918,8 @@ impl Controller {
                     zoom: self.player.camera.map_zoom,
                     view: cw_render::map::stored_view(&matrices.view),
                     projection: matrices.projection,
-                    destinations: if !self.game.connected || nw.remote_campaign.is_some() {
-                        ui::campaign_map::destinations(world, discovered)
+                    destinations: if progress.is_some() && !self.game.world_pending {
+                        ui::campaign_map::destinations(world, discovered, &nw.entities)
                     } else {
                         Vec::new()
                     },
@@ -1932,8 +1948,9 @@ impl Controller {
             inp.ground_item = ground_item.as_ref().map(|b| &b[..]);
             inp.time_ms = self.game.engine_time_ms;
             inp.left_held = self.bytes.left_mouse();
-            inp.world_name = &world_name;
+            inp.world_name = world_name;
             inp.world = Some(world);
+            inp.expedition = progress.filter(|_| expedition).map(|state| (state, discovered));
             inp.hud = Some(hud);
             inp.crosshair = Some(crosshair);
             inp.quest = Some(quest);
@@ -3304,6 +3321,28 @@ type _Doc = Mutex<()>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_quest_uses_loaded_local_progress_or_the_matching_server_snapshot() {
+        use cw_world::campaign_progress::Progress;
+        let mut world = World::new(7);
+        let loaded = (7, "Expedition".to_owned());
+        let mut server = net::NetWorld::default();
+        world.progress = Progress { cleared: 3, revealed: true, ..Default::default() };
+        assert_eq!(expedition_progress(&world, &server, false, Some(&loaded)), Some(world.progress));
+        world.is_client = true;
+        server.campaign_server = true;
+        server.world_seed = 7;
+        server.world_name = loaded.1.clone();
+        assert_eq!(expedition_progress(&world, &server, true, Some(&loaded)), None);
+        server.remote_campaign = Some(Progress { chapter: 2, ..Default::default() });
+        assert_eq!(expedition_progress(&world, &server, true, Some(&loaded)), server.remote_campaign);
+        assert_eq!(expedition_progress(&world, &server, false, Some(&loaded)), None);
+        assert_eq!(expedition_progress(&world, &server, true, Some(&(7, "Other".into()))), None);
+        assert_eq!(expedition_progress(&world, &server, true, Some(&(8, loaded.1.clone()))), None);
+        world.campaign_terrain = false;
+        assert_eq!(expedition_progress(&world, &server, true, Some(&loaded)), None);
+    }
 
     #[test]
     fn arriving_at_a_gate_saves_the_current_characters_discovery() {
