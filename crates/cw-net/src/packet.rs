@@ -10,6 +10,10 @@ use crate::bytebuf::ByteBuffer;
 use crate::compress::{compress, decompress};
 use crate::entity::{ENTITY_SIZE, EntityData};
 
+/// A legacy-compatible system chat line sent before Seed. A stock client can
+/// display the announcement; a campaign client uses it to select the matching terrain.
+pub const CAMPAIGN_BANNER: &str = "This world uses the six-biome expedition campaign (v1).";
+
 /// Packet ids, both directions (`receiveLoop` jump table `0x0042671c`; send sites in `sendLoop`
 /// and `acceptLoop`).
 pub mod id {
@@ -29,6 +33,8 @@ pub mod id {
     pub const JOIN: u32 = 0x10;
     pub const CLIENT_VERSION: u32 = 0x11;
     pub const SERVER_FULL: u32 = 0x12;
+    /// Sent only after a peer explicitly requests expedition snapshots.
+    pub const CAMPAIGN_STATE: u32 = u32::from_le_bytes(*b"QST1");
 }
 
 /// The protocol version the server accepts (`acceptLoop`, compared at `0x004256c5`).
@@ -64,6 +70,21 @@ macro_rules! raw_record {
 
 raw_record!(/// Client packet 6 payload (0x12c bytes), queued on the player creature for the tick.
     Interact, 0x12c);
+
+impl Interact {
+    /// Unknown interaction kinds are ignored by Alpha. A supporting server recognizes
+    /// the signature and starts sending the four-byte version-one progress record.
+    pub fn campaign_subscription() -> Self {
+        let mut request = Self::default();
+        request.0[0x124..0x128].copy_from_slice(b"QST1");
+        request.0[0x128] = 0xff;
+        request
+    }
+
+    pub fn requests_campaign(&self) -> bool {
+        self.0[0x128] == 0xff && self.0[0x124..0x128] == *b"QST1"
+    }
+}
 raw_record!(/// Client packet 7 and ServerUpdate section 2 element (0x48 bytes), relayed unchanged.
     Hit, 0x48);
 raw_record!(/// Client packet 8 and ServerUpdate section 12 element (0x28 bytes).
@@ -367,6 +388,7 @@ pub enum ServerPacket {
     Join { id: i64, entity: Box<EntityData> },
     /// `u32 0x0f, u32 seed`.
     Seed(u32),
+    CampaignState([u8; 4]),
     /// Packet 0: `i64 id` and the masked delta, compressed together.
     EntityUpdate { id: i64, delta: Vec<u8> },
     /// `u32 2`.
@@ -390,6 +412,10 @@ impl ServerPacket {
                 out.extend_from_slice(&0u32.to_le_bytes());
                 out.extend_from_slice(&eid.to_le_bytes());
                 out.extend_from_slice(&entity.0);
+            }
+            ServerPacket::CampaignState(progress) => {
+                out.extend_from_slice(&id::CAMPAIGN_STATE.to_le_bytes());
+                out.extend_from_slice(progress);
             }
             ServerPacket::Seed(seed) => {
                 out.extend_from_slice(&id::SEED.to_le_bytes());

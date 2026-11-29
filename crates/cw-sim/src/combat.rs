@@ -19,7 +19,7 @@ use cw_world::world::PET_TYPES;
 use cw_world::zone::Spawn;
 
 use crate::interact::{K, static_record};
-use crate::stats::{item_power, max_hp, pow};
+use crate::stats::{item_power, max_hp, pow, xp_needed};
 use crate::util::{alert_allies, elite, f32_at, i32_at, i64_at, is_ranged, passive_record, pos_of, u16_at, w32, w64, wf32};
 
 fn equipment(e: &EntityData, slot: usize) -> &[u8] {
@@ -219,14 +219,13 @@ pub fn level_up(e: &mut EntityData) {
         w32(&mut e.0, 0x184, 0);
         return;
     }
-    let cost = |level: i32| ((1.0f32 - 1.0f32 / ((level as f32 - 1.0f32) * 0.05f32 + 1.0f32)) * 1000.0f32 + 50.0f32) as i32;
     let mut level = i32_at(&e.0, 0x180);
     let mut xp = i32_at(&e.0, 0x184);
-    if level <= 0 || xp < cost(level) {
+    if level <= 0 || xp < xp_needed(level) {
         return;
     }
-    while xp >= cost(level) {
-        xp -= cost(level);
+    while xp >= xp_needed(level) {
+        xp -= xp_needed(level);
         level += 1;
         w32(&mut e.0, 0x180, level as u32);
         w32(&mut e.0, 0x184, xp as u32);
@@ -662,6 +661,41 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     }
 }
 
+/// XP from an ordinary hostile creature before boss, elite and no-XP modifiers.
+fn ordinary_kill_xp(level: i32) -> f32 {
+    (level_curve(level as f32) * 20.0).max(1.0)
+}
+
+// Typical ordinary kills near each expedition hub. The starter area's median is 1;
+// the later hubs use rounded sample means so their mix of low- and high-level
+// hostiles is reflected in the allowance. Bosses and elites are excluded.
+const SIDE_KILL_XP: [i32; 6] = [1, 10, 5, 9, 9, 8];
+
+/// Leave room between recommendations for exploration. A clear at the advertised
+/// level budgets for six ordinary sentry kills and side activities in the next
+/// destination biome. Rewards ride in the usual kill record so level-ups, XP
+/// display, character saves, party credit and the dragon's level lock still apply.
+fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32) -> i32 {
+    use cw_world::campaign::CHAPTERS;
+    use cw_world::campaign_progress::Objective;
+
+    let (chapter, slot) = match objective {
+        Objective::Dungeon(chapter, slot) => (chapter, slot),
+        Objective::BiomeBoss(chapter) => (chapter, 3),
+    };
+    let milestone = chapter * 4 + slot;
+    let next = milestone + 1;
+    let Some(destination) = CHAPTERS.get(next / 4) else { return native };
+    let level = CHAPTERS[chapter].dungeons.get(slot).map_or(CHAPTERS[chapter].boss_level, |d| d.level);
+    let target = destination.dungeons.get(next % 4).map_or(destination.boss_level, |d| d.level);
+    let level_gap: i32 = (level..target).map(xp_needed).sum();
+    let sentries = if slot < 3 {
+        cw_world::campaign_dungeon::SENTRY_COUNT as i32 * ordinary_kill_xp(level) as i32
+    } else { 0 };
+    let reserve = (22 + 2 * milestone as i32) * SIDE_KILL_XP[next / 4];
+    native.max(level_gap - sentries - reserve)
+}
+
 /// The death of `tid` inside `applyHit` (0x004cf0a3 onward).
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, aid: i64, tid: i64, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
@@ -693,14 +727,14 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     {
         wf32(&mut p.0, 0x15c, 0.0);
     }
+    let objective = cw_world::campaign_progress::Objective::for_creature(world.seeds.seed(), tid);
     // XP: the level curve at level plus power, times twenty, at least one; elites twenty
     // times that, bosses ten times; nothing for flag 0x800.
     let tflags = u16_at(&t.0, 0x6e);
-    let mut xp = level_curve((i32_at(&t.0, 0x180) + i32::from(t.0[0x198])) as f32) * 20.0f32;
-    if xp < 1.0 {
-        xp = 1.0;
-    }
-    if elite(&t) {
+    let mut xp = ordinary_kill_xp(i32_at(&t.0, 0x180) + i32::from(t.0[0x198]));
+    // Campaign bosses use the ordinary boss reward across all six biomes. Stacking
+    // an elite species' extra 20x on the 10x boss reward would skip several checkpoints.
+    if objective.is_none() && elite(&t) {
         xp *= 20.0f32;
     }
     if tflags & 0x200 != 0 {
@@ -714,7 +748,8 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     let mut completed = false;
     let mut mission_level: i32 = 0;
     let mut mission_b40: u8 = 0;
-    if let Some(cell) = world.cell(cx, cy).copied()
+    if objective.is_none()
+        && let Some(cell) = world.cell(cx, cy).copied()
         && cell.mission.b41 != 2
         && (tflags & 0x2000 != 0 || (cell.mission.f34 == 5 && tstate.boss != 0))
     {
@@ -759,6 +794,16 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
     }
     // Every creature forgets the dead one and its pet; the players that fought a monster get
     // the kill.
+    // Commit once, only if someone earned this kill. Everyone in the normal
+    // participant list receives the same reward, regardless of creature iteration order.
+    let mut award = xp as i32;
+    if let Some(objective) = objective
+        && t.0[0x50] == 1
+        && tstate.threat.keys().any(|id| entities.get(id).is_some_and(|e| e.0[0x50] == 0))
+        && world.credit_campaign_kill(objective)
+    {
+        award = first_clear_xp(objective, award);
+    }
     let ids: Vec<i64> = entities.keys().copied().collect();
     let pet = tstate.pet;
     for id in ids {
@@ -775,7 +820,7 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
             w64(&mut k, 0, id);
             w64(&mut k, 8, tid);
             w32(&mut k, 0x10, i32_at(&t.0, 0x54) as u32);
-            w32(&mut k, 0x14, xp as i32 as u32);
+            w32(&mut k, 0x14, award as u32);
             out.kills.push(Kill(k));
             // `World::grantXp(kill)` 0x004d61c0: the local player's share (a client world only)
             // and the killer's pet.
@@ -805,6 +850,9 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
         && sidx >= 0
         && (sidx as usize) < z.spawns.len()
     {
+        if cw_world::campaign_dungeon::room_of(tid).is_some() {
+            z.dirty = true;
+        }
         z.spawns[sidx as usize].f38[0] = 1_200_000;
         z.spawns[sidx as usize].f38[1] = day;
     }
@@ -834,5 +882,30 @@ pub(crate) fn grant_xp(entities: &mut BTreeMap<i64, EntityData>, states: &mut BT
             let item = k.0[o..o + 0x118].to_vec();
             states.entry(killer).or_default().extra.pet_item.copy_from_slice(&item);
         }
+    }
+}
+
+#[cfg(test)]
+mod campaign_xp_tests {
+    use super::*;
+    use cw_world::campaign::CHAPTERS;
+    use cw_world::campaign_progress::Objective;
+
+    #[test]
+    fn each_recommended_level_leaves_a_gradually_increasing_side_activity_budget() {
+        let levels: Vec<i32> = CHAPTERS.iter().flat_map(|c| {
+            c.dungeons.iter().map(|site| site.level).chain(std::iter::once(c.boss_level))
+        }).collect();
+        for (step, pair) in levels.windows(2).enumerate() {
+            let (chapter, site) = (step / 4, step % 4);
+            let objective = if site == 3 { Objective::BiomeBoss(chapter) } else { Objective::Dungeon(chapter, site) };
+            let regular = ordinary_kill_xp(pair[0]);
+            let sentries = if site < 3 { cw_world::campaign_dungeon::SENTRY_COUNT as i32 } else { 0 };
+            let cleared_xp = sentries * regular as i32 + first_clear_xp(objective, (10.0 * regular) as i32);
+            let gap: i32 = (pair[0]..pair[1]).map(xp_needed).sum();
+            let side_work = (22 + 2 * step as i32) * SIDE_KILL_XP[(step + 1) / 4];
+            assert_eq!(gap - cleared_xp, side_work, "interval {} to {}", pair[0], pair[1]);
+        }
+        assert_eq!(first_clear_xp(Objective::BiomeBoss(5), 151), 151);
     }
 }

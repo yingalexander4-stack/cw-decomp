@@ -952,6 +952,33 @@ pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
     }
 }
 
+/// Move a character as the bed teleport does, settling its motion, path and render
+/// interpolation immediately at the destination.
+pub(crate) fn teleport(e: &mut EntityData, state: Option<&mut CreatureState>, p: [i64; 3]) {
+    set_pos(e, p);
+    e.0[ent::VEL..ent::EXTRA_VEL + 12].fill(0);
+    if let Some(st) = state {
+        st.modes.mount = 0;
+        st.clear_path();
+        st.path.current = [-1; 3];
+        st.step_offset = 0.0;
+        st.riding.render_pos = p;
+    }
+}
+
+/// An overland trip ends on foot and must not count as a fall from the departure biome.
+pub(crate) fn arrive_at_inn(e: &mut EntityData, st: &mut CreatureState, p: [i64; 3]) {
+    teleport(e, Some(st), p);
+    st.ground_z = p[2] as f32 / 65536.0;
+    st.riding.smoothing = 0;
+    st.dragon_flight = Default::default();
+    st.ignored_statics.clear();
+    set_flag(e, 0x10 | 1, false);
+    e.0[ent::MODE] = 0;
+    wi32(&mut e.0, ent::MODE_TIME, 0);
+    wi32(&mut e.0, ent::PHYS, 0);
+}
+
 /// `0x00447110` (`Creature::resetForRespawn`): the creature fields a respawn clears, with
 /// [`respawn_entity`] (0x00447270) on the entity block after the ground z, the hit-counter
 /// copy and the previous roll time. `+0x11d8` and `+0x1404` have no counterpart here; the

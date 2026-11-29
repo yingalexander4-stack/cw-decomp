@@ -170,8 +170,13 @@ pub struct NetWorld {
     /// controller; packet 15 compares against them.
     pub world_seed: u32,
     pub world_name: String,
+    /// The terrain mode last requested by the controller for this seed/name.
+    pub stock_terrain: bool,
     /// Set by packet 15, taken by the controller.
     pub world_request: Option<WorldRequest>,
+    /// The reserved system banner precedes Seed on an expedition-capable server.
+    pub campaign_server: bool,
+    pub remote_campaign: Option<cw_world::campaign_progress::Progress>,
     /// Set by a successful join (0x0047040e..0x0047053d): the controller clears every loaded
     /// region's 64 mission cells (`region+0x14044`, 0x68 bytes each), sets `region+8`, and marks
     /// every zone of the region table dirty (`zone+0x74`) for remeshing, then clears the flag.
@@ -375,6 +380,10 @@ pub fn resolve(host: &str) -> Option<SocketAddr> {
 /// made again under the id the server gave. The 0x1168 bytes the server sent are discarded.
 /// Runs only for `id >= 0`.
 pub fn apply_join(world: &mut NetWorld, new_id: i64) {
+    world.remote_campaign = None;
+    world.campaign_server = false;
+    world.world_request = None;
+    world.interacts.retain(|interaction| !interaction.requests_campaign());
     let old = world.local_player;
     let entity = world.entities.get(&old).cloned().unwrap_or_else(EntityData::new_creature);
     let old_state = world.states.get(&old).cloned().unwrap_or_default();
@@ -555,6 +564,14 @@ pub fn receive_packet<R: Read>(r: &mut R, shared: &NetShared, st: &mut ReceiveSt
             let mut w = shared.lock_world();
             w.time_of_day = time;
             w.day = day;
+            Ok(())
+        }
+        id::CAMPAIGN_STATE => {
+            let record = read_u32(r)?.to_le_bytes();
+            let mut world = shared.lock_world();
+            if world.campaign_server && let Some(progress) = cw_world::campaign_progress::Progress::decode(&record) {
+                world.remote_campaign = Some(progress);
+            }
             Ok(())
         }
         id::CHAT => receive_chat(r, shared),
@@ -772,8 +789,13 @@ fn receive_chat<R: Read>(r: &mut R, shared: &NetShared) -> Result<(), ReceiveEnd
         return Ok(());
     }
     let bytes = read_vec(r, n as usize * 2)?;
-    let text = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    shared.lock_world().chat_in.push_back(ChatLine { sender, text });
+    let text: Vec<_> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let mut w = shared.lock_world();
+    if sender == 0 && text.iter().copied().eq(cw_net::packet::CAMPAIGN_BANNER.encode_utf16()) {
+        w.campaign_server = true;
+    } else {
+        w.chat_in.push_back(ChatLine { sender, text });
+    }
     Ok(())
 }
 
@@ -784,7 +806,13 @@ fn receive_seed<R: Read>(r: &mut R, shared: &NetShared) -> Result<(), ReceiveEnd
     let seed = read_u32(r)?;
     let name = format!("online_{}", seed as i32);
     let mut w = shared.lock_world();
-    if seed != w.world_seed || w.world_name != name {
+    w.remote_campaign = None;
+    let expedition = seed as i32 == cw_world::campaign::SEED;
+    if expedition && w.campaign_server {
+        w.interacts.push_front(Interact::campaign_subscription());
+    }
+    let stock_terrain = expedition && !w.campaign_server;
+    if seed != w.world_seed || w.world_name != name || w.stock_terrain != stock_terrain {
         w.world_request = Some(WorldRequest { seed, name });
     }
     Ok(())
@@ -1035,6 +1063,63 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn expedition_snapshot_is_negotiated_and_resets_on_a_new_world() {
+        use cw_world::campaign_progress::Progress;
+        let shared = NetShared::new();
+        let mut state = ReceiveState::default();
+        let progress = Progress { chapter: 2, revealed: true, cleared: 5, summoned: false };
+        for p in [
+            ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() },
+            ServerPacket::Seed(cw_world::campaign::SEED as u32),
+            ServerPacket::CampaignState(progress.encode()),
+        ] {
+            receive_packet(&mut io::Cursor::new(p.to_bytes()), &shared, &mut state).unwrap();
+        }
+        {
+            let mut w = shared.lock_world();
+            assert_eq!(w.remote_campaign, Some(progress));
+            assert!(w.interacts.pop_front().unwrap().requests_campaign());
+        }
+        receive_packet(&mut io::Cursor::new(ServerPacket::Seed(123).to_bytes()), &shared, &mut state).unwrap();
+        let w = shared.lock_world();
+        assert!(w.interacts.is_empty() && w.remote_campaign.is_none());
+        drop(w);
+        // Same seed, different server: an ordinary player's chat cannot opt into
+        // campaign terrain and a stock server receives no extension interaction.
+        {
+            let mut w = shared.lock_world();
+            w.world_seed = cw_world::campaign::SEED as u32;
+            w.world_name = "online_26879".into();
+            apply_join(&mut w, 1);
+        }
+        for p in [
+            ServerPacket::Chat { sender: 2, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() },
+            ServerPacket::Seed(cw_world::campaign::SEED as u32),
+        ] {
+            receive_packet(&mut io::Cursor::new(p.to_bytes()), &shared, &mut state).unwrap();
+        }
+        let w = shared.lock_world();
+        assert!(!w.campaign_server && w.remote_campaign.is_none() && w.interacts.is_empty());
+        assert_eq!(w.chat_in.back().unwrap().sender, 2);
+        assert_eq!(w.world_request.as_ref().unwrap().seed, w.world_seed);
+        drop(w);
+        {
+            let mut w = shared.lock_world();
+            w.stock_terrain = true;
+            w.world_request = None;
+        }
+        receive_packet(&mut io::Cursor::new(ServerPacket::Seed(26879).to_bytes()), &shared, &mut state).unwrap();
+        assert!(shared.lock_world().world_request.is_none());
+        for p in [
+            ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() },
+            ServerPacket::Seed(26879),
+        ] {
+            receive_packet(&mut io::Cursor::new(p.to_bytes()), &shared, &mut state).unwrap();
+        }
+        assert_eq!(shared.lock_world().world_request.as_ref().unwrap().seed, 26879);
     }
 
     #[test]

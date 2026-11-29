@@ -83,6 +83,9 @@ pub fn accept_loop(server: Arc<Server>, listener: TcpListener) {
         // The rest of Join, then Seed.
         let mut bytes = ServerPacket::Join { id: entity_id, entity: Box::new(entity) }.to_bytes();
         bytes.drain(..4);
+        if server.seed == cw_world::campaign::SEED {
+            ServerPacket::Chat { sender: 0, text: cw_net::packet::CAMPAIGN_BANNER.encode_utf16().collect() }.encode(&mut bytes);
+        }
         bytes.extend_from_slice(&ServerPacket::Seed(server.seed as u32).to_bytes());
         if !send_all(&conn.stream, &bytes) {
             drop_connection(&server, &conn, slot);
@@ -189,6 +192,9 @@ fn handle(server: &Server, conn: &Conn, p: ClientPacket) {
         ClientPacket::Chat(text) => server.broadcast_chat(conn.id, text),
         ClientPacket::ZoneDiscovered { x, y } => conn.pending.lock().unwrap().zones.push((x, y)),
         ClientPacket::RegionDiscovered { x, y } => conn.pending.lock().unwrap().regions.push((x, y)),
+        ClientPacket::Interact(i) if i.requests_campaign() => {
+            conn.pending.lock().unwrap().campaign_subscribed = server.seed == cw_world::campaign::SEED;
+        }
         ClientPacket::Interact(i) => server.interacts.lock().unwrap().push((conn.id, *i)),
         ClientPacket::Version(_) | ClientPacket::Ignored(_) => {}
     }
@@ -209,6 +215,7 @@ fn creature_dist_sq(me: &EntityData, e: &EntityData) -> f32 {
 fn send_loop(server: &Server, conn: &Conn) {
     let start = Instant::now();
     let mut sent: BTreeMap<i64, EntityData> = BTreeMap::new();
+    let mut last_progress = None;
     let mut last = Instant::now();
     while conn.alive.load(Ordering::Relaxed) && server.running.load(Ordering::Relaxed) {
         let mut allow_new = start.elapsed() > Duration::from_millis(500);
@@ -249,13 +256,18 @@ fn send_loop(server: &Server, conn: &Conn) {
             failed = true;
         }
         sent = frame;
-        let (day, time, update, chat) = {
+        let (day, time, update, chat, progress) = {
             let world = server.world.lock().unwrap();
             let mut p = conn.pending.lock().unwrap();
-            (world.day as u32, world.time_of_day as u32, std::mem::take(&mut p.update), p.chat.pop_front())
+            (world.day as u32, world.time_of_day as u32, std::mem::take(&mut p.update), p.chat.pop_front(),
+                p.campaign_subscribed.then_some(world.progress))
         };
         let mut out = Vec::new();
         ServerPacket::CurrentTime { day, time }.encode(&mut out);
+        if let Some(progress) = progress && last_progress != Some(progress) {
+            ServerPacket::CampaignState(progress.encode()).encode(&mut out);
+            last_progress = Some(progress);
+        }
         if !failed {
             ServerPacket::ServerUpdate(Box::new(update)).encode(&mut out);
         }

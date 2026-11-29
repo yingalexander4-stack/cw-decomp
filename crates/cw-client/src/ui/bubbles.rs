@@ -222,6 +222,55 @@ pub struct SpeechCreature<'a> {
     pub render_pos: [i64; 3],
 }
 
+/// Pages for a campaign inn. A completed chapter immediately hands the traveller over to the
+/// next innkeeper. Returning to an older inn never restarts that chapter.
+fn campaign_inn_dialogue(hub: usize, progress: cw_world::campaign_progress::Progress) -> Lines {
+    use cw_world::campaign::CHAPTERS;
+    use cw_world::campaign_encounter::BOSS_NAMES;
+
+    let mut pages = Lines::new();
+    let mut say = |text: &str| {
+        let mut line = Vec::new();
+        super::textdb::push_words(&mut line, text, WHITE);
+        pages.push(line);
+    };
+    let Some(chapter) = CHAPTERS.get(progress.chapter) else {
+        say("Six guardians down, from the Grasslands to the Lavalands. Your journey is complete. There's always a bed here for you.");
+        return pages;
+    };
+    if hub != progress.chapter {
+        if hub < progress.chapter {
+            say(&format!("Travel to the {}. Speak to the innkeeper there to continue your journey.", chapter.name));
+        } else {
+            say(&format!("Your trail still leads through the {}. Their innkeeper can guide you.", chapter.name));
+        }
+        if !progress.revealed {
+            say("Open your map with M and follow the inn sign.");
+        }
+        if hub + 1 == progress.chapter {
+            say("You can make your own way there, or hold Shift and press R to travel with me to the next inn.");
+        }
+        return pages;
+    }
+    let boss = BOSS_NAMES[hub];
+    if progress.summoned {
+        say(&format!("All three dungeons are clear. I've called out the {}. Look for the red skull on your map!", boss));
+        say(&format!("Its level is {}. Come back when you've beaten it.", chapter.boss_level));
+        return pages;
+    }
+    say("I've marked three dungeons with gold swords on your map. Press M to see their names and recommended levels.");
+    say(&format!("Defeat the boss in the last room of each dungeon. Return to me when all three are clear, and I'll call out the level {} {}.", chapter.boss_level, boss));
+    if let Some((_, next)) = chapter.dungeons.iter().enumerate().find(|(i, _)| progress.cleared & (1u8 << i) == 0) {
+        let lead = match (progress.cleared & 7).count_ones() {
+            0 => "I'd start with",
+            1 => "One dungeon down. Next I'd try",
+            _ => "Two down. The last one is",
+        };
+        say(&format!("{lead} {}, around level {}.", next.name, next.level));
+    }
+    pages
+}
+
 /// `0x004882e0(creature, force)`. A creature with flag 0x80 (`creature+0x7e`, entity
 /// `+0x6e`) reveals the cells of its home region on the map instead ([`region_reveal`]).
 /// Otherwise, with a bubble from [`select_bubble`]: the zone coordinates
@@ -242,12 +291,28 @@ pub fn creature_speech(
     player_level: i32,
     db: Option<&TextDb>,
     world: &World,
+    campaign: Option<cw_world::campaign_progress::Progress>,
     rng: &mut MsvcRand,
 ) -> SpeechOutcome {
     let mut out = SpeechOutcome::default();
     let e = c.entity;
-    // 0x004882fe: the flag 0x80 branch.
+    // Only pressing R at a campaign inn can reveal sites or summon a guardian.
+    // Forced speech also runs for mission notifications.
+    let hub = if !force && e.0[0x50] == 3 && e.0[0x130] == 0x84 {
+        cw_world::campaign::chapter_for_inn(world.seeds.seed(), crate::scene::entity_pos(e))
+    } else {
+        None
+    };
     let Some(i) = select_bubble(bubbles, c.id, force) else { return out };
+    if let (Some(hub), Some(progress)) = (hub, campaign) {
+        // The local R event precedes dispatch of the talk packet by one tick. Predict
+        // just the words; the authoritative tick validates the NPC and saves progress.
+        let progress = progress.after_inn_visit(hub);
+        write_bubble(&mut bubbles[i], c.id, c.render_pos, &campaign_inn_dialogue(hub, progress));
+        out.shown = Some(i);
+        return out;
+    }
+    // 0x004882fe: the flag 0x80 branch.
     if e.0[0x6e] & 0x80 != 0 {
         out.visited = region_reveal(world, [i32_at(e, 0x1a0), i32_at(e, 0x1a4)], player_level);
         return out;
@@ -269,12 +334,6 @@ pub fn creature_speech(
             let mut greeting = Vec::new();
             super::textdb::push_words(&mut greeting, "Leave your muddy boots by the door, adventurer.", WHITE);
             lines.push(greeting);
-            if let Some(clue) = super::castle::innkeeper_clue(world, c.render_pos) {
-                let mut directions = Vec::new();
-                super::textdb::push_words(&mut directions, &clue, WHITE);
-                lines.push(directions);
-                lines.push(Vec::new());
-            }
         }
         villager_lines(db, world, rng, e.0[0x1c8], coords, c.id as u32, &mut lines);
     } else {
@@ -679,18 +738,53 @@ mod tests {
     }
 
     #[test]
-    fn starting_inn_points_to_generated_castle() {
-        let mut world = World::new(26879);
-        world.create_region(512, 512);
-        let home = world.cell(4100, 4100).unwrap();
-        assert_eq!(home.kind, 1);
-        let inn = [home.x, home.y, 0];
-        let castle = world.cell(4099, 4100).unwrap();
-        assert_eq!((castle.kind, castle.variant, castle.id), (14, 0, 7105));
-        let hint = super::super::castle::innkeeper_clue(&world, inn).unwrap();
-        assert!(hint.contains("crossed gold swords") && hint.contains("Kroion Castle"));
-        assert!(super::super::castle::innkeeper_clue(&world, [castle.x, castle.y, 0]).is_none());
-        assert!(super::super::castle::innkeeper_clue(&World::new(1), inn).is_none());
+    fn campaign_inn_explains_each_stage_and_routes_to_the_next_biome() {
+        use cw_world::campaign::{CHAPTERS, SEED};
+        let mut world = World::new(SEED);
+        let mut rng = MsvcRand::new(1);
+        let mut e = EntityData::constructed();
+        e.0[0x130] = 0x84;
+        e.0[0x50] = 3;
+        let [x, y] = CHAPTERS[0].hub;
+        let pos = [i64::from(x) << 16, i64::from(y) << 16, 0];
+        for (i, coord) in pos.iter().enumerate() {
+            e.0[8 * i..8 * i + 8].copy_from_slice(&coord.to_le_bytes());
+        }
+        let c = SpeechCreature { id: 42, entity: &e, render_pos: pos };
+        // A vanilla server can use this same seed. Without its campaign handshake,
+        // the keeper must give ordinary inn dialogue and promise no map pins.
+        let mut vanilla = bubbles();
+        let out = creature_speech(&mut vanilla, &c, false, 1, Some(&dict()), &world, None, &mut rng);
+        let line = line_text(&vanilla[out.shown.unwrap()].texts[0]);
+        assert!(line.contains("muddy boots") && !line.contains("dungeons"));
+        let mut speak = |world: &World, force| {
+            let mut b = bubbles();
+            let out = creature_speech(&mut b, &c, force, 1, None, world, Some(world.progress), &mut rng);
+            out.shown.map(|idx| b[idx].texts.iter().map(|line| line_text(line)).collect::<Vec<_>>().join(" "))
+        };
+        assert!(speak(&world, true).is_none());
+        assert!(!world.progress.revealed);
+        let first = speak(&world, false).unwrap();
+        assert!(first.contains("gold swords") && first.contains("last room") && first.contains("level 3"));
+        assert!(!world.progress.revealed && !world.progress.summoned);
+        world.visit_campaign_inn(0);
+        assert!(world.progress.revealed);
+        world.progress.cleared = 1;
+        assert!(speak(&world, false).unwrap().contains("level 5"));
+        world.progress.cleared = 7;
+        assert!(speak(&world, false).unwrap().contains("red skull"));
+        assert!(!world.progress.summoned);
+        world.visit_campaign_inn(0);
+        assert!(world.progress.summoned);
+        world.progress.chapter = 1;
+        world.progress.revealed = false;
+        world.progress.summoned = false;
+        world.progress.cleared = 0;
+        let directions = speak(&world, false).unwrap();
+        assert!(directions.contains(CHAPTERS[1].name) && directions.contains("inn sign"));
+        assert!(!world.progress.revealed);
+        world.progress.chapter = CHAPTERS.len();
+        assert!(speak(&world, false).unwrap().contains("journey is complete"));
     }
 
     #[test]
@@ -703,13 +797,13 @@ mod tests {
         e.0[0x1c8] = 0;
         let c = SpeechCreature { id: 42, entity: &e, render_pos: [7, 8, 9] };
         let mut b = bubbles();
-        let o = creature_speech(&mut b, &c, false, 1, Some(&db), &world, &mut rng);
+        let o = creature_speech(&mut b, &c, false, 1, Some(&db), &world, None, &mut rng);
         assert_eq!(o.shown, Some(3));
         assert_eq!(b[3].creature, 42);
         assert_eq!(b[3].pos, [7, 8, 9]);
         assert_eq!(line_text(&b[3].texts[0]), "Leave your muddy boots by the door, adventurer. Twenty - seven .");
         // R again before the text is out: the whole page shows, nothing else changes.
-        let o = creature_speech(&mut b, &c, false, 1, Some(&db), &world, &mut rng);
+        let o = creature_speech(&mut b, &c, false, 1, Some(&db), &world, None, &mut rng);
         assert_eq!(o, SpeechOutcome::default());
         assert_eq!(b[3].elapsed_ms, b[3].page_time());
     }

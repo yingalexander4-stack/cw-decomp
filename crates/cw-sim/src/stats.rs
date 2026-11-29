@@ -6,6 +6,11 @@ use cw_net::entity::ITEM_SIZE;
 
 use crate::util::{f32_at};
 
+/// Experience needed to go from this level to the next (Alpha's level-up and HUD curve).
+pub fn xp_needed(level: i32) -> i32 {
+    (cw_world::generate::level_curve(level as f32) * 1000.0 + 50.0) as i32
+}
+
 /// `pow` as MSVCR110's `_libm_sse2_pow_precise` computes it (Server.exe imports it at thunk
 /// `0x0054ab14`; every `pow` of the game goes there): [`cw_math::pow`], bit-exact unless the
 /// `native-libm` feature of cw-math is on.

@@ -7,6 +7,10 @@
 
 pub mod appearance;
 pub mod dragon;
+pub mod campaign;
+pub mod campaign_dungeon;
+pub mod campaign_encounter;
+pub mod campaign_progress;
 pub mod climate;
 pub mod color;
 pub mod creatures;
