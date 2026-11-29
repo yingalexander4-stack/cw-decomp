@@ -1909,7 +1909,8 @@ fn case_ranged(cx: &mut Cx) {
     }
     let mut sh = Projectile::new();
     let (origin, ray) = if crate::dragon::casting(cx.e()) {
-        crate::dragon::breath_ray(cx.world, cx.e(), ray)
+        let flight = cx.states.get(&cx.id).map_or(Default::default(), |st| st.dragon_flight);
+        crate::dragon::breath_ray(cx.world, cx.e(), ray, flight)
     } else {
         (cx.pos(), ray)
     };

@@ -160,6 +160,8 @@ pub struct WidgetText {
 /// from `pos` to `pos + size` in the widget's space, one colour on every corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WidgetRect {
+    /// Optional RGBA sprite, sampled across the entire rectangle.
+    pub texture: Option<TextureRef>,
     /// Top-left corner (the first argument).
     pub pos: Vec2,
     /// Width and height.
@@ -1015,7 +1017,7 @@ impl Renderer<'_, '_, '_, '_> {
         }
         if let Some(rects) = self.view.widget_rects.get(&w) {
             for r in rects.clone() {
-                self.fill_rect(world, r.pos, r.size, r.color);
+                self.fill_rect(world, r);
             }
         }
         self.out.commands.push(mark(true));
@@ -1070,16 +1072,19 @@ impl Renderer<'_, '_, '_, '_> {
 
     /// `drawRect` 0x00689d50 (engine slot 6): the GUI vertex and pixel shaders
     /// (`Engine+0x1f4`, `+0x1bc`), then a two-triangle fan of 48-byte vertices, `color` on
-    /// every corner and zero normals, under the current transform and blend state (no
-    /// texture).
-    fn fill_rect(&mut self, world: &Mat4, p: Vec2, s: Vec2, color: [f32; 4]) {
+    /// every corner and zero normals, under the current transform and blend state.
+    /// A sprite supplies its own texture over the same quad.
+    fn fill_rect(&mut self, world: &Mat4, r: WidgetRect) {
         let base = self.out.vertices.len() as u32;
         let first = self.out.indices.len() as u32;
-        for q in [p, Vec2::new(p.x + s.x, p.y), p + s, Vec2::new(p.x, p.y + s.y)] {
-            self.out.vertices.push(ExecVertex { position: q.to_array(), color, normal0: [0.0; 2], normal1: [0.0; 2], uv: [0.0; 2] });
+        for uv in [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y] {
+            let point = r.pos + uv * r.size;
+            self.out.vertices.push(ExecVertex { position: point.to_array(), color: r.color, normal0: [0.0; 2], normal1: [0.0; 2], uv: uv.to_array() });
         }
         self.out.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
-        let g = self.base_draw(world, base..base + 4, first..first + 6);
+        let mut g = self.base_draw(world, base..base + 4, first..first + 6);
+        g.texture = r.texture;
+        g.texture_enabled = r.texture.is_some();
         self.out.commands.push(GuiCommand::Draw(g));
     }
 
@@ -1163,7 +1168,7 @@ mod tests {
         let mut atlas = GlyphAtlas::default();
         let mut view = GuiView { width: 800, height: 600, ..Default::default() };
         let color = [0.2, 0.4, 0.6, 1.0];
-        view.widget_rects.insert(w, vec![WidgetRect { pos: Vec2::new(14.0, 198.0), size: Vec2::new(15.0, 15.0), color }]);
+        view.widget_rects.insert(w, vec![WidgetRect { texture: None, pos: Vec2::new(14.0, 198.0), size: Vec2::new(15.0, 15.0), color }]);
         let f = render_gui(&gui, &[], GuiFonts { engine: &mut engine, files: &files }, &mut atlas, &view);
         assert_eq!(f.draw_count(), 1);
         let mark = |after_texts| GuiCommand::WidgetMark(GuiAnchor { widget: w as u32, after_texts });

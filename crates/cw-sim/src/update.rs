@@ -70,6 +70,9 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     }
     let e = entities.get_mut(&id).expect("creature");
     let st = states.entry(id).or_default();
+    if crate::dragon::is_dragon(e) {
+        st.dragon_flight.advance(crate::dragon::wings_open(e), dt);
+    }
     // 0x0053793b: a type-0x90 creature (a placed consumable) wastes away; 0x00537944 and
     // 0x00537987: in the client's world (`world+0xb4`) the decay and the path below are
     // skipped (to 0x00537ac7).

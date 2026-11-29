@@ -52,6 +52,7 @@
 
 pub mod adaption;
 pub mod bubbles;
+pub mod castle;
 pub mod character_sheet;
 pub mod character_style;
 pub mod chat;

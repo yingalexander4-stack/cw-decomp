@@ -6,7 +6,8 @@ use crate::model::{EMPTY, MODEL_COUNT, Model};
 
 pub const RACE: i32 = 9;
 pub const ENTITY: i32 = 0xf0;
-pub const BLOCKS_PER_VOXEL: f32 = 0.095;
+pub const STANDING_HEIGHT: f32 = crate::appearance::HUMANOID_SIZE[2];
+pub const BLOCKS_PER_VOXEL: f32 = 0.060;
 
 #[repr(u16)]
 #[derive(Clone, Copy)]
@@ -19,14 +20,18 @@ pub enum Part {
     Wing,
     Tail,
     TailTip,
+    UpperLimb,
+    Claw,
+    Foot,
 }
 
 pub fn appearance() -> Appearance {
     Appearance {
-        scale: [1.15, 1.15, 1.96],
+        scale: crate::appearance::HUMANOID_SIZE,
         head_model: Part::Head as u16,
         body_model: Part::Body as u16,
-        foot_model: Part::Leg as u16,
+        hand_model: Part::Claw as u16,
+        foot_model: Part::Foot as u16,
         wing_model: Part::Wing as u16,
         tail_model: Part::Tail as u16,
         ..Appearance::NEW
@@ -45,7 +50,7 @@ const AMBER: Color = [255, 184, 52];
 
 /// Populate only the appended slots. The dragon also works in asset-independent previews.
 pub fn install_models(table: &mut Vec<Model>) {
-    let count = Part::TailTip as usize + 1;
+    let count = Part::Foot as usize + 1;
     if table.len() < count {
         table.resize_with(count, Model::default);
     }
@@ -58,6 +63,9 @@ pub fn install_models(table: &mut Vec<Model>) {
         (Part::Wing, wing()),
         (Part::Tail, tail(false)),
         (Part::TailTip, tail(true)),
+        (Part::UpperLimb, upper_limb()),
+        (Part::Claw, claw()),
+        (Part::Foot, foot()),
     ] {
         table[part as usize] = model;
     }
@@ -171,18 +179,37 @@ fn jaw() -> Model {
     })
 }
 
+fn upper_limb() -> Model {
+    sculpt([6, 6, 8], |x, y, z| {
+        let width = (2 * x - 5).abs();
+        let depth = (2 * y - 5).abs();
+        if width + depth > if z >= 4 { 8 } else { 6 } { return EMPTY; }
+        if z >= 5 && y <= 2 { VERMILION } else if z <= 1 { GARNET } else { SCARLET }
+    })
+}
+
+fn claw() -> Model {
+    sculpt([5, 6, 7], |x, y, z| {
+        if z <= 2 {
+            if x % 2 == 0 && y == 4 - z / 2 { IVORY } else if x % 2 == 0 && y == 3 { GARNET } else { EMPTY }
+        } else if (x - 2).abs() + (y - 2).abs() <= 3 {
+            if z >= 5 { VERMILION } else { GARNET }
+        } else { EMPTY }
+    })
+}
+
 fn leg() -> Model {
-    sculpt([5, 9, 10], |x, y, z| {
-        let side = (x - 2).abs();
-        if z <= 2 && y >= 3 && y <= 8 - (x % 2) {
-            return if y >= 7 && x % 2 == 0 { HORN } else { GARNET };
-        }
-        let knee = if z >= 5 { 4 } else { 2 + z / 3 };
-        if side + (y - knee).abs() <= (if z >= 5 { 4 } else { 2 }) {
-            if z >= 5 { SCARLET } else { GARNET }
-        } else {
-            EMPTY
-        }
+    sculpt([5, 5, 7], |x, y, z| {
+        if (x - 2).abs() + (y - 2).abs() > if z > 3 { 3 } else { 2 } { return EMPTY; }
+        if y < 2 || z == 1 { GARNET } else { SCARLET }
+    })
+}
+
+fn foot() -> Model {
+    sculpt([5, 8, 4], |x, y, z| {
+        if y > 4 && z >= 2 || z == 3 && ((x - 2).abs() + (y - 2).abs() > 2) { return EMPTY; }
+        if y >= 5 && x % 2 != 0 { return EMPTY; }
+        if y >= 6 { HORN } else if z <= 1 { GARNET } else { SCARLET }
     })
 }
 

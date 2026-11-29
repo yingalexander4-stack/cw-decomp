@@ -1744,14 +1744,18 @@ impl Controller {
             let base_height = |x: i32, y: i32| world.base_height(x, y);
             // 0x004ca085..0x004ca0b9: `0x00468840((zx, zy), GC+0x800ddc)`, the picked zone.
             let teleport_marked = |zx: i32, zy: i32| [zx, zy] == teleport_selected;
-            let map = match (self.game.map_open, self.map_state.stored_view, self.map_state.stored_projection) {
-                (true, Some(view), Some(projection)) => Some(ui::map_overlay::MapOverlayInputs {
+            let map = self.game.map_open.then(|| {
+                let cam = &self.player.camera;
+                let view = passes::full_map_view(player_pos, self.map_pan, screen, [cam.rot[0], cam.rot[2]], cam.map_zoom, dt);
+                let matrices = cw_render::map::map_matrices(&view);
+                ui::map_overlay::MapOverlayInputs {
                     player_pos,
                     player_level: i32::from_le_bytes(player_e.0[0x180..0x184].try_into().unwrap()),
                     centre: self.map_pan,
                     zoom: self.player.camera.map_zoom,
-                    view,
-                    projection,
+                    view: cw_render::map::stored_view(&matrices.view),
+                    projection: matrices.projection,
+                    castle: ui::castle::landmark(world),
                     width: screen[0],
                     height: screen[1],
                     cursor: self.ui.gui.cursor.to_array(),
@@ -1763,9 +1767,8 @@ impl Controller {
                     cell_falloff: &cell_falloff,
                     cell_name: None,
                     base_height: &base_height,
-                }),
-                _ => None,
-            };
+                }
+            });
             // 0x0048d771..0x0048d7a9: the aimed ground item (`GC+0x800a78`, 0x0059fb90).
             let ground_item = interact::ground_item_at(world, self.player.aimed_item).map(|g| g.item.to_bytes());
             // 0x00588d32: the customization panel's weapon model, `modelForItem 0x004ec400`.
@@ -2226,7 +2229,7 @@ impl Controller {
             let Some(e) = nw.entities.get(&id) else { return };
             let render_pos = nw.states.get(&id).map_or_else(|| scene::entity_pos(e), |s| s.riding.render_pos);
             let level = nw.entities.get(&self.player.id).map_or(1, |p| i32::from_le_bytes(p.0[0x180..0x184].try_into().unwrap()));
-            let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos, camera_yaw: self.player.camera.rot[2] };
+            let c = ui::bubbles::SpeechCreature { id, entity: e, render_pos };
             let mut rng = std::mem::take(&mut world.rng);
             let o = ui::bubbles::creature_speech(&mut self.ui.bubbles, &c, force, level, text.as_deref(), world, &mut rng);
             world.rng = rng;
@@ -2616,6 +2619,7 @@ impl Controller {
                 origin: self.player.camera.origin,
                 step_z: st.map_or(0.0, |s| s.step_offset),
                 walk,
+                dragon_flight: st.map_or(Default::default(), |s| s.dragon_flight),
                 mounted: st.is_some_and(|s| s.modes.mount != 0),
                 pet,
                 combo: st.map_or(0, |s| s.modes.hit_count_copy),

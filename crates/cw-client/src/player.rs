@@ -959,6 +959,7 @@ pub fn use_special_item(e: &mut EntityData, ground_z: f32) {
 /// does not have.
 pub fn reset_for_respawn(e: &mut EntityData, st: &mut CreatureState) {
     st.ground_z = 0.0;
+    st.dragon_flight = Default::default();
     st.modes.hit_count_copy = 0;
     st.prev_roll = 0;
     respawn_entity(e);
@@ -2178,6 +2179,12 @@ mod tests {
             cw_sim::update::update_creature(&mut world, &mut entities, &mut states, &mut projectiles, &mut dirty, 1, 20, &mut out);
             cw_sim::physics::move_creature(&mut world, &mut entities, &mut states, 1, 20, &mut out);
             assert!(dragon::wings_open(&entities[&1]), "lost flight on tick {step}");
+            let progress = states[&1].dragon_flight.progress();
+            if step == 0 {
+                assert!(progress > 0.0 && progress < 0.1);
+            } else if step >= 22 {
+                assert_eq!(progress, 1.0);
+            }
             shoots.extend(out.shoots.iter().map(projectile_from_shoot));
         }
         assert_eq!(player.skill_bar, [i32::from(dragon::FIREBOLT), 0, i32::from(dragon::DASH)]);
@@ -2199,11 +2206,13 @@ mod tests {
         buttons.bytes[6] = true;
         player.attack_inputs(&mut world, &mut entities, &mut states, &buttons, &UiState::default(), &mut out);
         assert_eq!(states[&1].cooldowns[&dragon::DASH], 2000);
+        assert_eq!(states[&1].dragon_flight.progress(), 1.0);
         let vel = vec3_at(&entities[&1].0, ent::VEL);
         assert!(vel[0] < 0.0 && vel[2] > 0.0, "downward aim must still lift the dragon");
         for _ in 0..300 { tick(&mut world, &mut entities, &mut states, 1); }
         assert_ne!(u32_at(&entities[&1].0, ent::PHYS) & 1, 0);
         assert!(!dragon::wings_open(&entities[&1]));
+        assert_eq!(states[&1].dragon_flight.progress(), 0.0);
     }
 
     #[test]

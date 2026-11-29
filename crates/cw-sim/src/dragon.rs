@@ -19,6 +19,30 @@ pub const DASH_COOLDOWN: i32 = 2000;
 pub const DASH_IMPULSE: f32 = 24.0;
 const GLIDE_FLAG: u16 = 0x10;
 
+/// Shared by the flight animation and the fireball muzzle, including frames off screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlightPose {
+    elapsed_ms: i32,
+}
+
+impl FlightPose {
+    pub const TRANSITION_MS: i32 = 450;
+
+    pub fn advance(&mut self, open: bool, dt: i32) {
+        let step = dt.clamp(0, Self::TRANSITION_MS);
+        self.elapsed_ms = (self.elapsed_ms + if open { step } else { -step }).clamp(0, Self::TRANSITION_MS);
+    }
+
+    pub fn progress(self) -> f32 {
+        self.elapsed_ms as f32 / Self::TRANSITION_MS as f32
+    }
+
+    pub fn blend(self) -> f32 {
+        let t = self.progress();
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
 pub fn is_dragon(e: &EntityData) -> bool {
     i32_at(&e.0, 0x54) == cw_world::dragon::ENTITY
 }
@@ -76,10 +100,16 @@ pub fn dash(e: &mut EntityData, st: &mut CreatureState) {
 
 /// Start the bolt at the jaw and aim it back through the crosshair. Shorten the muzzle
 /// offset against walls and close targets so a shot cannot start beyond them.
-pub fn breath_ray(world: &cw_world::World, e: &EntityData, aim: [f32; 3]) -> ([i64; 3], [f32; 3]) {
+pub fn breath_ray(world: &cw_world::World, e: &EntityData, aim: [f32; 3], pose: FlightPose) -> ([i64; 3], [f32; 3]) {
     let pitch = (f32_at(&e.0, 0x48).clamp(-55.0, 55.0) * 0.6).to_radians();
     let (s, c) = pitch.sin_cos();
-    let mut muzzle = rotate_z(f32_at(&e.0, 0x20), [0.0, 2.35 * c - 0.32 * s, 0.32 * c + 2.35 * s]);
+    // Between the upper and lower jaw at release, in rig voxels from the collision centre.
+    let flight = pose.blend();
+    let p = pose.progress();
+    let dip = if wings_open(e) { (std::f32::consts::PI * p).sin() * (1.0 - p) } else { 0.0 };
+    let forward = (16.5 + 8.0 * flight + 3.0 * dip) * cw_world::dragon::BLOCKS_PER_VOXEL;
+    let height = (8.5 - 10.0 * flight - 10.0 * dip) * cw_world::dragon::BLOCKS_PER_VOXEL;
+    let mut muzzle = rotate_z(f32_at(&e.0, 0x20), [0.0, forward * c - height * s, height * c + forward * s]);
     let reach = len_sq3(muzzle).sqrt().min(len_sq3(aim).sqrt() * 0.5);
     normalize3(&mut muzzle);
     let pos = pos_at(&e.0);

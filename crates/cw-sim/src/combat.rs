@@ -53,6 +53,7 @@ pub struct CreatureState {
     pub boss: u8,
     /// `+0x13c4`: milliseconds since the behaviour last ran.
     pub idle_ms: i32,
+    pub dragon_flight: crate::dragon::FlightPose,
     /// `+0x139c`: skill cooldowns by mode.
     pub cooldowns: BTreeMap<u8, i32>,
     /// `+0x13bc`: the z the creature last stood on, in blocks.

@@ -16,6 +16,8 @@ const fn h(bits: u32) -> f32 {
     f32::from_bits(bits)
 }
 
+pub(crate) const HUMANOID_SIZE: [f32; 3] = [h(0x3f75c290), h(0x3f75c290), h(0x400a3d71)];
+
 /// The creature appearance block (0xac bytes at `cube::Spawn+0x74`), the cuwo `AppearanceData`
 /// layout. Constructor `FUN_00406970` (`Server.exe 0x00406970`) is [`Appearance::NEW`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -329,7 +331,7 @@ pub fn init_appearance_with_info(rng: &mut cw_math::rand::MsvcRand, entity_type:
 pub fn init_appearance_body(rng: &mut cw_math::rand::MsvcRand, entity_type: &mut i32, appearance: &mut Appearance, hair: [u8; 3], v1: i32, v2: i32) {
     {
         let a = appearance;
-        a.scale = [h(0x3f75c290), h(0x3f75c290), h(0x400a3d71)];
+        a.scale = HUMANOID_SIZE;
 
         // Case bodies end in one of these tails of the original:
         //   `return`        : nothing more;

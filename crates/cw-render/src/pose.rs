@@ -404,6 +404,8 @@ pub struct PoseInputs<'a> {
     pub step_z: f32,
     /// `creature+0x1188` / `creature+0x118c`.
     pub walk: WalkCycle,
+    /// Body posture from the same simulation clock as the dragon’s fire breath.
+    pub dragon_flight: cw_sim::dragon::FlightPose,
     /// Mount id `creature+0x11c0` (i64) is non-zero: the creature rides another one.
     pub mounted: bool,
     /// `param_11`: the creature's pet (the lookup of the id at `creature+0x11c8`), read by the
@@ -447,6 +449,10 @@ pub enum PartSlot {
     DragonNeck,
     DragonJaw,
     DragonTailTip,
+    DragonThighLeft,
+    DragonThighRight,
+    DragonShinLeft,
+    DragonShinRight,
     /// Neck item (slot 1), matrix `+0x3ec`.
     Neck,
     /// Shoulder armour (slot 5), matrix `+0x3ac`.
@@ -4122,6 +4128,7 @@ mod tests {
             models,
             dt_ms: 16,
             color: [1.0; 4],
+            dragon_flight: Default::default(),
             render_pos: [0; 3],
             render_rot: [0.0; 3],
             origin: [0; 2],
@@ -4148,6 +4155,10 @@ mod tests {
         let mut state = PoseState::default();
         let ground = build_pose_with(&e, 0, &inp, &mut state);
         w16(&mut e, off::FLAGS, 0x10);
+        let duration = cw_sim::dragon::FlightPose::TRANSITION_MS;
+        inp.dragon_flight.advance(true, duration / 3);
+        let takeoff = build_pose_with(&e, 0, &inp, &mut state);
+        inp.dragon_flight.advance(true, duration);
         let flight = build_pose_with(&e, 0, &inp, &mut state);
         e.0[off::MODE] = cw_sim::dragon::FIREBOLT;
         wf(&mut e, 0x3c, cw_sim::dragon::DASH_IMPULSE);
@@ -4159,17 +4170,68 @@ mod tests {
             assert!((left.x + right.x).abs() < 0.001);
             right.x - left.x
         };
+        assert!(wing_span(&takeoff) > wing_span(&ground));
+        assert!(wing_span(&flight) > wing_span(&takeoff));
         assert!(wing_span(&flight) > wing_span(&ground) + 1.0);
+        let torso_axis = |pose: &Pose| part(pose, PartSlot::Body).matrix.transform_vector3(glam::Vec3::Y).normalize();
+        assert!(torso_axis(&ground).z > 0.9);
+        assert!(torso_axis(&takeoff).z < torso_axis(&ground).z);
+        assert!(torso_axis(&flight).y > 0.98);
         assert_ne!(part(&flight, PartSlot::WingRight).matrix, part(&dash, PartSlot::WingRight).matrix);
         let jaw_relative_to_head = |p: &Pose| part(p, PartSlot::Head).matrix.inverse() * part(p, PartSlot::DragonJaw).matrix;
         assert!(!jaw_relative_to_head(&flight).abs_diff_eq(jaw_relative_to_head(&dash), 0.01));
         let mut models = Vec::new();
         cw_world::dragon::install_models(&mut models);
-        assert_eq!(ground.parts.len(), 12);
+        assert_eq!(ground.parts.len(), 18);
         for part in &ground.parts {
             let model = &models[part.model as usize];
             assert!(model.voxels.iter().any(|&c| c != [0; 3]));
             assert!(!crate::mesh::build_world_model_mesh(model, [0; 3]).indices.is_empty());
+        }
+    }
+
+    #[test]
+    fn walking_dragon_alternates_two_planted_feet_at_human_height() {
+        let mut e = cw_net::EntityData::new_creature();
+        wi(&mut e, off::TYPE, cw_world::dragon::ENTITY);
+        let models = Models;
+        let floor = -0.5 * cw_world::dragon::STANDING_HEIGHT;
+        for (phase, stance, swing) in [
+            (0.0, PartSlot::FootLeft, PartSlot::FootRight),
+            (std::f32::consts::PI, PartSlot::FootRight, PartSlot::FootLeft),
+        ] {
+            let pose = build_pose(&e, 0, &inputs(&models, WalkCycle { phase, blend: 0.2 }));
+            let sole = |slot| part(&pose, slot).matrix.transform_point3(glam::vec3(2.5, 2.4, 0.0)).z;
+            assert!((sole(stance) - floor).abs() < 0.002);
+            assert!(sole(swing) > floor + 0.15);
+            for hand in [PartSlot::HandLeft, PartSlot::HandRight] {
+                assert!(part(&pose, hand).matrix.w_axis.z > floor + 0.4);
+            }
+        }
+    }
+
+    #[test]
+    fn fireballs_leave_the_mouth_on_the_ground_and_in_flight() {
+        let mut world = cw_world::World::new(1);
+        world.insert_zone(Box::new(cw_world::zone::Zone::new(0, 0)));
+        let mut dragon = cw_net::EntityData::new_creature();
+        wi(&mut dragon, off::TYPE, cw_world::dragon::ENTITY);
+        dragon.0[off::MODE] = cw_sim::dragon::FIREBOLT;
+        let origin = [128i64 << 16, 128 << 16, 30 << 16];
+        for (i, v) in origin.iter().enumerate() {
+            dragon.0[8 * i..8 * i + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let models = Models;
+        let mut input = inputs(&models, WalkCycle::default());
+        for ms in [0, 150, cw_sim::dragon::FlightPose::TRANSITION_MS] {
+            w16(&mut dragon, off::FLAGS, if ms > 0 { 0x10 } else { 0 });
+            input.dragon_flight.advance(ms > 0, ms);
+            let pose = build_pose(&dragon, cw_sim::dragon::WINDUP_MS, &input);
+            let lip = part(&pose, PartSlot::Head).matrix.transform_point3(glam::vec3(7.5, 16.0, 4.25));
+            let jaw = part(&pose, PartSlot::DragonJaw).matrix.transform_point3(glam::vec3(4.5, 10.0, 2.5));
+            let (bolt, _) = cw_sim::dragon::breath_ray(&world, &dragon, [0.0, 50.0, 0.0], input.dragon_flight);
+            let offset = glam::Vec3::from_array(std::array::from_fn(|i| (bolt[i] - origin[i]) as f32 / 65536.0));
+            assert!(offset.distance((lip + jaw) * 0.5) < 0.21, "release at {ms} ms: {offset:?}, {lip:?}, {jaw:?}");
         }
     }
 

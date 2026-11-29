@@ -260,6 +260,8 @@ pub fn upload(ctx: &GpuContext<'_>, res: &mut Resources, u: FrameUpload) {
 pub const SUN_TEXTURE: TextureRef = 1;
 /// Texture handle of the blob-shadow texture `GC+0x8006dc`.
 pub const SHADOW_TEXTURE: TextureRef = 2;
+/// The full map's gold crossed swords, drawn independently of fog and terrain.
+pub const CASTLE_SWORDS_TEXTURE: TextureRef = 3;
 
 /// `GC+0x800718`: the prop model table (`std::vector<Sprite*>` resized to 64 at 0x0046254c,
 /// slots filled from the model vector `GC+0x300` at 0x00462563..0x00462bf9). Index = the
@@ -376,6 +378,10 @@ fn queue_world_assets(s: &mut AssetState, c: &Controller) {
     };
     s.pending_textures.push((SUN_TEXTURE, 256, 256, sun_texture_rgba(), clamp));
     s.pending_textures.push((SHADOW_TEXTURE, 256, 256, shadow_texture_rgba(), clamp));
+    let icon = image::load_from_memory_with_format(include_bytes!("../assets/castle-swords.png"), image::ImageFormat::Png)
+        .expect("embedded castle swords").into_rgba8();
+    let pixels = TextureSampling { min: TextureFilter::Point, mag: TextureFilter::Point, ..clamp };
+    s.pending_textures.push((CASTLE_SWORDS_TEXTURE, icon.width(), icon.height(), icon.into_raw(), pixels));
     if let Some(m) = c.models.models.get(CLOUD_MODEL as usize) {
         s.pending_meshes.push((CLOUD_MODEL, cw_render::mesh::build_world_model_mesh(m, CLOUD_TINT)));
     }
