@@ -730,7 +730,7 @@ const SIDE_KILL_XP: [i32; 6] = [1, 10, 5, 9, 9, 8];
 /// level budgets for the half-garrison kill threshold and side activities in the next
 /// destination biome. Rewards ride in the usual kill record so level-ups, XP
 /// display, character saves, party credit and the dragon's level lock still apply.
-fn first_clear_xp(objective: cw_world::campaign_progress::Objective, native: i32) -> i32 {
+fn first_clear_budget(objective: cw_world::campaign_progress::Objective, native: i32) -> i32 {
     use cw_world::campaign::CHAPTERS;
     use cw_world::campaign_progress::Objective;
 
@@ -883,7 +883,11 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
         && defeated_by_party
         && world.credit_campaign_kill(objective)
     {
-        award = first_clear_xp(objective, award);
+        award = first_clear_budget(objective, award);
+    }
+    // The guardian adjustment applies to the entire kill record, including its first-clear budget.
+    if matches!(objective, Some(cw_world::campaign_progress::Objective::Dungeon(_, _))) {
+        award /= 2;
     }
     if practice { award = 0; }
     let ids: Vec<i64> = entities.keys().copied().collect();
@@ -981,7 +985,7 @@ mod campaign_xp_tests {
     use cw_world::campaign_progress::Objective;
 
     #[test]
-    fn each_recommended_level_leaves_a_gradually_increasing_side_activity_budget() {
+    fn milestone_budgets_reserve_side_activity_between_recommended_levels() {
         let levels: Vec<i32> = CHAPTERS.iter().flat_map(|c| {
             c.dungeons.iter().map(|site| site.level).chain(std::iter::once(c.boss_level))
         }).collect();
@@ -990,11 +994,11 @@ mod campaign_xp_tests {
             let objective = if site == 3 { Objective::BiomeBoss(chapter) } else { Objective::Dungeon(chapter, site) };
             let regular = ordinary_kill_xp(pair[0]);
             let sentries = if site < 3 { cw_world::campaign_dungeon::sentry_count(chapter, site).div_ceil(2) as i32 } else { 0 };
-            let cleared_xp = sentries * regular as i32 + first_clear_xp(objective, (10.0 * regular) as i32);
+            let cleared_xp = sentries * regular as i32 + first_clear_budget(objective, (10.0 * regular) as i32);
             let gap: i32 = (pair[0]..pair[1]).map(xp_needed).sum();
             let side_work = (22 + 2 * step as i32) * SIDE_KILL_XP[(step + 1) / 4];
             assert_eq!(gap - cleared_xp, side_work, "interval {} to {}", pair[0], pair[1]);
         }
-        assert_eq!(first_clear_xp(Objective::BiomeBoss(5), 151), 151);
+        assert_eq!(first_clear_budget(Objective::BiomeBoss(5), 151), 151);
     }
 }

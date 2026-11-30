@@ -434,6 +434,21 @@ fn inhabitants(site: usize, variant: usize, theme: Theme) -> ([i32; 2], i32) {
 fn initialize_resident(world: &mut World, s: &mut Spawn, chapter: usize, boss: bool) {
     world.init_appearance(s);
     world.init_creature(s);
+    if boss {
+        // Keep the native boss roll and species moves (including the lich's summons).
+        // Give each guardian a second, distinct attack from the native boss pool.
+        let preferred = match s.f30 as u8 {
+            2 | 4 => 0x5d, // ranger or rogue: native charge
+            3 => 0x59,     // mage: spell field
+            _ => 0x56,     // warrior or beast: cyclone
+        };
+        if !s.v10ac.contains(&preferred) {
+            s.v10ac.push(preferred);
+        }
+        if s.v10ac.iter().all(|&mode| mode == preferred) {
+            s.v10ac.push(if preferred == 0x5d { 0x56 } else { 0x5d });
+        }
+    }
     // The native entity constructor doubles every axis of a boss. Fit its live
     // collision hull through the six-block door, retaining the species' proportions.
     let [w, d, h] = s.appearance.scale;
@@ -462,6 +477,11 @@ fn initialize_resident(world: &mut World, s: &mut Spawn, chapter: usize, boss: b
         (false, true) => 1.6,
         (false, false) => 1.0,
     };
+    // Strengthen dungeon guardians without raising their level or their equipment drops.
+    if boss {
+        s.f_f58 *= 1.5; // base health
+        s.f_f60 *= 1.5; // innate physical and magic power
+    }
     s.f_f64 = s.f_f64.min(if boss { 2.5 } else { 1.5 });
     s.f_f68 = s.f_f68.min(if boss { 2.5 } else { 1.5 });
 }
@@ -1906,6 +1926,36 @@ pub(crate) fn load_rooms(zone: &mut Zone, blob: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::zone::Static;
+
+    #[test]
+    fn all_guardian_layouts_keep_species_skills_and_have_two_different_specials() {
+        let mut world = World::new(26879);
+        let mut native_world = World::new(26879);
+        let regions = chapters(26879);
+        for (site, &theme) in THEMES.iter().enumerate() {
+            for variant in 0..4 {
+                let (chapter, slot) = (site / 3, site % 3);
+                let (_, species) = inhabitants(site, variant, theme);
+                let mut guardian = actor(boss_id(chapter, slot));
+                guardian.entity_type = species;
+                guardian.level = regions[chapter].dungeons[slot].level;
+                guardian.appearance.flags |= 0x200;
+                guardian.b10e8 = 1;
+                let mut native = guardian.clone();
+                native_world.init_appearance(&mut native);
+                native_world.init_creature(&mut native);
+                initialize_resident(&mut world, &mut guardian, chapter, true);
+                assert_eq!(guardian.f_f58, 645.0 + 22.5 * chapter as f32);
+                let has_weapon = guardian.equipment[6..=7].iter().any(|w| w.item_type == 3);
+                let innate = if has_weapon || guardian.appearance.flags & 0x18 != 0 { 2.4 } else { 8.25 };
+                assert_eq!(guardian.f_f60, innate);
+                assert!(guardian.v10ac.starts_with(&native.v10ac));
+                assert!(guardian.v10ac.iter().any(|&mode| mode != guardian.v10ac[0]),
+                    "site {site}/{variant}: {:?}", guardian.v10ac);
+                assert_eq!(guardian.v10bc, native.v10bc);
+            }
+        }
+    }
 
     fn actor(id: i64) -> Spawn {
         Spawn {

@@ -667,7 +667,7 @@ fn register_spawn(world: &mut World, entities: &mut BTreeMap<i64, EntityData>,
     let mut cs = CreatureState::from_spawn(s);
     // 0x00535f1b: the spawn radius. Keep the spawn's own AI or build the default list.
     cs.extra.spawn_radius = s.radius;
-    cs.ai_root = cw_sim::behaviors_more::spawn_ai_behaviors(s.ai.as_ref(), &e, world.time_of_day);
+    cs.ai_root = cw_sim::behaviors_more::behaviors_for_spawn(s, &e, world.time_of_day);
     entities.insert(id, e);
     states.insert(id, cs);
     world.creature_ids.insert(id);

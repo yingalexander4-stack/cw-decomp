@@ -556,6 +556,7 @@ pub struct CreatureAi {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CombatState {
     pub timer: i32,
+    special_cooldown_ms: i32,
     pub range: f32,
     pub chase_ms: i32,
     pub search_ms: i32,
@@ -564,7 +565,13 @@ pub struct CombatState {
 impl CombatState {
     /// As the default behaviour list builds it (`World::tick` 0x00535fe3): 20000, `range`, 0, 0.
     pub fn new(range: f32) -> CombatState {
-        CombatState { timer: 20000, range, chase_ms: 0, search_ms: 0 }
+        CombatState { timer: 20000, special_cooldown_ms: 20000, range, chase_ms: 0, search_ms: 0 }
+    }
+
+    /// Main dungeon fights show a native special early, then allow a recovery
+    /// window between specials. Range and normal attack choices stay native.
+    pub fn dungeon_guardian(range: f32) -> CombatState {
+        CombatState { timer: 4000, special_cooldown_ms: 12000, ..Self::new(range) }
     }
 }
 
@@ -1025,7 +1032,7 @@ fn attack_choice(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
     let pick = |world: &mut World, list: &[u8]| list[(world.rng.rand() as u32 % list.len() as u32) as usize];
     'choice: {
         if special != 0 {
-            cs.timer = 20000;
+            cs.timer = cs.special_cooldown_ms;
             set_mode(e, special as u8);
             set_mode_time(e, 0);
             break 'choice;
