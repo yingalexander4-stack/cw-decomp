@@ -882,6 +882,15 @@ fn companion(leader: i64) -> AiNode {
     AiNode::Companion(CompanionBehavior { leader })
 }
 
+/// Select the combat pacing for authored guardians using the persistent spawn ID.
+pub fn behaviors_for_spawn(s: &cw_world::zone::Spawn, e: &EntityData, time_of_day: i32) -> Option<AiNode> {
+    if cw_world::campaign_dungeon::boss_site(s.id()).is_some() {
+        let combat = crate::combat_ai::CombatState::dungeon_guardian(SpawnAi::COMBAT_RANGE);
+        return Some(AiNode::Base(Behavior::Combat(combat)));
+    }
+    spawn_ai_behaviors(s.ai.as_ref(), e, time_of_day)
+}
+
 /// The behaviour tree a creature made from a spawn gets (`World::tick` 0x00535fc8..0x00536130):
 /// the spawn's own tree (`spawn+0x109c`, [`SpawnAi`], cloned through vtable slot 1) when it has
 /// one, else the default list (none for hostile type 6). `e` is the creature's entity block;

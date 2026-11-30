@@ -155,6 +155,9 @@ fn oval(b: &mut Builder<'_>, [x, y, z]: Point, rx: i32, ry: i32, thickness: i32,
 /// A supported trestle or stone causeway. Straight-end landings keep the entire
 /// encounter platform level. Interpolate by distance along the actual diagonal.
 fn bridge(b: &mut Builder<'_>, a: Point, end: Point, w: i32, material: Block, stone: bool) {
+    if b.planned_routes {
+        return;
+    }
     let vx = (end[0] - a[0]) as f32;
     let vy = (end[1] - a[1]) as f32;
     let len = vx.hypot(vy);
@@ -307,6 +310,15 @@ fn vinewatch(b: &mut Builder<'_>) {
     run(b, [0, -93, 0], &VINE, 4, t.trim, false);
     for span in VINE.windows(2) {
         lash_rails(b, span[0], span[1]);
+        // The trestles already climb between platforms. Keep their narrow
+        // footprints together when fitting the forest below, or a hillside
+        // rise can coincide with a wooden tread and make a two-block step.
+        let [ax, ay, _] = span[0];
+        let [bx, by, _] = span[1];
+        let samples = ((bx - ax).abs().max((by - ay).abs()) + 7) / 8;
+        for i in 0..=samples {
+            b.level_lot([ax + (bx - ax) * i / samples, ay + (by - ay) * i / samples], [5, 5]);
+        }
     }
     // A descending shortcut to the fallen-log hide returns to a lower platform.
     run(b, VINE[3], &[[-43, 25, 13], VINE[2]], 3, TIMBER, false);
@@ -531,6 +543,9 @@ fn gullwatch(b: &mut Builder<'_>) {
     }
     // Raised optic, visible inland and kept above the accessible lantern floor.
     oval(b, [cx, cy, summit + 15], 6, 6, 3, t.light);
+    // Hang the optic from the cap, one course above the lantern. Its weight
+    // stays on the existing corner columns and the floor below remains clear.
+    b.slab([cx - 1, cy - 1, summit + 16], [cx + 1, cy + 1, summit + 16], t.trim);
     for dz in 0..8 {
         oval(b, [cx, cy, summit + 17 + dz], 15 - dz, 14 - dz, 1, t.wall);
     }

@@ -144,8 +144,18 @@ pub(super) fn dress(
     boss: bool,
 ) {
     let frame = Frame::at(site, variant);
+    let shape = super::RoomShape::at(site, variant, room);
+    let door_half = if boss || (site, variant) == (3, 2) {
+        4
+    } else {
+        super::door_radius(site, variant)
+    };
     let finish = frame.finish(site);
     let [cx, cy, base] = hall.center;
+    // Rubble or a rising bank can put a window within jumping reach. Divide
+    // guided wards' tall arrow loops with an iron tie, leaving light above and below.
+    let barred = super::super::guided_route(site / 3, site % 3, variant);
+    let slit = if barred { 4..=6 } else { 3..=5 };
     let alignment = super::super::furnishings::decoration_alignment(room, variant, site, b.x);
     let h = if boss {
         super::super::gate::HEIGHT - 1
@@ -155,15 +165,31 @@ pub(super) fn dress(
         8
     };
     for (face, [nx, ny]) in DIRS.into_iter().enumerate() {
-        let (r, span) = (hall.radii[face % 2], hall.radii[1 - face % 2]);
+        let span = hall.radii[1 - face % 2];
         // Carve two equal bays between the jamb and the corner.
         let half = (span - 5) / 2;
         let panel = super::super::furnishings::panel_center(site, room, span, alignment, face)
             .map(|u| if face % 2 == 0 { u } else { -u });
         for along in -span..=span {
+            let tangent = if ny == 0 { along } else { -along };
+            let r = shape.wall_depth(hall.radii, face, tangent);
             let x = cx + nx * r + ny * along;
             let y = cy + ny * r + nx * along;
-            let signed = along.abs() - (half + 5);
+            // A returning wall of an L-shaped ward can face across a door
+            // several steps inside the room. A projecting pier on that return
+            // steals camera space even though it belongs to a different face.
+            let flush_landing = (site, variant) == (2, 3) && shape != super::RoomShape::Rectangle && {
+                let (dx, dy) = (x - cx, y - cy);
+                (dx.abs() <= door_half + 2 && hall.doors[if dy >= 0 { 1 } else { 3 }])
+                    || (dy.abs() <= door_half + 2 && hall.doors[if dx >= 0 { 0 } else { 2 }])
+            };
+            let uninterrupted = b.planned_routes && !hall.doors[face];
+            let signed = if uninterrupted {
+                let spacing = (2 * span / 3).max(3);
+                (along + spacing / 2).rem_euclid(spacing) - spacing / 2
+            } else {
+                along.abs() - (half + 5)
+            };
             for dz in 1..=h {
                 let z = base + dz;
                 let block = b.zone.block(b.x + x, b.y + y, b.floor + z);
@@ -171,7 +197,7 @@ pub(super) fn dress(
                     continue;
                 } // preserve historic openings and emissive fixtures
                 b.put(x, y, z, finish.apply(block));
-                if along.abs() < 5
+                if flush_landing || (!uninterrupted && along.abs() <= door_half)
                     || signed.abs() > half
                     || panel.is_some_and(|at| {
                         (at - along).abs() <= 4 && dz >= 3 && dz <= if site == 13 { 6 } else { 8 }
@@ -188,11 +214,16 @@ pub(super) fn dress(
                 let (depth, material) = profile(frame, &bay, b.t.wall, b.t.trim);
                 let inset = bay.offset.abs();
 
-                if matches!(frame, Frame::Ashlar) && inset == 0 && (3..=5).contains(&dz) {
+                if matches!(frame, Frame::Ashlar) && inset == 0 && slit.contains(&dz) {
                     // A narrow splayed arrow slit is open only in a freestanding
                     // ordinary curtain wall. In a bank or locked hall it is blind.
                     if !boss && b.zone.block(b.x + x + nx, b.y + y + ny, b.floor + z)[3] & 31 == 0 {
-                        b.put(x, y, z, super::DRY_AIR);
+                        let material = if barred && dz == 5 {
+                            Finish::Iron.apply([87, 82, 71, 1])
+                        } else {
+                            super::DRY_AIR
+                        };
+                        b.put(x, y, z, material);
                     } else {
                         b.put(x, y, z, finish.apply(super::super::shade(block, -26)));
                     }
@@ -252,6 +283,8 @@ mod tests {
                     floor: 20,
                     t: THEMES[site],
                     marked: None,
+                    buried_cuts: Vec::new(),
+                    planned_routes: false,
                     lots: Vec::new(),
                 };
                 let hall = Hall {
@@ -275,6 +308,25 @@ mod tests {
                 builder.put(18, 10, 4, lamp);
                 dress(&mut builder, site, variant, 0, &hall, boss);
                 assert_eq!(zone.block(146, 138, 24), lamp);
+                if site == 2 && !boss {
+                    let mut slits = 0;
+                    for [nx, ny] in DIRS {
+                        for u in -17i32..=17 {
+                            if u.abs() <= 4 {
+                                continue;
+                            }
+                            let x = 128 + nx * 18 + ny * u;
+                            let y = 128 + ny * 18 + nx * u;
+                            if zone.block(x, y, 24)[3] & 31 == 0 {
+                                assert_ne!(zone.block(x, y, 23)[3] & 31, 0, "jumpable window sill");
+                                assert_eq!(zone.block(x, y, 25)[3] & 31, Finish::Iron as u8, "missing crossbar");
+                                assert_eq!(zone.block(x, y, 26)[3] & 31, 0, "blocked upper arrow slit");
+                                slits += 1;
+                            }
+                        }
+                    }
+                    assert!(slits > 0, "the curtain wall should still admit daylight");
+                }
                 let mut raised = 0;
                 for [nx, ny] in DIRS {
                     for u in -17i32..=17 {

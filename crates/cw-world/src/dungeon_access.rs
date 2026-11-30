@@ -37,6 +37,19 @@ impl DungeonAccess {
         bytes
     }
 
+    /// A joining client receives the actual door state, including doors that never
+    /// needed unlocking. Keep those intrinsic bits out of saved player progress.
+    pub fn encode_for_client(mut self, seed: i32) -> [u8; 76] {
+        for site in 0..self.visited.len() {
+            let (chapter, slot) = (site / 3, site % 3);
+            let variant = crate::campaign::layout_variant(seed, chapter, slot);
+            if campaign_dungeon::guardian_open_on_arrival(chapter, slot, variant) {
+                self.opened |= 1 << site;
+            }
+        }
+        self.encode()
+    }
+
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         Self::from_record(bytes, false)
     }
@@ -169,9 +182,9 @@ impl World {
             return false;
         };
         let dungeon = crate::campaign::chapters(self.seeds.seed())[chapter].dungeons[slot];
-        if campaign_dungeon::village(chapter, slot, dungeon.variant) {
-            // A single visit owns deaths throughout the settlement, regardless of
-            // which streamed quarter first saw the dragon or currently holds it.
+        if campaign_dungeon::guardian_open_on_arrival(chapter, slot, dungeon.variant) {
+            // Track practice deaths even at a site without a gate requirement.
+            // All streamed settlement quarters share the same visit.
             self.dragon_dungeons.entry(site).or_insert_with(|| DragonDungeon {
                 zone: dungeon.zone,
                 ..Default::default()
@@ -199,7 +212,7 @@ impl World {
         if let Some(zone) = self.zone_mut(at[0], at[1]) {
             campaign_dungeon::set_boss_gate(zone, open);
         }
-        ready
+        open
     }
 
     pub(crate) fn load_room_visits(&mut self) {
@@ -231,8 +244,7 @@ impl World {
         }
     }
 
-    /// Record room visits and update the vault. The return value reports whether
-    /// the sentry requirement has been met, independently of the visit requirement.
+    /// Record room visits and report whether the guardian and its attendants may spawn.
     pub fn update_dungeon_access(
         &mut self,
         chapter: usize,
@@ -245,7 +257,9 @@ impl World {
             return false;
         }
         let variant = crate::campaign::layout_variant(self.seeds.seed(), chapter, slot);
-        if campaign_dungeon::village(chapter, slot, variant) || self.dungeon_access.is_open(chapter, slot) {
+        if campaign_dungeon::guardian_open_on_arrival(chapter, slot, variant)
+            || self.dungeon_access.is_open(chapter, slot)
+        {
             return true;
         }
         let complete = chapter < self.progress.chapter
@@ -283,7 +297,7 @@ impl World {
         if let Some(zone) = self.zone_mut(zx, zy) {
             campaign_dungeon::set_boss_gate(zone, open);
         }
-        ready
+        open
     }
 
     pub fn guardian_is_sealed(&self, id: i64) -> bool {
@@ -291,7 +305,7 @@ impl World {
             && campaign_dungeon::guardian_room_site(id)
                  .is_some_and(|(chapter, slot)| {
                     let variant = crate::campaign::layout_variant(self.seeds.seed(), chapter, slot);
-                    !campaign_dungeon::village(chapter, slot, variant)
+                    !campaign_dungeon::guardian_open_on_arrival(chapter, slot, variant)
                         && !self.dungeon_access.is_open(chapter, slot)
                         && !self.dragon_dungeons.get(&(chapter, slot)).is_some_and(|p| p.opened)
                 })
@@ -301,6 +315,25 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joining_clients_receive_earned_gates_and_open_settlements() {
+        let seed = crate::campaign::SEED;
+        let mut record = [0; 76];
+        record[..4].copy_from_slice(&1u32.to_le_bytes());
+        for old_layout in [true, false] {
+            let access = DungeonAccess::from_record(&record, old_layout).unwrap();
+            let snapshot = DungeonAccess::decode(&access.encode_for_client(seed)).unwrap();
+            assert_eq!(snapshot.visit_mask(0, 0), access.visit_mask(0, 0));
+            assert!(!snapshot.is_open(0, 0)); // The watchtower still requires progress.
+            assert!(!snapshot.is_open(0, 2)); // Ikoden requires both thresholds.
+            assert!(snapshot.is_open(1, 0)); // The oasis is an open settlement.
+            assert_eq!(access.opened, 0);
+            let mut earned = access;
+            earned.opened |= 1 << 2;
+            assert!(DungeonAccess::decode(&earned.encode_for_client(seed)).unwrap().is_open(0, 2));
+        }
+    }
 
     #[test]
     fn retired_rooms_do_not_transfer_their_visit_to_a_different_hall() {

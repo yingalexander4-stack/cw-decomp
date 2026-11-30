@@ -192,7 +192,7 @@ fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
     for (attacker, target, cleared, mission) in [
         (-1, guardian, 0, 1), // An environmental death has no player participation.
         (1, guardian, 2, 1),
-        (1, guardian, 2, 1), // A subsequent respawn earns ordinary XP.
+        (1, guardian, 2, 1), // An already-credited guardian receives only the reduced base reward.
         (1, native, 2, 2),
     ] {
         let mut spawn = Spawn { level: 10, entity_type: 0x6c, ..Spawn::NEW }; // Troll
@@ -214,11 +214,11 @@ fn campaign_guardian_and_native_mission_boss_give_separate_kill_credit() {
         .filter(|k| k.0[..8] == id.to_le_bytes()).map(|k| i32_at(&k.0, 0x14)).collect::<Vec<_>>();
     let xp = player_awards(1);
     let gap: i32 = (5..8).map(cost).sum();
-    // The guardian first appears at the half-garrison mark. Budget for that
-    // threshold and leave 24 XP between the fortress and castle.
+    // Compare the new first-clear award to the old fortress budget, including its
+    // half-garrison allowance and the original 24 XP reserved for side activities.
     let required = cw_world::campaign_dungeon::sentry_count(0, 1).div_ceil(2) as i32;
-    let first_clear = gap - required * 3 - 24;
-    assert_eq!(xp, vec![first_clear, (base * 10.0) as i32, ((base * 20.0) * 10.0) as i32]);
+    let first_clear = (gap - required * 3 - 24) / 2;
+    assert_eq!(xp, vec![first_clear, (base * 10.0) as i32 / 2, ((base * 20.0) * 10.0) as i32]);
     assert_eq!(player_awards(2), vec![first_clear]);
     let mut earned: i32 = xp.iter().sum();
     let mut level = 5;

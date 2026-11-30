@@ -110,14 +110,14 @@ impl Builder<'_> {
 
     /// Join the signposted map entrance to the first authored street, with a
     /// short landing where the native approach crosses a shore or low bank.
-    pub(super) fn stitch_approach(&mut self, inner: i32, street: i32) {
+    pub(super) fn stitch_approach(&mut self, inner: i32, street: i32, half_width: i32) {
         let outer = -126;
         let land = terrain_surface(self.zone, self.x, self.y + outer).max(0);
         for y in outer..=inner {
             let z = land
                 + ((street - land) as f32 * (y - outer) as f32 / (inner - outer) as f32).round()
                     as i32;
-            for x in -3..=3 {
+            for x in -half_width..=half_width {
                 self.grade(x, y, z, self.t.trim);
             }
         }

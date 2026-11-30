@@ -1,5 +1,7 @@
 //! Furnish the edges of an encounter according to what the room or work site is used for.
 //! The centre and door approaches belong to the patrols and the party.
+mod hall_bays;
+mod castle;
 mod landmarks;
 mod scenes;
 
@@ -25,7 +27,7 @@ pub(super) fn panel_center(
     }
 }
 
-use super::Builder;
+use super::{Builder, halls::RoomShape};
 use crate::surface::Block;
 use crate::zone::Static;
 
@@ -47,7 +49,9 @@ enum Joinery {
     Chart,
     Relief,
     Tableau(scenes::Tableau),
+    Bay(hall_bays::Fitting),
     Landmark(landmarks::Feature),
+    Castle(castle::Fitting),
 }
 
 const BED: Object = Object::Native(0x13, [2., 3., 1.]);
@@ -170,6 +174,16 @@ impl Group {
 
 fn activity(site: usize, variant: usize, room: usize, enclosed: bool, boss: bool) -> [Group; 3] {
     use Group::*;
+    if site == 2 && boss {
+        return match variant {
+            1 => [Charts, Audience, Stocks],
+            3 => [Votive, Audience, Scrivener],
+            _ => [Audience, Armory, Scrivener],
+        };
+    }
+    if site == 2 {
+        return castle::ward(variant, room).groups();
+    }
     if super::village(site / 3, site % 3, variant) {
         return match (site, boss) {
             (4, true) => [Sepulchre, Votive, Stocks],
@@ -279,6 +293,8 @@ impl Object {
         match self {
             Self::Native(_, size) => size,
             Self::Built(Joinery::Tableau(v)) => v.size(),
+            Self::Built(Joinery::Castle(v)) => v.size(),
+            Self::Built(Joinery::Bay(v)) => v.size(),
             Self::Built(Joinery::Landmark(landmarks::Feature::Drum)) => [9., 3., 6.],
             Self::Built(Joinery::Landmark(_)) => [11., 3., 6.],
             Self::Built(Joinery::Relief) => [1., 1., 3.],
@@ -317,8 +333,10 @@ fn joinery(b: &mut Builder<'_>, form: Joinery, [x, y, z]: [i32; 3], yaw: i32, si
         );
     };
     match form {
+        Joinery::Bay(v) => v.build(&mut box_at, stone, cloth),
         Joinery::Tableau(v) => scenes::assemble(v, &mut box_at, site, stone, cloth),
         Joinery::Landmark(v) => landmarks::build(v, &mut box_at, stone, cloth),
+        Joinery::Castle(v) => castle::build(v, &mut box_at, stone, cloth),
         Joinery::Relief => {
             box_at(0, 0, 0, 0, 0, 0, stone);
             box_at(0, 0, 1, 0, 0, 1, BRASS);
@@ -403,6 +421,16 @@ fn half_size(size: [f32; 3], rotation: i32) -> [f32; 2] {
     }
 }
 
+struct FurnishingSpace {
+    shape: RoomShape,
+    center: [i32; 3],
+    radii: [i32; 2],
+    patrols: Vec<([i32; 3], [i32; 2])>,
+    door_radius: i32,
+    gallery_doors: [bool; 4],
+    branch: Option<super::treasury::Branch>,
+}
+
 /// Check the entire support and body before placing an object, including native
 /// static hitboxes. Furniture may sit beside a staircase or on a gallery over another room.
 fn fits(
@@ -410,10 +438,34 @@ fn fits(
     pos: [i32; 3],
     obj: Object,
     yaw: i32,
-    clear: &[([i32; 3], [i32; 2])],
+    space: &FurnishingSpace,
 ) -> bool {
     let [rx, ry] = half_size(obj.size(), yaw).map(|h| (h + 0.499).floor() as i32);
-    !clear.iter().any(|&([x, y, z], [w, d])| {
+    if space.branch.is_some_and(|wing| wing.reserves([pos[0], pos[1]], [rx, ry])) {
+        return false;
+    }
+    let [dx, dy] = [pos[0] - space.center[0], pos[1] - space.center[1]];
+    // The approach is a full-width continuation of the gallery. A prop on an
+    // adjoining wall (or a concave return) can intrude into that approach too.
+    let approaches = [(dx, dy, ry), (dy, dx, rx), (-dx, dy, ry), (-dy, dx, rx)];
+    for (side, (forward, tangent, across)) in approaches.into_iter().enumerate() {
+        if space.gallery_doors[side]
+            && forward >= 0
+            && tangent.abs() <= space.door_radius + across + 1
+        {
+            return false;
+        }
+    }
+    // In an open rotunda a corner outside the floor may still be solid native
+    // ground. Keep every corner of the fitting on the room's side of the wall.
+    if space.shape != RoomShape::Rectangle
+        && [dx - rx, dx + rx].into_iter().any(|x| {
+            [dy - ry, dy + ry].into_iter().any(|y| !space.shape.interior(space.radii, x, y))
+        })
+    {
+        return false;
+    }
+    !space.patrols.iter().any(|&([x, y, z], [w, d])| {
         (z + 1 - pos[2]).abs() < 6 && (pos[0] - x).abs() <= w + rx && (pos[1] - y).abs() <= d + ry
     }) && physically_fits(b, pos, obj, yaw)
 }
@@ -519,9 +571,11 @@ pub(super) fn furnish(
     radii: [i32; 2],
     doors: [bool; 4],
     boss: bool,
+    branch: Option<super::treasury::Branch>,
 ) {
     let enclosed = super::halls::enclosed(site, variant, room);
     let groups = activity(site, variant, room, enclosed, boss);
+    let shape = RoomShape::at(site, variant, room);
     let [cx, cy, floor] = center;
     let village = super::village(site / 3, site % 3, variant);
     let clear: Vec<_> = if village {
@@ -536,23 +590,54 @@ pub(super) fn furnish(
                 )
             })
             .collect()
+    } else if shape != RoomShape::Rectangle && !boss {
+        // Preserve the open centre and every patrol's swept rectangle. At an
+        // angled wall this still leaves real alcoves between the watch posts.
+        let (chapter, slot) = (site / 3, site % 3);
+        let mut lanes = vec![(center, [10, 9])];
+        for n in 0..super::guard_count(chapter, slot, room) {
+            let [dx, dy] = super::layout_guard_offset(chapter, slot, variant, room, n);
+            let circuit = super::patrol_circuit(chapter, slot, variant, room, n).unwrap_or([[0, 0]; 4]);
+            for i in 0..4 {
+                let [ax, ay] = circuit[i];
+                let [bx, by] = circuit[(i + 1) % 4];
+                lanes.push((
+                    [cx + dx + (ax + bx) / 2, cy + dy + (ay + by) / 2, floor],
+                    [3 + (ax - bx).abs() / 2, 3 + (ay - by).abs() / 2],
+                ));
+            }
+        }
+        lanes
     } else {
         vec![(center, [14, 13])]
     };
+    let (door_radius, gallery_doors) = if village || (site, variant) == (3, 2) {
+        (4, [false; 4])
+    } else {
+        (super::halls::door_radius(site, variant), doors)
+    };
+    let space = FurnishingSpace {
+        shape, center, radii, patrols: clear, door_radius, gallery_doors, branch,
+    };
     let featured = landmarks::featured(site, variant, room);
     if featured {
-        landmarks::furnish(b, site, variant, center, radii, doors, &clear);
+        landmarks::furnish(b, site, variant, center, radii, doors, &space);
+    }
+    if enclosed && !boss && !village {
+        hall_bays::furnish(b, site, variant, room, &space);
+    }
+    if site == 2 {
+        castle::furnish(b, variant, room, &space);
     }
     let mut occupied = [false; 8];
     for (g, group) in groups.iter().enumerate() {
         for attempt in 0..8 {
-            // Use at most one station in each half-wall bay. Leave eleven blocks at doorways.
+            // Use at most one station in each half-wall bay, clear of its doorway.
             let bay = (2 * (room + variant + g) + g + attempt) % 8;
             if occupied[bay] {
                 continue;
             }
             let side = bay / 2;
-            let normal = radii[side % 2];
             let tangent = radii[1 - side % 2];
             let sign = if bay % 2 == 0 { -1 } else { 1 };
             let yaw = (side as i32 + 1) % 4;
@@ -569,17 +654,18 @@ pub(super) fn furnish(
                     obj = Object::Native(shelf + (room + variant) as u32 % 3, scale);
                 }
                 let ax = sign * (tangent - 7).max(5) + offset;
+                let normal = shape.wall_depth(radii, side, ax);
                 let edge = normal - 2 - inward;
                 let size = obj.size();
                 if ax.abs() as f32 + size[0] / 2. > (tangent - 1) as f32
                     || edge as f32 + size[1] / 2. > (normal - 1) as f32 + 0.5
-                    || doors[side] && (ax.abs() as f32 - size[0] / 2.) < 5.5
+                    || doors[side] && (ax.abs() as f32 - size[0] / 2.) < space.door_radius as f32 + 1.5
                 {
                     continue;
                 }
                 let [dx, dy] = rot(ax, -edge, yaw);
                 let pos = [cx + dx, cy + dy, floor + 1];
-                if !fits(b, pos, obj, yaw, &clear) {
+                if !fits(b, pos, obj, yaw, &space) {
                     continue;
                 }
                 install(b, pos, obj, yaw, site);
@@ -592,10 +678,39 @@ pub(super) fn furnish(
         }
     }
     scenes::dress(
-        b, site, variant, room, center, radii, doors, boss, &groups, &clear,
+        b, site, variant, room, center, radii, doors, boss, &groups, &space,
     );
     if featured {
         landmarks::paving(b, site, variant, center);
+    }
+    if !village && !occupied.contains(&true) {
+        // Curved perimeter bays can be too shallow to fit a full work station.
+        // Fit the smallest piece of the room's intended activity against a
+        // real wall, outside the door and the patrol's swept area.
+        let obj = groups[0].pieces().iter().map(|p| p.0)
+            .min_by_key(|obj| {
+                let [x, y, _] = obj.size();
+                (x * y * 100.) as i32
+            })
+            .unwrap();
+        for side in 0..4 {
+            let yaw = (side as i32 + 1) % 4;
+            let end = radii[1 - side % 2] - 2;
+            for along in -end..=end {
+                if doors[side] && along.abs() <= space.door_radius + 2 {
+                    continue;
+                }
+                let normal = shape.wall_depth(radii, side, along);
+                for inward in 2..=6 {
+                    let [dx, dy] = rot(along, inward - normal, yaw);
+                    let pos = [cx + dx, cy + dy, floor + 1];
+                    if fits(b, pos, obj, yaw, &space) {
+                        install(b, pos, obj, yaw, site);
+                        return;
+                    }
+                }
+            }
+        }
     }
     if village && !occupied.contains(&true) {
         // A small raised dais might support nothing at the usual eighteen-block
@@ -612,7 +727,7 @@ pub(super) fn furnish(
                 for d in [-4, 4] {
                     for (x, y) in [(k, d), (d, k)] {
                         let pos = [cx + x, cy + y, floor + 1];
-                        if fits(b, pos, obj, 0, &clear) {
+                        if fits(b, pos, obj, 0, &space) {
                             install(b, pos, obj, 0, site);
                             found += 1;
                             if found == 2 {

@@ -367,7 +367,7 @@ fn send_loop(server: &Server, conn: &Conn) {
             let world = server.world.lock().unwrap();
             let mut p = conn.pending.lock().unwrap();
             (world.day as u32, world.time_of_day as u32, std::mem::take(&mut p.update), p.chat.pop_front(),
-                p.campaign_subscribed.then_some((world.progress, world.dungeon_access_for(conn.id))))
+                p.campaign_subscribed.then(|| (world.progress, world.dungeon_access_for(conn.id))))
         };
         let mut out = Vec::new();
         ServerPacket::CurrentTime { day, time }.encode(&mut out);
@@ -380,7 +380,7 @@ fn send_loop(server: &Server, conn: &Conn) {
                 last_progress = Some(progress);
             }
             if last_access != Some(access) {
-                ServerPacket::DungeonAccess(access.encode()).encode(&mut out);
+                ServerPacket::DungeonAccess(access.encode_for_client(server.seed)).encode(&mut out);
                 last_access = Some(access);
             }
         }

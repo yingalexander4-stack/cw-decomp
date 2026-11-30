@@ -3,6 +3,7 @@
 use super::*;
 
 mod desert_extra;
+pub(super) mod monastery;
 mod settlements;
 pub(super) mod snow_extra;
 
@@ -344,6 +345,9 @@ fn torch(b: &mut Builder<'_>, x: i32, y: i32, z: i32) {
     b.put(x, y, z + 5, b.t.light);
 }
 fn road_floor(b: &mut Builder<'_>, site: usize, stations: &[Point], r: &Roads, material: Block) {
+    if b.planned_routes {
+        return;
+    }
     let [w, h] = extent(site);
     for x in -w..=w {
         for y in -h..=h {
@@ -502,6 +506,18 @@ fn tombs(b: &mut Builder<'_>, pyramid: bool, variant: usize) {
                 ((1.17 - dist) * 49.).clamp(0., 47.) as i32 + relief(x, y)
             };
             if let Some((z, roof)) = inside {
+                if b.planned_routes {
+                    b.buried_cuts.push(super::routes::BuriedCut {
+                        at: [x, y, z],
+                        top,
+                        stone: if pyramid { t.wall } else { SHALE },
+                        surface: if pyramid {
+                            t.wall
+                        } else {
+                            shade(SAND, (relief(x, y) * 2) as i16)
+                        },
+                    });
+                }
                 stand(
                     b,
                     x,
@@ -607,7 +623,7 @@ fn tombs(b: &mut Builder<'_>, pyramid: bool, variant: usize) {
             b.slab([xx - 2, y + 11, z + 1], [xx + 2, y + 14, z + 3], t.accent);
             b.slab([xx - 1, y + 12, z + 4], [xx + 1, y + 13, z + 6], t.trim);
         }
-        if variant == 0 {
+        if variant == 0 && !b.planned_routes {
             // The spiral reaches the high north door from the lower penultimate hall.
             // Four shallow steps meet the sill before the great doors can swing open.
             for yy in 8..=25 {
@@ -909,7 +925,11 @@ fn wintercrown(b: &mut Builder<'_>, variant: usize) {
                 dx.max(dy) + dx.min(dy) / 2 <= radius
             });
             if let Some((_, p)) = terrace {
-                let floor = if d <= 36. { z } else { p[2] };
+                let floor = if !b.planned_routes && d <= 36. {
+                    z
+                } else {
+                    p[2]
+                };
                 stand(
                     b,
                     x,
@@ -920,7 +940,7 @@ fn wintercrown(b: &mut Builder<'_>, variant: usize) {
                 if floor > 3 {
                     b.put(x, y, floor - 2, t.accent);
                 }
-            } else if d <= 37. {
+            } else if !b.planned_routes && d <= 37. {
                 b.put(x, y, z, if d < 23. { t.trim } else { t.accent });
                 if z > 1 {
                     b.put(x, y, z - 1, t.wall);
@@ -946,7 +966,8 @@ fn wintercrown(b: &mut Builder<'_>, variant: usize) {
                 let oct = dx.abs().max(dy.abs()) + dx.abs().min(dy.abs()) / 2;
                 let x = cx + dx;
                 let y = cy + dy;
-                if !(radius - 1..=radius).contains(&oct)
+                if b.planned_routes
+                    || !(radius - 1..=radius).contains(&oct)
                     || roads.nearest(x, y).0 < 72.
                     || (dx + 2 * dy + i as i32 * 7).rem_euclid(39) < 8
                 {
@@ -978,7 +999,7 @@ fn wintercrown(b: &mut Builder<'_>, variant: usize) {
         for (x, y) in [(-78, -24), (82, -18)] {
             b.tower(x, y, 4, 38, Roof::Battlement);
         }
-    } else if variant == 2 {
+    } else if variant == 2 && !b.planned_routes {
         // A notch between two separate enclosures leads from the low blue ward to
         // the high white one. Gates open wherever the authored road crosses the walls.
         for chain in [

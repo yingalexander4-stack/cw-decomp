@@ -102,3 +102,60 @@ pub(super) fn driveway(
     }
     best.map(|(_, way)| way)
 }
+
+/// Inland gates need a bank wider than the driveway. The native terrace pass
+/// cuts rivers *after* the raw height-field survey, even far above sea level.
+/// Keep the gate, its two verges, and the land beyond its last tread out of
+/// that channel. For a fitted castle, cover the wings of the building too.
+pub(super) fn dry_setting(
+    world: &World,
+    dungeon: Dungeon,
+    zone: [i32; 2],
+    [w, h]: [i32; 2],
+) -> bool {
+    let [cx, cy] = zone.map(|z| z * 256 + 128);
+    let dry = |dx: i32, dy: i32| {
+        let (x, y) = (cx + dx, cy + dy);
+        // The river cutter acts at factor <= 0.02. A small margin keeps its
+        // winding shore outside the spaces between the survey samples.
+        world.height_factor_a(x, y) > 0.028
+            && natural_surfaces(world, x, y).is_some_and(|(_, water)| water.is_none())
+    };
+    for y in (-h - 90..=-h + 18).step_by(9) {
+        for x in (-72..=72).step_by(12) {
+            if !dry(x, y) {
+                return false;
+            }
+        }
+    }
+    if dungeon.chapter == 0 && dungeon.slot == 2 && dungeon.variant != 1 {
+        // The Bridge Castle is built on quays. Royal, hill and abbey keeps
+        // stand on continuous land with a strip of natural bank outside.
+        for y in (-h - 20..=h + 20).step_by(16) {
+            for x in (-w - 20..=w + 20).step_by(16) {
+                if !dry(x, y) {
+                    return false;
+                }
+            }
+        }
+        return castle_floor(world, zone, [w, h])
+            .is_some_and(|(floor, gate)| floor.abs_diff(gate) <= 8);
+    }
+    true
+}
+
+/// A stone castle sits near the median of its natural hillslope. Its overall
+/// floor is biased towards the front court, while keeping most of the uphill
+/// wing within a few blocks of the original ground.
+pub(super) fn castle_floor(world: &World, zone: [i32; 2], [w, h]: [i32; 2]) -> Option<(i32, i32)> {
+    let [cx, cy] = zone.map(|z| z * 256 + 128);
+    let mut levels = [0; 25];
+    for (i, z) in levels.iter_mut().enumerate() {
+        let x = cx + (i as i32 % 5 - 2) * w / 2;
+        let y = cy + (i as i32 / 5 - 2) * h / 2;
+        *z = natural_surfaces(world, x, y)?.0;
+    }
+    levels.sort_unstable();
+    let gate = natural_surfaces(world, cx, cy - h - 2)?.0;
+    Some((levels[12].min(gate + 5).max(levels[20] - 5).max(2), gate))
+}

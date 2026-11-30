@@ -1,6 +1,6 @@
 //! Fixed fixtures have both an emissive block for the mesher's light flood and
 //! an Alpha prop light for creatures, furniture and the night-time world shader.
-use super::{Block, Builder, halls::Hall};
+use super::{Block, Builder, halls::{Hall, RoomShape}};
 use crate::zone::Prop;
 
 const BRONZE: Block = [99, 76, 52, 1];
@@ -120,12 +120,17 @@ impl Builder<'_> {
         false
     }
 
-    pub(super) fn light_passage(&mut self, path: &[[i32; 2]], z0: i32, z1: i32) {
-        let run = path.len().saturating_sub(9).max(1);
+    pub(super) fn light_passage(&mut self, path: &[[i32; 2]], z0: i32, z1: i32, radius: i32) {
+        let axis = super::halls::stair_axis(path, z1 - z0, radius);
+        let landing = if radius == 2 { 4 } else { 1 };
+        let run = path.len().saturating_sub(2 * landing + 1).max(1);
         for i in (4..path.len().saturating_sub(2)).step_by(12) {
             let [x, y] = path[i];
-            let t = i.saturating_sub(4).min(run) as f32 / run as f32;
-            let z = z0 + ((z1 - z0) as f32 * t).round() as i32;
+            let t = i.saturating_sub(landing).min(run) as f32 / run as f32;
+            let z = axis.map_or_else(
+                || z0 + ((z1 - z0) as f32 * t).round() as i32,
+                |a| super::halls::level_tread(path, a, [x, y], z0, z1),
+            );
             if self.lit_near([x, y, z], 8)
                 || self.pendant([x, y, z], 7, 0xd)
                 || self.sconce_near([x, y, z], 3)
@@ -134,7 +139,7 @@ impl Builder<'_> {
             }
             // Put markers on alternate kerbs at open-air bends and gangplanks.
             let [nx, ny] = path[i + 1];
-            let side = if (i / 12) % 2 == 0 { 2 } else { -2 };
+            let side = if (i / 12) % 2 == 0 { radius } else { -radius };
             if !self.deck_lamp([x + (ny - y) * side, y - (nx - x) * side, z]) {
                 self.deck_lamp([x, y, z]);
             }
@@ -155,9 +160,33 @@ impl Builder<'_> {
         }
     }
 
+    pub(super) fn light_castle_yard(&mut self, hall: &Hall, shape: RoomShape) {
+        let [cx, cy, z] = hall.center;
+        for (face, [nx, ny]) in [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().enumerate() {
+            let offset = (hall.radii[1 - face % 2] / 2).max(10);
+            for tangent in [-offset, offset] {
+                let edge = shape.wall_depth(hall.radii, face, tangent) - 1;
+                let x = cx + nx * edge - ny * tangent;
+                let y = cy + ny * edge + nx * tangent;
+                if !self.lit_near([x, y, z], 6) {
+                    self.sconce_near([x, y, z], 3);
+                }
+            }
+        }
+        // In a broad open yard, low grilles light the processional paving.
+        // These sit flush with the floor, leaving the camera free above it.
+        for [dx, dy] in [[-9, -7], [9, -7], [-9, 7], [9, 7]] {
+            let at = [cx + dx, cy + dy, z];
+            if !self.lit_near(at, 7) {
+                self.deck_lamp(at);
+            }
+        }
+    }
+
     pub(super) fn light_room(
         &mut self,
         hall: &Hall,
+        shape: RoomShape,
         enclosed: bool,
         settlement: bool,
         room: usize,
@@ -167,19 +196,31 @@ impl Builder<'_> {
         if enclosed {
             // Two banks of lanterns keep both fighting groups visible. Open
             // castle courts carry them on spans between opposing walls.
-            for dy in [-(ry / 2), ry / 2] {
+            let rows = if ry > 24 {
+                fixture_positions(-ry, ry)
+            } else {
+                vec![-(ry / 2), ry / 2]
+            };
+            for dy in rows {
                 let mut beam = false;
-                for dx in [-2 * rx / 3, 0, 2 * rx / 3] {
+                let left = -shape.wall_depth(hall.radii, 2, -dy);
+                let right = shape.wall_depth(hall.radii, 0, dy);
+                let columns = if right - left > 48 {
+                    fixture_positions(left, right)
+                } else {
+                    vec![2 * left / 3, 0, 2 * right / 3]
+                };
+                for dx in columns {
                     let at = [x + dx, y + dy, z];
                     if self.pendant(at, 7, 0xd) {
                         continue;
                     }
-                    if !beam
-                        && [-rx, rx].into_iter().all(|end| {
+                    if !beam && right - left <= 48
+                        && [left, right].into_iter().all(|end| {
                             !matches!(self.light_material([x + end, y + dy, z + 8]), 0 | 2)
                         })
                     {
-                        for u in -rx + 1..rx {
+                        for u in left + 1..right {
                             if self.light_material([x + u, y + dy, z + 8]) == 0 {
                                 self.put(x + u, y + dy, z + 8, BRONZE);
                             }
@@ -213,4 +254,13 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// Beyond the old hall sizes, continue the lantern bays along the wings. The
+/// first and last bays sit within the lamp radius of their outside walls.
+fn fixture_positions(lo: i32, hi: i32) -> Vec<i32> {
+    let first = lo + 7;
+    let last = hi - 7;
+    let intervals = ((last - first + 13) / 14).max(1);
+    (0..=intervals).map(|i| first + i * (last - first) / intervals).collect()
 }

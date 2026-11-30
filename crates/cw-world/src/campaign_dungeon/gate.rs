@@ -4,22 +4,39 @@ use crate::campaign::Dungeon;
 use crate::zone::Zone;
 
 pub(super) const RADIUS: i32 = 18;
+pub(super) fn face(dx: i32, dy: i32) -> usize {
+    if dx.abs() >= dy.abs() {
+        if dx >= 0 { 0 } else { 2 }
+    } else if dy >= 0 {
+        1
+    } else {
+        3
+    }
+}
+
 pub(super) const HEIGHT: i32 = 10;
-const DOOR_HALF_WIDTH: i32 = 4;
 const DOOR_HEIGHT: i32 = 7;
+
+fn door_half_width(chapter: usize, slot: usize, variant: usize) -> i32 {
+    // The caravanserai keeps its nine-block guardian gate.
+    if (chapter, slot, variant) == (1, 0, 2) { 4 } else { 6 }
+}
 
 #[derive(Clone, Debug)]
 pub struct SiteGeometry {
     pub site: (usize, usize),
+    pub(super) variant: usize,
     pub(crate) native_statics: usize,
     /// Absolute world blocks, at the guardian's floor.
     pub gate_center: [i32; 3],
     rooms: Vec<[i32; 3]>,
     pub(super) radii: Vec<[i32; 2]>,
     pub(super) footprint: Vec<u64>,
+    pub(super) doors: [bool; 4],
     open: bool,
     /// This shard belongs to an open settlement with a chief in the central square.
     pub village: bool,
+    pub treasure_branch: Option<super::TreasureBranch>,
 }
 
 impl SiteGeometry {
@@ -30,6 +47,34 @@ impl SiteGeometry {
     /// Absolute room floor center and horizontal half-extents to its enclosing walls.
     pub fn room_bounds(&self, room: usize) -> Option<([i32; 3], [i32; 2])> {
         Some((*self.rooms.get(room)?, *self.radii.get(room)?))
+    }
+
+    pub(super) fn shape(&self, room: usize) -> super::halls::RoomShape {
+        super::halls::RoomShape::at(self.site.0 * 3 + self.site.1, self.variant, room)
+    }
+
+    /// Keep chests and breakables away from the mouth of wide galleries.
+    pub(super) fn loot_axis_clearance(&self) -> i32 {
+        let site = self.site.0 * 3 + self.site.1;
+        if self.village || (site, self.variant) == (3, 2) {
+            6
+        } else {
+            super::halls::door_radius(site, self.variant) + 3
+        }
+    }
+
+    /// Includes the actual perimeter, including curved or re-entrant walls.
+    pub fn room_contains_xy(&self, room: usize, x: i32, y: i32) -> bool {
+        self.room_bounds(room).is_some_and(|([cx, cy, _], radii)| {
+            self.shape(room).contains(radii, x - cx, y - cy)
+        })
+    }
+
+    /// True only within the fighting floor, excluding walls and open cutouts.
+    pub fn room_interior_xy(&self, room: usize, x: i32, y: i32) -> bool {
+        self.room_bounds(room).is_some_and(|([cx, cy, _], radii)| {
+            self.shape(room).interior(radii, x - cx, y - cy)
+        })
     }
 
     pub fn protects_block(&self, x: i32, y: i32, z: i32) -> bool {
@@ -55,8 +100,11 @@ pub(super) fn record_outskirts(
         zone.campaign_site = Some(Box::new(SiteGeometry {
             site,
             native_statics,
+            variant: 0,
             footprint: marked,
+            doors: [true; 4],
             open: true,
+            treasure_branch: None,
             village: true,
             rooms: Vec::new(),
             radii: Vec::new(),
@@ -78,7 +126,15 @@ impl Builder<'_> {
 
     /// The last room can be above a ravine, beneath a deck or in a tower.
     /// Its doors, floor, roof and walls form a continuous shell in all six directions.
-    pub(super) fn guardian_chamber(&mut self, chapter: usize, slot: usize, rooms: &[[i32; 3]]) {
+    pub(super) fn guardian_chamber(
+        &mut self,
+        chapter: usize,
+        slot: usize,
+        variant: usize,
+        rooms: &[[i32; 3]],
+        doors: [bool; 4],
+    ) {
+        let half_width = door_half_width(chapter, slot, variant);
         let [cx, cy, cz] = *rooms.last().unwrap();
         let t = self.t;
         for dx in -RADIUS..=RADIUS {
@@ -89,9 +145,11 @@ impl Builder<'_> {
                 let edge = dx.abs().max(dy.abs()) == RADIUS;
                 self.put(x, y, cz, if edge { t.trim } else { t.wall });
                 for dz in 1..HEIGHT {
-                    let material = if !edge || (along <= DOOR_HALF_WIDTH && dz <= DOOR_HEIGHT) {
+                    let material = if !edge
+                        || (doors[face(dx, dy)] && along <= half_width && dz <= DOOR_HEIGHT)
+                    {
                         [255, 255, 255, 0x40]
-                    } else if along == DOOR_HALF_WIDTH + 1 && dz == DOOR_HEIGHT {
+                    } else if doors[face(dx, dy)] && along == half_width + 1 && dz == DOOR_HEIGHT {
                         t.light
                     } else if along >= RADIUS - 1 || dz == DOOR_HEIGHT + 1 {
                         t.trim
@@ -131,29 +189,37 @@ impl Builder<'_> {
         self.zone.campaign_site = Some(Box::new(SiteGeometry {
             site: (chapter, slot),
             native_statics,
+            variant: 0,
             gate_center: *rooms.last().unwrap(),
             radii: vec![[RADIUS; 2]; rooms.len()],
             rooms,
             footprint: self.marked.take().unwrap_or_default(),
+            doors: [true; 4],
             open: true,
+            treasure_branch: None,
             village: false,
         }));
     }
 }
 
-/// Only the four door apertures change state. The underlying level geometry can
+/// Only the connected door apertures change state. The underlying level geometry can
 /// therefore be rebuilt from the seed with a single replicated access bit.
 pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
     let Some(geometry) = zone.campaign_site.as_deref_mut() else {
         return false;
     };
+    let (chapter, slot) = geometry.site;
+    // A saved or replicated progress bit only controls progression-gated vaults.
+    let open = open || super::guardian_open_on_arrival(chapter, slot, geometry.variant);
     if geometry.village || geometry.open == open {
         return false;
     }
     geometry.open = open;
     let [cx, cy, cz] = geometry.gate_center;
     let t = THEMES[geometry.site.0 * 3 + geometry.site.1];
-    for along in -DOOR_HALF_WIDTH..=DOOR_HALF_WIDTH {
+    let half_width = door_half_width(geometry.site.0, geometry.site.1, geometry.variant);
+    let doors = geometry.doors;
+    for along in -half_width..=half_width {
         for dz in 1..=DOOR_HEIGHT {
             let material = if open {
                 [255, 255, 255, 0x40]
@@ -170,6 +236,9 @@ pub fn set_boss_gate(zone: &mut Zone, open: bool) -> bool {
                 (cx + along, cy - RADIUS),
                 (cx + along, cy + RADIUS),
             ] {
+                if !doors[face(x - cx, y - cy)] {
+                    continue;
+                }
                 let c = zone.column_mut(x, y);
                 let idx = cz + dz - c.height;
                 if idx < 0 {
@@ -212,8 +281,7 @@ pub fn visit_room(zone: &Zone, chapter: usize, slot: usize, pos: [i64; 3]) -> Op
         .filter_map(|(i, &[cx, cy, floor])| {
             let dx = cx - x;
             let dy = cy - y;
-            let [rx, ry] = site.radii[i];
-            if dx.abs() >= rx || dy.abs() >= ry || !(floor..=floor + 6).contains(&z) {
+            if !(floor..=floor + 6).contains(&z) || !site.room_interior_xy(i, x, y) {
                 return None;
             }
             let seen = visible(cx, cy, floor);
@@ -274,10 +342,16 @@ mod tests {
             floor: 10,
             t: THEMES[13],
             marked: Some(vec![0; 1024]),
+            buried_cuts: Vec::new(),
+            planned_routes: false,
             lots: Vec::new(),
         };
-        builder.guardian_chamber(4, 1, &stations);
+        let doors = [true, false, false, true];
+        builder.guardian_chamber(4, 1, 1, &stations, doors);
         builder.finish_site(4, 1, &stations, 0);
+        let geometry = builder.zone.campaign_site.as_mut().unwrap();
+        geometry.variant = 1;
+        geometry.doors = doors;
         assert!(set_boss_gate(&mut zone, false));
         assert!(!set_boss_gate(&mut zone, false));
         let [cx, cy, z] = zone.campaign_site.as_ref().unwrap().gate_center;
@@ -310,7 +384,7 @@ mod tests {
                 ] {
                     assert_eq!(
                         solid(&zone, x, y, z + dz),
-                        along.abs() > DOOR_HALF_WIDTH || dz > DOOR_HEIGHT
+                        !doors[face(x - cx, y - cy)] || along.abs() > 6 || dz > DOOR_HEIGHT
                     );
                 }
             }
@@ -338,6 +412,8 @@ mod tests {
             floor: 10,
             t: THEMES[12],
             marked: Some(vec![0; 1024]),
+            buried_cuts: Vec::new(),
+            planned_routes: false,
             lots: Vec::new(),
         };
         b.put(2, 3, 1, WATER_BLOCK);
@@ -360,6 +436,8 @@ mod tests {
             floor: 20,
             t: THEMES[9],
             marked: Some(vec![0; 1024]),
+            buried_cuts: Vec::new(),
+            planned_routes: false,
             lots: Vec::new(),
         };
         b.slab([-10, -15, 0], [-10, 16, 10], b.t.wall);

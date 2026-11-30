@@ -1,7 +1,15 @@
 //! A complete solo expedition through generated terrain, using the same spawn and
-//! hit handlers as the live game. Run explicitly because it generates 24 whole zones.
+//! hit handlers as the live game. Opt-in surveys generate the full layout catalogue.
 #[path = "biome_campaign/arrivals.rs"]
 mod arrivals;
+#[path = "biome_campaign/camera.rs"]
+mod camera;
+#[path = "biome_campaign/routes.rs"]
+mod routes;
+#[path = "biome_campaign/seed_sweep.rs"]
+mod seed_sweep;
+#[path = "biome_campaign/treasure_branches.rs"]
+mod treasure_branches;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
@@ -124,9 +132,29 @@ fn accessible_ground(
     start: [i32; 3],
     allowed: impl Fn([i32; 3]) -> bool,
 ) -> HashSet<[i32; 3]> {
-    let furniture = blocking_statics(zone);
+    walk_ground(zone, start, |p, _steps| allowed(p))
+}
+
+fn walk_ground(
+    zone: &cw_world::zone::Zone,
+    start: [i32; 3],
+    allowed: impl FnMut([i32; 3], usize) -> bool,
+) -> HashSet<[i32; 3]> {
+    walk_grid(
+        start, |x, y| zone.contains(x, y),
+        |x, y, z| zone.block(x, y, z)[3] & 31, &blocking_statics(zone), allowed,
+    )
+}
+
+fn walk_grid(
+    start: [i32; 3],
+    contains: impl Fn(i32, i32) -> bool,
+    kind_at: impl Fn(i32, i32, i32) -> u8,
+    furniture: &HashSet<[i32; 3]>,
+    mut allowed: impl FnMut([i32; 3], usize) -> bool,
+) -> HashSet<[i32; 3]> {
     let walkable = |[x, y, z]: [i32; 3]| {
-        let kind = |h| zone.block(x, y, h)[3] & 31;
+        let kind = |h| kind_at(x, y, h);
         !matches!(kind(z - 1), 0 | 2)
             && (z..z + 3).all(|h| kind(h) == 0 && !furniture.contains(&[x, y, h]))
     };
@@ -135,23 +163,23 @@ fn accessible_ground(
         "dungeon pin must be on a standable entrance: {start:?}"
     );
     let mut reached = HashSet::from([start]);
-    let mut queue = VecDeque::from([start]);
-    while let Some([x, y, z]) = queue.pop_front() {
+    let mut queue = VecDeque::from([(start, 0)]);
+    while let Some(([x, y, z], steps)) = queue.pop_front() {
         for [dx, dy] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
             let (xx, yy) = (x + dx, y + dy);
-            if !zone.contains(xx, yy) {
+            if !contains(xx, yy) {
                 continue;
             }
             for h in [z, z + 1, z - 1] {
                 let p = [xx, yy, h];
                 if !reached.contains(&p)
-                    && allowed(p)
                     && walkable(p)
-                    && (h <= z || zone.block(x, y, h + 2)[3] & 31 == 0)
-                    && (h >= z || zone.block(xx, yy, z + 2)[3] & 31 == 0)
+                    && (h <= z || kind_at(x, y, h + 2) == 0)
+                    && (h >= z || kind_at(xx, yy, z + 2) == 0)
+                    && allowed(p, steps + 1)
                 {
                     reached.insert(p);
-                    queue.push_back(p);
+                    queue.push_back((p, steps + 1));
                 }
             }
         }
@@ -159,7 +187,7 @@ fn accessible_ground(
     reached
 }
 
-/// Inspect actual generated voxels with the doors closed and open. Returns one
+/// Inspect the generated floors on arrival and after any guardian gate opens. Returns one
 /// reachable position per combat room at which a living player can discover it.
 fn check_layout(
     zone: &mut cw_world::zone::Zone,
@@ -170,15 +198,16 @@ fn check_layout(
     let mut visits = vec![None; ordinary_rooms];
     let arrival = campaign_dungeon::arrival(zone, dungeon).map(|p| (p >> 16) as i32);
     assert_eq!([arrival[0], arrival[1]], dungeon.entrance());
-    let closed = reachable_floor(zone, arrival);
+    let on_arrival = reachable_floor(zone, arrival);
     let village = campaign_dungeon::village(chapter, slot, dungeon.variant);
+    let immediate = campaign_dungeon::guardian_open_on_arrival(chapter, slot, dungeon.variant);
     let unlocked;
-    let open = if village {
+    let open = if immediate {
         assert!(
             !campaign_dungeon::set_boss_gate(zone, false),
-            "village square must stay open"
+            "the guardian must stay accessible"
         );
-        &closed
+        &on_arrival
     } else {
         assert!(campaign_dungeon::set_boss_gate(zone, true));
         unlocked = reachable_floor(zone, arrival);
@@ -231,15 +260,15 @@ fn check_layout(
         let [x, y, z] = feet;
         let label = format!("room {room}, spawn ({}, {}, {z})", x - cx, y - cy);
         if boss_room {
-            if closed.contains(&feet) != village || !open.contains(&feet) {
+            if on_arrival.contains(&feet) != immediate || !open.contains(&feet) {
                 faults.push(format!(
-                    "{label} guardian reachable closed={} opened={}",
-                    closed.contains(&feet),
+                    "{label} guardian reachable on arrival={} opened={}",
+                    on_arrival.contains(&feet),
                     open.contains(&feet)
                 ));
             }
-        } else if !closed.contains(&feet) {
-            faults.push(format!("{label} unreachable with doors closed"));
+        } else if !on_arrival.contains(&feet) {
+            faults.push(format!("{label} unreachable on arrival"));
         } else if campaign_dungeon::visit_room(zone, chapter, slot, pos) == Some(room) {
             visits[room] = Some(pos);
         }
@@ -275,8 +304,7 @@ fn check_layout(
         let ([cx, cy, floor], [rx, ry]) = geom.room_bounds(room).unwrap();
         let native = zone.statics.iter().any(|s| {
             let [x, y, z] = [s.x, s.y, s.z].map(|v| (v >> 16) as i32);
-            (x - cx).abs() < rx
-                && (y - cy).abs() < ry
+            geom.room_interior_xy(room, x, y)
                 && if village {
                     (z - floor - 1).abs() <= 7 && !matches!(zone.block(x, y, z - 1)[3] & 31, 0 | 2)
                 } else {
@@ -288,7 +316,7 @@ fn check_layout(
         let built = || {
             (cx - rx + 1..cx + rx).any(|x| {
                 (cy - ry + 1..cy + ry).any(|y| {
-                    (floor + 1..=floor + 5)
+                    geom.room_interior_xy(room, x, y) && (floor + 1..=floor + 5)
                         .any(|z| matches!(zone.block(x, y, z), [186, 145, 65, 1] | [68, 71, 74, 1]))
                 })
             })
@@ -297,7 +325,7 @@ fn check_layout(
             faults.push(format!("room {room} has no furnishings at its floor"));
         }
     }
-    check_encounters(zone, dungeon, &closed, &mut faults);
+    check_encounters(zone, dungeon, &on_arrival, &mut faults);
     assert_eq!(ordinary, campaign_dungeon::sentry_count(chapter, slot));
     assert_eq!(attendants, campaign_dungeon::attendant_count(chapter, slot, dungeon.variant));
     assert_eq!(guardians, 1);
@@ -336,31 +364,31 @@ struct Patrol {
     moving: bool,
 }
 
-/// Try bringing *only* this group into its detection radius, from a standable position.
-/// Include all the other groups' circulating routes, including groups in adjoining rooms.
+/// Find a standable place to engage one group by sight or by an aimed ranged hit.
+/// Avoid all other patrol circuits' 20-block sight radii, including adjoining rooms.
 fn can_pull(
     zone: &cw_world::zone::Zone,
     reached: &HashSet<[i32; 3]>,
     target: &(usize, usize, usize),
     groups: &BTreeMap<(usize, usize, usize), Patrol>,
 ) -> bool {
+    const SIGHT: i32 = 20;
+    const SHOT: i32 = 28;
     for &member in &groups[target].members {
         let nearby: Vec<_> = groups
             .iter()
             .filter(|(key, _)| *key != target)
             .flat_map(|(_, group)| group.path.iter().copied())
-            .filter(|&q| dist2(q, member) <= 18 * 18)
+            .filter(|&q| dist2(q, member) <= (SIGHT + SHOT).pow(2))
             .collect();
-        for dz in -2..=2 {
-            for dx in -8..=8 {
-                for dy in -8..=8 {
+        for dx in -SHOT..=SHOT {
+            for dy in -SHOT..=SHOT {
+                for dz in -4..=4 {
                     let p = [member[0] + dx, member[1] + dy, member[2] + dz];
-                    if (4 * 4..=8 * 8).contains(&dist2(member, p))
+                    if (4 * 4..=SHOT * SHOT).contains(&dist2(member, p))
                         && reached.contains(&p)
                         && visible(zone, member, p)
-                        && nearby
-                            .iter()
-                            .all(|&q| dist2(q, p) >= 9 * 9 || !visible(zone, q, p))
+                        && nearby.iter().all(|&q| dist2(q, p) >= SIGHT * SIGHT || !visible(zone, q, p))
                     {
                         return true;
                     }
@@ -391,14 +419,12 @@ fn crosses_plaza_edge(zone: &cw_world::zone::Zone, reached: &HashSet<[i32; 3]>, 
     true
 }
 
-fn check_encounters(
+/// Trace each patrol leg with the actual defender's collision volume and the native furniture.
+fn check_patrol_circuits(
     zone: &cw_world::zone::Zone,
-    dungeon: &cw_world::campaign::Dungeon,
-    reached: &HashSet<[i32; 3]>,
+    can_stand: impl Fn([i32; 3]) -> bool,
     faults: &mut Vec<String>,
-) {
-    let rooms = campaign_dungeon::room_count(dungeon.chapter, dungeon.slot);
-    let geom = zone.campaign_site.as_ref().unwrap();
+) -> BTreeMap<(usize, usize, usize), Patrol> {
     let mut groups = BTreeMap::<_, Patrol>::new();
     let furniture = blocking_statics(zone);
     for spawn in &zone.spawns {
@@ -441,7 +467,7 @@ fn check_encounters(
             let p = p.map(|v| (v >> 16) as i32);
             for q in leg(prev, p) {
                 group.path.insert(q);
-                if !reached.contains(&q) || !body_fits(q) {
+                if !can_stand(q) || !body_fits(q) {
                     faults.push(format!(
                         "room {} pack {} patrol obstructed at {q:?}",
                         pack.1, pack.2
@@ -452,6 +478,18 @@ fn check_encounters(
             prev = p;
         }
     }
+    groups
+}
+
+fn check_encounters(
+    zone: &cw_world::zone::Zone,
+    dungeon: &cw_world::campaign::Dungeon,
+    reached: &HashSet<[i32; 3]>,
+    faults: &mut Vec<String>,
+) {
+    let rooms = campaign_dungeon::room_count(dungeon.chapter, dungeon.slot);
+    let geom = zone.campaign_site.as_ref().unwrap();
+    let groups = check_patrol_circuits(zone, |p| reached.contains(&p), faults);
     if campaign_dungeon::village(dungeon.chapter, dungeon.slot, dungeon.variant) {
         let total_guards: usize = groups.values().map(|g| g.members.len()).sum();
         let mobile: usize = groups.values().filter(|g| g.moving).map(|g| g.members.len()).sum();
@@ -561,16 +599,21 @@ fn check_encounters(
         for axis in 0..2 {
             let (radius, span) = if axis == 0 { (rx, ry) } else { (ry, rx) };
             for side in [-1, 1] {
-                let solid = (-span..=span)
-                    .filter(|&n| {
-                        let (x, y) = if axis == 0 {
-                            (cx + side * radius, cy + n)
-                        } else {
-                            (cx + n, cy + side * radius)
-                        };
-                        !matches!(zone.block(x, y, z + 2)[3] & 31, 0 | 2)
+                // Follow the perimeter itself. A rotunda's western wall, for
+                // example, moves east as each cross-section nears its ends.
+                let edge: Vec<_> = (-span..=span)
+                    .filter_map(|n| {
+                        (-radius..=radius).rev().map(|r| {
+                            if axis == 0 {
+                                (cx + side * r, cy + n)
+                            } else {
+                                (cx + n, cy + side * r)
+                            }
+                        }).find(|&(x, y)| geom.room_contains_xy(room, x, y))
                     })
-                    .count() as i32;
+                    .collect();
+                let wall = |&(x, y): &(i32, i32)| !matches!(zone.block(x, y, z + 2)[3] & 31, 0 | 2);
+                let solid = edge.iter().filter(|p| wall(p)).count();
                 if !enclosed && geom.village {
                     let (dx, dy) = if axis == 0 { (side, 0) } else { (0, side) };
                     let lanes = (-span..=span).filter(|&n| {
@@ -578,11 +621,23 @@ fn check_encounters(
                         crosses_plaza_edge(zone, reached, [x, y, z + 1], dx, dy)
                     }).count() as i32;
                     if 2 * lanes >= 2 * span + 1 { open_sides += 1; }
-                } else if 2 * solid < 2 * span + 1 {
+                } else if 2 * solid < edge.len() {
                     open_sides += 1;
                 }
-                if enclosed && 2 * solid < 2 * span + 1 {
-                    faults.push(format!("room {room} has an open side on axis {axis} towards {side} ({solid} wall blocks)"));
+                if enclosed && 2 * solid < edge.len() {
+                    // A broad centered portal can take up half the short end of
+                    // a rectangular room. Its shoulders must still be walled on
+                    // both sides, and the center must really be a doorway.
+                    let tangent = |&(x, y): &(i32, i32)| if axis == 0 { y - cy } else { x - cx };
+                    let open_center = edge.iter().filter(|p| tangent(p).abs() <= 2).all(|p| !wall(p));
+                    let framed = [-1, 1].into_iter().all(|sign| {
+                        let wing: Vec<_> = edge.iter().filter(|p| sign * tangent(p) > 8).collect();
+                        let masonry = wing.iter().filter(|p| wall(p)).count();
+                        wing.len() >= 4 && 4 * masonry >= 3 * wing.len()
+                    });
+                    if !open_center || !framed {
+                        faults.push(format!("room {room} lacks a framed exit or closed wall on axis {axis} towards {side} ({solid} wall blocks)"));
+                    }
                 }
             }
         }
@@ -594,6 +649,9 @@ fn check_encounters(
             .map(|x| {
                 (cy - ry + 1..cy + ry)
                     .filter(|&y| {
+                        if !geom.room_interior_xy(room, x, y) {
+                            return false;
+                        }
                         if street {
                             (-8..=8).any(|dz| reached.contains(&[x, y, z + 1 + dz]))
                         } else {
@@ -603,7 +661,10 @@ fn check_encounters(
                     .count()
             })
             .sum::<usize>();
-        if inside * 2 < ((2 * rx - 1) * (2 * ry - 1)) as usize {
+        let area = (cx - rx..=cx + rx).map(|x| {
+            (cy - ry..=cy + ry).filter(|&y| geom.room_interior_xy(room, x, y)).count()
+        }).sum::<usize>();
+        if inside * 2 < area || inside < 400 {
             faults.push(format!(
                 "room {room} only has {inside} reachable floor blocks"
             ));
@@ -1011,9 +1072,9 @@ fn run_campaign(seed: i32) {
                 (0..campaign_dungeon::guard_count(chapter, slot, room))
                     .map(move |member| campaign_dungeon::guard_id(chapter, slot, room, member))
             };
-            let village = campaign_dungeon::village(chapter, slot, dungeon.variant);
-            assert!(party.entities.contains_key(&boss));
-            assert_eq!(world.guardian_is_sealed(boss), !village);
+            let immediate = campaign_dungeon::guardian_open_on_arrival(chapter, slot, dungeon.variant);
+            assert_eq!(party.entities.contains_key(&boss), immediate);
+            assert_eq!(world.guardian_is_sealed(boss), !immediate);
             for room in 0..visits.len() {
                 assert!(
                     ids(room).all(|id| party.entities.contains_key(&id)),
@@ -1021,7 +1082,7 @@ fn run_campaign(seed: i32) {
                     dungeon.name
                 );
             }
-            if village {
+            if immediate {
                 assert_eq!(
                     campaign_dungeon::defeated_sentries(world.zone(x, y).unwrap(), chapter, slot),
                     0
@@ -1063,13 +1124,10 @@ fn run_campaign(seed: i32) {
                             ),
                             killed
                         );
-                        assert!(party.entities.contains_key(&boss));
+                        assert_eq!(party.entities.contains_key(&boss), world.dungeon_access.is_open(chapter, slot));
                         if killed == threshold {
                             let visited = world.dungeon_access.visit_mask(chapter, slot).count_ones() as usize;
                             assert_eq!(world.guardian_is_sealed(boss), visited < required);
-                            if visited < required {
-                                assert!(!party.strike(&mut world, boss));
-                            }
                         }
                     }
                     assert_eq!(
@@ -1136,8 +1194,7 @@ fn restart_with_every_room_visited_still_requires_half_the_guards() {
     }
     assert_eq!(world.dungeon_access.visit_mask(0, 0), full_mask);
     assert!(!world.dungeon_access.is_open(0, 0));
-    assert!(party.entities.contains_key(&boss));
-    assert!(!party.strike(&mut world, boss));
+    assert!(!party.entities.contains_key(&boss));
 
     let mut ids = (0..visits.len()).flat_map(|room| {
         (0..campaign_dungeon::guard_count(0, 0, room))
@@ -1167,7 +1224,7 @@ fn restart_with_every_room_visited_still_requires_half_the_guards() {
         party.approach(&mut world, visits[room]);
         party.defeat(&mut world, target, dungeon.level);
         party.approach(&mut world, visits[room]);
-        assert!(party.entities.contains_key(&boss));
+        assert_eq!(party.entities.contains_key(&boss), count == threshold);
         assert_eq!(world.dungeon_access.is_open(0, 0), count == threshold);
     }
 }
@@ -1203,7 +1260,7 @@ fn the_oasis_bridge_guardian_is_a_checkpoint_from_the_first_visit() {
         campaign_dungeon::defeated_sentries(world.zone(zx, zy).unwrap(), 1, 0),
         0
     );
-    // The adjacent expedition's pyramid still requires the normal exploration and combat checks.
+    // The adjacent guided pyramid requires its own encounters.
     let pyramid = campaign_dungeon::boss_id(1, 2);
     assert!(world.guardian_is_sealed(pyramid));
 }

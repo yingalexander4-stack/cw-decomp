@@ -1,7 +1,8 @@
-//! Alternate Grasslands landmarks. Each watch is an introduction, the forts occupy
-//! working timber sites, and the two castles use an island and a hill for their defenses.
+//! Alternate Grasslands watches and forts, and the bridge castle’s island shores.
 use super::{Block, Builder, Roof, shade};
 mod fourth;
+#[cfg(test)]
+mod support_tests;
 type Point = [i32; 3];
 const TIMBER: Block = [108, 76, 48, 1];
 const PLANK: Block = [160, 121, 77, 1];
@@ -50,18 +51,6 @@ const ISLANDS: &[Point] = &[
     [1, -39, 7],
 ];
 const ISLAND_WARDS: [(usize, usize); 6] = [(0, 0), (1, 2), (3, 4), (5, 5), (6, 7), (8, 9)];
-const HEIGHTS: &[Point] = &[
-    [0, -87, 0],
-    [56, -83, 4],
-    [85, -31, 7],
-    [39, -22, 10],
-    [-11, -33, 12],
-    [-66, -47, 15],
-    [-75, 9, 18],
-    [-59, 70, 22],
-    [0, 75, 26],
-    [42, 25, 30],
-];
 
 pub(super) fn rooms(site: usize, variant: usize) -> &'static [Point] {
     match (site, variant) {
@@ -71,9 +60,6 @@ pub(super) fn rooms(site: usize, variant: usize) -> &'static [Point] {
         (1, 1) => TIMBER_VILLAGE,
         (1, 2) => QUARRY,
         (1, 3) => fourth::WORKS,
-        (2, 1) => ISLANDS,
-        (2, 2) => HEIGHTS,
-        (2, 3) => fourth::ABBEY,
         _ => unreachable!("unknown Grasslands design"),
     }
 }
@@ -212,6 +198,9 @@ fn landing(b: &mut Builder<'_>, [cx, cy, h]: Point, r: i32, mat: Block, deck: bo
 }
 
 fn path(b: &mut Builder<'_>, points: &[Point], extent: [i32; 2], mat: Block, deck: bool) {
+    if b.planned_routes {
+        return;
+    }
     let mut last = [0, -extent[1], 0];
     for &p in points {
         ribbon(b, last, p, 5, mat, deck);
@@ -245,7 +234,9 @@ fn fir(b: &mut Builder<'_>, x: i32, y: i32, z: i32, h: i32) {
 
 /// Keep copses along the perimeter of forest compounds after their courtyards
 /// have been graded. Never put a trunk on a hall, an approach, or a fort roof.
-pub(super) fn woodland_fringe(b: &mut Builder<'_>, slot: usize, variant: usize) {
+pub(super) fn woodland_fringe(
+    b: &mut Builder<'_>, slot: usize, variant: usize, treasury: Option<super::treasury::Branch>,
+) {
     let woods: &[(i32, i32, i32)] = if slot == 0 {
         &[
             (-59, -53, 26),
@@ -284,6 +275,13 @@ pub(super) fn woodland_fringe(b: &mut Builder<'_>, slot: usize, variant: usize) 
         {
             continue;
         }
+        let trunk_plot_clear = (-2..=2).all(|dx| (-2..=2).all(|dy| {
+            let idx = ((x + dx + 128) + 256 * (y + dy + 128)) as usize;
+            b.marked.as_ref().is_none_or(|bits| bits[idx / 64] & (1 << (idx % 64)) == 0)
+        }));
+        if !trunk_plot_clear || treasury.is_some_and(|wing| wing.reserves([x, y], [8, 8])) {
+            continue;
+        }
         let z = super::surface(b.zone, b.x + x, b.y + y) - b.floor;
         if (-2..=8).contains(&z) && b.zone.block(b.x + x, b.y + y, b.floor + z)[3] & 31 != 2 {
             fir(b, x, y, z, h);
@@ -298,7 +296,7 @@ fn timber_pavilion(b: &mut Builder<'_>, p: Point, r: i32, h: i32) {
         for dy in [-r, r] {
             b.slab(
                 [x + dx - 1, y + dy - 1, z],
-                [x + dx + 1, y + dy + 1, z + h],
+                [x + dx + 1, y + dy + 1, z + h + 2],
                 TIMBER,
             );
         }
@@ -534,6 +532,32 @@ fn timber_village(b: &mut Builder<'_>) {
     }
 }
 
+/// A lower fighting bench cuts down from the sky. Merely cutting its headroom
+/// can leave a thin piece of the higher terrace over the guards.
+pub(super) fn quarry_benches(b: &mut Builder<'_>, halls: &[super::halls::Hall]) {
+    for (room, hall) in halls.iter().enumerate() {
+        let [cx, cy, z] = hall.center;
+        let [rx, ry] = hall.radii;
+        let shape = super::halls::RoomShape::at(1, 2, room);
+        for dx in -rx..=rx {
+            for dy in -ry..=ry {
+                if !shape.contains(hall.radii, dx, dy) { continue; }
+                let (x, y) = (cx + dx, cy + dy);
+                cut_quarry_bench(b, x, y, z);
+            }
+        }
+    }
+}
+
+pub(super) fn cut_quarry_bench(b: &mut Builder<'_>, x: i32, y: i32, z: i32) {
+    let top = super::terrain_surface(b.zone, b.x + x, b.y + y);
+    // All natural benches were cut at or below the quarry rim. Leave cranes
+    // and the stockade intact wherever they rise above the excavation.
+    if (b.floor + z + 1..=b.floor).contains(&top) {
+        b.grade(x, y, b.floor + z, STONE);
+    }
+}
+
 fn quarry(b: &mut Builder<'_>) {
     for x in -88i32..=88 {
         for y in -84i32..=84 {
@@ -550,42 +574,21 @@ fn quarry(b: &mut Builder<'_>) {
             b.grade(x, y, b.floor + z, mat);
         }
     }
-    for (x, y, z) in [(48, -30, -4), (-57, 44, -6), (17, 46, -15)] {
+    // Hoists stand on benches outside the haul road and the fighting courts.
+    for (x, y) in [(89, -61), (-85, 53), (12, 41)] {
+        let z = super::terrain_surface(b.zone, b.x + x, b.y + y) - b.floor;
         b.level_lot([x + 6, y - 2], [9, 5]);
         b.slab([x - 2, y - 2, z], [x + 2, y + 2, z + 23], TIMBER);
         b.beam([x, y, z + 17], [x + 14, y - 5, z + 23], 1, PLANK);
         b.slab([x + 14, y - 5, z + 8], [x + 14, y - 5, z + 22], TIMBER);
     }
     palisade(b, [-83, -68, 1], [-28, -80, 1]);
-    palisade(b, [24, -82, 1], [71, -70, 1]);
+    palisade(b, [28, -101, 1], [77, -100, 1]);
     path(b, QUARRY, extent(1, 2), CLAY, false);
     // The open quarry has a wagon track linking two distant benches.
     ribbon(b, QUARRY[1], QUARRY[7], 3, PLANK, false);
     for &p in QUARRY {
         landing(b, p, if p == QUARRY[8] { 15 } else { 11 }, CLAY, false);
-    }
-}
-fn stone_wall(b: &mut Builder<'_>, a: Point, c: Point, h: i32) {
-    use crate::surface::Finish;
-    let stone = Finish::Ashlar.apply(STONE);
-    let coping = Finish::Ashlar.apply(MORTAR);
-    let len = (c[0] - a[0]).abs().max((c[1] - a[1]).abs()).max(1);
-    for j in 0..=len {
-        let x = a[0] + (c[0] - a[0]) * j / len;
-        let y = a[1] + (c[1] - a[1]) * j / len;
-        let z = a[2] + (c[2] - a[2]) * j / len;
-        b.slab([x - 1, y - 1, z], [x + 1, y + 1, z + h], stone);
-        if j % 8 < 4 {
-            b.slab([x - 1, y - 1, z + h + 1], [x + 1, y + 1, z + h + 3], coping);
-        }
-        // The stepped feet visibly anchor the curtain to its hillside. Keep the
-        // ends clear where the lane rounds a tower or passes between two walls.
-        if j >= 8 && j + 8 <= len && j % 18 == 9 {
-            b.slab([x - 3, y - 3, z - 3], [x + 3, y + 3, z + 2], stone);
-            b.slab([x - 3, y - 3, z + 3], [x + 3, y + 3, z + 3], coping);
-            b.slab([x - 2, y - 2, z + 4], [x + 2, y + 2, z + h - 2], stone);
-            b.slab([x - 2, y - 2, z + h - 1], [x + 2, y + 2, z + h - 1], coping);
-        }
     }
 }
 // Distance from a rounded island, zero at its stone quay. Long islands contain
@@ -597,7 +600,7 @@ fn shore(x: i32, y: i32, a: Point, b: Point) -> i32 {
     ((dx * dx + dy * dy) as f32).sqrt() as i32 - 8
 }
 
-fn islands(b: &mut Builder<'_>) {
+pub(super) fn island_shores(b: &mut Builder<'_>) {
     let [w, h] = extent(2, 1);
     for x in -w..=w {
         for y in -h..=h {
@@ -654,179 +657,6 @@ fn islands(b: &mut Builder<'_>) {
             }
         }
     }
-    path(b, ISLANDS, [w, h], MORTAR, true);
-
-    // Stone abutments, an arched span and parapets distinguish bridges from the
-    // straight lanes inside the wards. Leave the middle of each span over water.
-    for pair in ISLAND_WARDS.windows(2) {
-        let a = ISLANDS[pair[0].1];
-        let c = ISLANDS[pair[1].0];
-        let (dx, dy) = ((c[0] - a[0]).signum(), (c[1] - a[1]).signum());
-        let distance = (c[0] - a[0]).abs() + (c[1] - a[1]).abs();
-        let span = distance - 46;
-        for along in 0..=span {
-            let s = 23 + along;
-            let z = line(a, c, a[0] + dx * s, a[1] + dy * s).1;
-            let edge = along.min(span - along);
-            for side in -5i32..=5 {
-                let x = a[0] + dx * s - dy * side;
-                let y = a[1] + dy * s + dx * side;
-                let arch = (z - 1) - (5 - edge).max(0);
-                b.slab(
-                    [x, y, arch],
-                    [x, y, z],
-                    if side.abs() == 5 { STONE } else { MORTAR },
-                );
-                if side.abs() == 5 {
-                    b.slab(
-                        [x, y, z + 1],
-                        [x, y, z + if along % 6 < 2 { 4 } else { 2 }],
-                        STONE,
-                    );
-                    if along == 1 || along == span - 1 {
-                        b.put(x, y, z + 5, b.t.light);
-                    }
-                }
-            }
-        }
-    }
-    // Turrets stand to the sides of the halls, leaving the ward gates and bridge
-    // approaches free. The tall pair marks the keep from across the moat.
-    for (x, y, h) in [
-        (-97, -106, 25),
-        (-98, 98, 28),
-        (90, 100, 28),
-        (90, 0, 23),
-        (-17, -59, 35),
-        (19, -59, 35),
-    ] {
-        b.tower(x, y, 4, h, Roof::Battlement);
-    }
-}
-/// Pave the full interior all the way to the walls. In the larger wards, a
-/// pitched slate roof covers the armory, gallery or feasting hall; the exercise
-/// courts and their long views across the water stay open to the sky.
-pub(super) fn castle_finish(
-    b: &mut Builder<'_>,
-    variant: usize,
-    room: usize,
-    [cx, cy, z]: Point,
-    [rx, ry]: [i32; 2],
-    boss: bool,
-) {
-    let court = if variant == 3 {
-        !(boss || matches!(room, 1 | 3 | 4 | 6 | 7))
-    } else if variant == 1 {
-        !(boss || matches!(room, 2 | 4 | 6))
-    } else {
-        !(boss || matches!(room, 1 | 5 | 7))
-    };
-    let roof = if variant == 3 {
-        [83, 105, 114, 1]
-    } else if variant == 1 {
-        [64, 87, 120, 1]
-    } else {
-        [118, 77, 66, 1]
-    };
-    let eave = if variant == 3 && boss {
-        19
-    } else if boss {
-        15
-    } else {
-        12
-    };
-    for dx in -rx..=rx {
-        for dy in -ry..=ry {
-            let (x, y) = (cx + dx, cy + dy);
-            let side = dx.abs() == rx;
-            let end = dy.abs() == ry;
-            let rim = (rx - dx.abs()).min(ry - dy.abs());
-            let tile = if rim == 2 || (boss && rim == 5) {
-                b.t.accent
-            } else if (dx + (dy.div_euclid(4).rem_euclid(2)) * 3).rem_euclid(6) == 0
-                || dy.rem_euclid(4) == 0
-            {
-                shade(STONE, -14)
-            } else if court {
-                shade(
-                    STONE,
-                    (dx.div_euclid(3) + dy.div_euclid(4)).rem_euclid(4) as i16 * 2,
-                )
-            } else {
-                MORTAR
-            };
-            b.put(x, y, z, tile);
-            if court {
-                continue;
-            }
-            let rise = if room % 2 == 0 {
-                rx - dx.abs()
-            } else {
-                ry - dy.abs()
-            };
-            let top = eave + rise / 2;
-            if side || end {
-                let along = if side { dy } else { dx };
-                for k in 8..top {
-                    if k == 8 || k >= 12 || along.rem_euclid(8) > 2 {
-                        b.put(x, y, z + k, if k == eave - 1 { MORTAR } else { STONE });
-                    }
-                }
-            }
-            b.put(
-                x,
-                y,
-                z + top,
-                shade(roof, ((dx - dy).div_euclid(3).rem_euclid(3) * 4) as i16),
-            );
-        }
-    }
-    if boss {
-        let ridge = (if room % 2 == 0 { rx } else { ry }) / 2;
-        b.flag(cx, cy, z + eave + ridge + 1, 11);
-    }
-}
-
-fn heights(b: &mut Builder<'_>) {
-    for x in -102i32..=99 {
-        for y in -105i32..=96 {
-            let ridge = ((x as f32 + 4.) / 101.).powi(2) + ((y as f32 - 26.) / 115.).powi(2);
-            if ridge >= 1. {
-                continue;
-            }
-            let z = (((1. - ridge) * 7.) as i32) * 5;
-            b.grade(x, y, b.floor + z, if z % 10 == 0 { GRASS } else { CLAY });
-        }
-    }
-    for (a, c) in [
-        ([-91, -43, 6], [-84, 28, 13]),
-        ([-84, 28, 13], [-71, 76, 18]),
-        ([-69, 85, 19], [2, 96, 23]),
-        ([2, 96, 23], [59, 79, 25]),
-        ([85, 48, 18], [83, -16, 14]),
-        ([83, -16, 14], [77, -52, 8]),
-        ([-28, -4, 22], [-27, 46, 27]),
-    ] {
-        stone_wall(b, a, c, 13);
-    }
-    for (x, y, h) in [
-        (-80, -8, 26),
-        (-76, 64, 37),
-        (16, 84, 41),
-        (70, 59, 45),
-        (80, -29, 29),
-    ] {
-        b.tower(x, y, 6, h, Roof::Battlement);
-    }
-    path(b, HEIGHTS, extent(2, 2), MORTAR, false);
-    for (x, y, w, h) in [
-        (-68, 27, 7, 10),
-        (-13, 73, 9, 12),
-        (47, -14, 7, 8),
-        (29, 30, 8, 13),
-    ] {
-        timber_pavilion(b, [x, y, 13], w, h);
-    }
 }
 
 pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
@@ -839,12 +669,10 @@ pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
             return;
         }
         (1, 2) => quarry(b),
-        (2, 1) => islands(b),
-        (2, 2) => heights(b),
         _ => unreachable!("unknown Grasslands design"),
     }
-    if site == 1 {
-        woodland_fringe(b, site, variant);
+    if b.planned_routes {
+        return;
     }
     // Finish the central walking lane after the joinery. This also cuts a
     // head-height opening where stairs rise through a deck or cross a hillside.
@@ -856,12 +684,7 @@ pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
         lanes.push((prev, next));
         prev = next;
     }
-    let mat = match site {
-        0 => PLANK,
-        1 if variant == 2 => CLAY,
-        1 => PLANK,
-        _ => MORTAR,
-    };
+    let mat = if (site, variant) == (1, 2) { CLAY } else { PLANK };
     for x in -w..=w {
         for y in -h..=h {
             let closest = lanes
@@ -886,13 +709,15 @@ pub(super) fn build(b: &mut Builder<'_>, site: usize, variant: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{castle_plan, core_footprint, THEMES};
     use crate::zone::Zone;
     use std::collections::{BTreeSet, VecDeque};
 
     #[test]
     fn grasslands_alternatives_have_walkable_routes_to_every_landing() {
         for site in 0..3 {
-            for variant in 1..=3 {
+            let first_variant = if site == 2 { 0 } else { 1 };
+            for variant in first_variant..=3 {
                 let mut zone = Zone::new(0, 0);
                 let center = 128;
                 let floor = 40;
@@ -901,17 +726,29 @@ mod tests {
                     x: center,
                     y: center,
                     floor,
-                    t: super::super::THEMES[site],
+                    t: THEMES[site],
                     marked: None,
+                    buried_cuts: Vec::new(),
+                    planned_routes: false,
                     lots: Vec::new(),
                 };
-                let [w, h] = extent(site, variant);
+                let [w, h] = core_footprint(0, site, variant);
                 for x in -w..=w {
                     for y in -h..=h {
                         b.grade(x, y, floor, GRASS);
                     }
                 }
-                build(&mut b, site, variant);
+                let stations = if site == 2 {
+                    castle_plan::landscape(&mut b, variant);
+                    let (halls, _) = castle_plan::build(&mut b, variant, &mut Default::default());
+                    let stations: Vec<_> = halls.iter().map(|hall| hall.center).collect();
+                    b.guardian_chamber(0, site, variant, &stations, halls.last().unwrap().doors);
+                    castle_plan::upper_works(&mut b, variant, &halls);
+                    stations
+                } else {
+                    build(&mut b, site, variant);
+                    rooms(site, variant).to_vec()
+                };
                 let solid = |x, y, z| {
                     !matches!(
                         b.zone.block(center + x, center + y, floor + z)[3] & 31,
@@ -958,19 +795,29 @@ mod tests {
                     }
                 }
                 if (site, variant) == (2, 1) {
-                    // Every inter-island link crosses the moat, with water and free
-                    // air beneath the central arch rather than a raised earth causeway.
+                    // The five quays face each other across real water, with an
+                    // air gap between the central vault stone and the waterline.
                     for pair in ISLAND_WARDS.windows(2) {
-                        let a = ISLANDS[pair[0].1];
-                        let c = ISLANDS[pair[1].0];
-                        let (x, y) = ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2);
-                        let z = line(a, c, x, y).1;
-                        assert_eq!(b.zone.block(center + x, center + y, floor - 1)[3] & 31, 2);
-                        assert!(!solid(x, y, z - 2));
-                        assert!(reached.contains(&[x, y, z]));
+                        let a = stations[pair[0].1];
+                        let c = stations[pair[1].0];
+                        let dx = (c[0] - a[0]).signum();
+                        let dy = (c[1] - a[1]).signum();
+                        let length = (c[0] - a[0]).abs().max((c[1] - a[1]).abs());
+                        let vaulted = (1..length).any(|i| {
+                            let (x, y) = (a[0] + dx * i, a[1] + dy * i);
+                            let water = b.zone.block(center + x, center + y, floor - 1)[3] & 31 == 2;
+                            water && (a[2]..=c[2]).any(|z| {
+                                reached.contains(&[x, y, z]) && !solid(x, y, z - 2)
+                            })
+                        });
+                        assert!(vaulted, "missing water span between wards {a:?} and {c:?}");
                     }
                 }
-                for &[x, y, z] in rooms(site, variant) {
+                if (site, variant) == (2, 2) {
+                    assert!(stations.windows(2).all(|w| w[0][2] < w[1][2]));
+                    assert!(stations.last().unwrap()[2] - stations[0][2] >= 25);
+                }
+                for &[x, y, z] in &stations {
                     for dx in [-6, 0, 6] {
                         for dy in [-5, 0, 7] {
                             assert!(

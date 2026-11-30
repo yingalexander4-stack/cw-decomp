@@ -65,9 +65,12 @@ impl Outskirts<'_> {
         }
     }
     fn grade(&mut self, x: i32, y: i32, z: i32, cap: Block) {
-        if !self.owns(x, y) {
-            return;
+        if self.owns(x, y) {
+            self.grade_column(x, y, z, cap);
         }
+    }
+
+    fn grade_column(&mut self, x: i32, y: i32, z: i32, cap: Block) {
         self.mark(x, y);
         let c = self.zone.column_mut(self.origin[0] + x, self.origin[1] + y);
         c.height = c.height.min(z);
@@ -149,6 +152,37 @@ impl Outskirts<'_> {
             }
         }
     }
+    /// The inner quarter is draped over its own leveled lots. Read its actual
+    /// threshold after the outer streets have been built, so the last district
+    /// road meets the signed gate even when the two surveys differed.
+    fn join_main_gate(&mut self, cap: Block) {
+        let [cx, cy] = self.origin;
+        if !self.zone.contains(cx, cy) {
+            return;
+        }
+        let gate_y = -self.core[1];
+        let outer_y = (gate_y - 20).max(-127);
+        let outer_z = super::terrain_surface(self.zone, cx, cy + outer_y);
+        let gate_z = super::terrain_surface(self.zone, cx, cy + gate_y);
+        // A large city can start seven blocks from the shard boundary. On a
+        // steep bank, take in the already paved inner gate lane as well so a
+        // riser cannot strand the player on the teleport marker mid-stair.
+        let inner_y = if (gate_z - outer_z).abs() > gate_y - outer_y {
+            gate_y + 14
+        } else {
+            gate_y
+        };
+        let inner_z = super::terrain_surface(self.zone, cx, cy + inner_y);
+        for y in outer_y + 1..inner_y {
+            let t = (y - outer_y) as f32 / (inner_y - outer_y) as f32;
+            let z = outer_z + ((inner_z - outer_z) as f32 * t).round() as i32;
+            let half_width = if y < gate_y { 4 } else { 3 };
+            for x in -half_width..=half_width {
+                self.grade_column(x, y, z, cap);
+            }
+        }
+    }
+
     /// Fit the last stretch of each fishing-village road between a level market
     /// landing and the real coast. A steep headland can require a turn along the
     /// rim; sea-facing roads end on low piers at the tide line.
@@ -476,6 +510,7 @@ pub(super) fn install(
         }
     }
     b.coast_roads(road);
+    b.join_main_gate(road);
     treasure::install_district(&mut b, d, world.seeds.seed());
     b.light_avenues();
     gate::record_outskirts(b.zone, (d.chapter, d.slot), b.marked, native_statics);

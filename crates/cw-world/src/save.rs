@@ -255,6 +255,7 @@ impl World {
             && let Err(error) = crate::campaign_dungeon::relocate_rooms(&db, self.seeds.seed())
                 .and_then(|()| crate::campaign_dungeon::relocate_landmark_rooms(&db, self.seeds.seed()))
                 .and_then(|()| crate::campaign_dungeon::relocate_surveyed_rooms(&db, self.seeds.seed()))
+                .and_then(|()| crate::campaign_dungeon::relocate_inland_sites(&db, self.seeds.seed()))
         {
             eprintln!("Could not migrate dungeon room progress: {error}");
         }
@@ -450,7 +451,18 @@ impl World {
                 }
             }
         }
-        crate::campaign_dungeon::treasure::load_site(zone, blob, self.seeds.seed());
+        // A formerly unoccupied destination may already have a native zone
+        // save. Its positional flags carry no information about the new loot.
+        let migrated = zone.campaign_site.as_ref().and_then(|geometry| {
+            let (chapter, slot) = geometry.site;
+            let site = chapter * 3 + slot;
+            if crate::campaign_dungeon::room_record(blob, site).is_some() {
+                None
+            } else {
+                self.saved_blob(&crate::campaign_dungeon::inland_site_key(site))
+            }
+        });
+        crate::campaign_dungeon::treasure::load_site(zone, migrated.as_deref().unwrap_or(blob), self.seeds.seed());
     }
 }
 

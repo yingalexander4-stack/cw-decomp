@@ -182,6 +182,8 @@ pub struct NetWorld {
     pending_travel: Option<DragonTravelRequest>,
     travel_reply: Option<DragonTravelReply>,
     pub remote_access: Option<cw_world::dungeon_access::DungeonAccess>,
+    /// A campaign reconnect restores this position once the server has supplied its gates.
+    pub pending_dungeon_resume: Option<[i64; 3]>,
     pub remote_campaign: Option<cw_world::campaign_progress::Progress>,
     /// Set by a successful join (0x0047040e..0x0047053d): the controller clears every loaded
     /// region's 64 mission cells (`region+0x14044`, 0x68 bytes each), sets `region+8`, and marks
@@ -444,6 +446,7 @@ pub fn resolve(host: &str) -> Option<SocketAddr> {
 pub fn apply_join(world: &mut NetWorld, new_id: i64) {
     world.remote_campaign = None;
     world.remote_access = None;
+    world.pending_dungeon_resume = None;
     world.campaign_server = false;
     world.dragon_travel_supported = false;
     world.travel_seed = None;
@@ -901,6 +904,13 @@ fn receive_seed<R: Read>(r: &mut R, shared: &NetShared) -> Result<(), ReceiveEnd
         w.interacts.push_front(Interact::expedition_with_dragon_travel());
     }
     let stock_terrain = !w.campaign_server;
+    // On a same-world reconnect no terrain reload is requested. A different
+    // world will supply its saved position when the zone thread installs it.
+    w.pending_dungeon_resume = if !stock_terrain && seed == w.world_seed && name == w.world_name && !w.stock_terrain {
+        w.entities.get(&w.local_player).map(crate::player::pos_of)
+    } else {
+        None
+    };
     if seed != w.world_seed || w.world_name != name || w.stock_terrain != stock_terrain {
         w.world_request = Some(WorldRequest { seed, name });
     }

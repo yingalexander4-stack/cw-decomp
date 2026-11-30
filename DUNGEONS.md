@@ -2,9 +2,15 @@
 
 Each seed draws one of four layouts at each of the three quest levels in every biome. That gives 18 main dungeons to explore per world and 72 authored layouts across seeds. Each entry below is a real place in the indicated seed. Its fantasy name appears when you discover it.
 
-Every main dungeon has a guardian from the moment its area loads. The map marks the guardian separately from the crossed swords at the entrance and shows how many more rooms you need to visit. In the eight entries marked **settlement**, several open approaches let you choose which defenders to fight. In the other 64, the guardian waits behind a sealed door. Explore roughly 70% of the ordinary rooms and defeat at least half of the ordinary enemies to open it. Speak to the innkeeper after completing all three landmarks to take on the separate biome boss.
+The map marks the guardian’s chamber separately from the crossed swords at the entrance. In the 64 non-settlement layouts, visit roughly 70% of the ordinary rooms and defeat at least half the sentries. The chamber then opens and its guardian and attendants appear. The map shows how many more rooms to visit. The eight settlements have a guardian in their central quarter from the first visit. A defeated guardian stays defeated when you return. Speak to the innkeeper after defeating all three guardians to take on the separate biome boss.
+
+In 43 of the 72 layouts, the terrain and architecture guide the approach from the entrance through the ordinary rooms. In the Grasslands castles, the gatehouse opens into a succession of fighting courts, halls and keep chambers. Elsewhere, look for a turn in a gallery, a boarding bridge or a doorway in a stockade. A fork can lead straight towards the guardian or into an optional wing. The remaining 29 layouts include the villages, Market City, the railway yard and open quarries.
+
+The four Grasslands castles have separate floor plans. The great hall in Ikoden measures 99 by 47 blocks. Garok’s bridges connect fortified quays, Asden’s stairs climb the hill from ward to ward, and Teroka’s cloister leads to the abbey church. Across the other biomes, long halls, round chambers and L-shaped rooms give different sightlines for taking on a patrol.
 
 The eight settlements now span twice their former width and length. The principal gate leads into the original central quarter. Follow the outer roads to working neighborhoods, and look for small watch patrols circulating around the four ward squares. More than half the defenders can be on the move at once.
+
+Every guided layout has a lamp-lit side passage to a treasure chest. The passage ends at the coffer beneath the biome’s crest. Return to the same junction to continue toward the guardian.
 
 Every landmark has one or two treasure chests, with a third in about one dungeon in twenty. Use **R** beside a chest to open it. Across many chests, equipment averages between ordinary enemy and guardian loot. Each chest has a 15% chance to match typical guardian gear, a 4% chance to beat it, and a 1% chance at a much stronger item. In tombs, storerooms and similar interiors, smash clay vases for coins. Some guardians also bring up to three ordinary defenders into their chamber.
 
@@ -14,9 +20,17 @@ As a living dragon, press **J** or choose **Escape → Dragon travel**. Each bio
 
 The seed chooses the layouts and their locations before generating the surrounding voxel terrain. The generator blends castle foundations into the adjoining hills, gives village courts local grades, and reserves water for anchored ships and working quays. Adjoining zones use the same survey wherever the landscape crosses a zone boundary.
 
+[Compare the Forest Fort’s west watchtower](media/forest-fort-watchtower.webp) and [follow the walking route from its gate to the chief](media/arudara-guardian-route.webp).
+
+[See Ikoden Castle’s riverbank, great hall and stables before and after](media/ikoden-castle-polish.webp)
+
+[Find the optional treasury off Ikoden’s herb court](media/ikoden-treasure-fork.webp)
+
+[See the four rebuilt Grasslands castles from above and inside](media/castle-wards.webp)
+
 [Compare six playtest sites before and after](media/dungeon-materials.webp)
 
-[Open the visual atlas of all 72 dungeons](media/biome-dungeons.webp)
+[Open the earlier visual atlas of all 72 dungeon layouts](media/biome-dungeons.webp)
 
 [See the Grand Bazaar, abbey organ, funerary barge and galleon gun deck up close](media/dungeon-highlights.webp)
 
@@ -32,10 +46,10 @@ The seed chooses the layouts and their locations before generating the surroundi
 | 5 | Timber Village · **settlement** | Pass timber yards and workers’ cottages on the way to the sawmill bridge and the goblin chief’s green. | `8` · Seria Timber Village |
 | 5 | Quarry Fort | Haul roads lead through open quarry cuts to fortified stores. | `0` · Damadar Quarry Fort |
 | 5 | Siege Works | Siege engines, campaign tents and timber stores occupy an orc military yard. | `2` · Krolan Siege Works |
-| 8 | Castle | A human stronghold with stone wards, towers and a walled inner keep. | `26879` · Ikoden Castle |
-| 8 | Bridge Castle | Five bridges cross the moat between six defended islands. | `0` · Garok Bridge Castle |
-| 8 | Hill Castle | A winding climb through successive wards ends at the hilltop keep. | `7` · Asden Hill Castle |
-| 8 | Abbey Keep | Cloister gardens and a fortified church sit between paired bell towers. | `1` · Teroka Abbey Keep |
+| 8 | Castle | A gatehouse opens onto a broad bailey, with a round ward, a long great hall and a fortified donjon. | `26879` · Ikoden Castle |
+| 8 | Bridge Castle | Wide stone-founded bridges cross the moat between fortified quays and the warden’s keep. | `0` · Garok Bridge Castle |
+| 8 | Hill Castle | Broad stairways climb between terraced wards to a pitched-roof hilltop keep. | `7` · Asden Hill Castle |
+| 8 | Abbey Keep | An enclosed cloister and a long church nave lead through the abbey to its twin belfries. | `1` · Teroka Abbey Keep |
 
 The Grasslands biome boss is level 10.
 
@@ -133,3 +147,13 @@ The Ocean biome boss is level 55.
 | 64 | Obsidian Cathedral | A paved processional aisle crosses beneath ribbed vaults and pointed stained-glass windows on the way to the fortified sanctuary. | `0` · Arumor Obsidian Cathedral |
 
 The Lavalands biome boss is level 68.
+
+## Check the generated dungeons
+
+Run the geometry tests against all 18 main dungeons in each seed from 0 through 100 and the reference seed 26879.
+
+```sh
+cargo test --release -p cw-server --test biome_campaign every_main_dungeon_in_the_seed_sweep -- --ignored --nocapture
+```
+
+For one world, prefix the command with `CW_AUDIT_SEEDS=26879`. The audit walks the actual terrain, checks the guardian chamber before and after unlocking, checks that each chest can be opened, traces the defenders’ patrols at their full body width, and reports structural pieces that appear to have lost their support. Settlement walks extend into the outlying districts.

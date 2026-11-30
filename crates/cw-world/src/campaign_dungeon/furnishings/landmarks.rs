@@ -663,7 +663,7 @@ pub(super) fn furnish(
     c: [i32; 3],
     r: [i32; 2],
     doors: [bool; 4],
-    clear: &[([i32; 3], [i32; 2])],
+    space: &FurnishingSpace,
 ) {
     let (lead, companion) = ROOMS[site][variant];
     for (i, form) in [lead, companion].into_iter().enumerate() {
@@ -671,7 +671,6 @@ pub(super) fn furnish(
         'found: for turn in 0..4 {
             let side = (site + variant + 2 * i + turn) % 4;
             let yaw = (side as i32 + 1) % 4;
-            let normal = r[side % 2];
             let tangent = r[1 - side % 2];
             let half = (object.size()[0] as i32) / 2;
             let end = tangent - half - 1;
@@ -679,13 +678,14 @@ pub(super) fn furnish(
                 .into_iter()
                 .chain((-end..=end).rev())
             {
-                if doors[side] && along.abs() < half + 4 {
+                if doors[side] && along.abs() < half + space.door_radius {
                     continue;
                 }
+                let normal = space.shape.wall_depth(r, side, along);
                 for depth in [2, 3, 4] {
                     let [dx, dy] = rot(along, -normal + depth, yaw);
                     let position = [c[0] + dx, c[1] + dy, c[2] + 1];
-                    if fits(b, position, object, yaw, clear) {
+                    if fits(b, position, object, yaw, space) {
                         install(b, position, object, yaw, site);
                         break 'found;
                     }

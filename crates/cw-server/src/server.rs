@@ -516,6 +516,7 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
     let n = world.zone(zx, zy).map_or(0, |z| z.spawns.len());
     let (day, time) = (world.day, world.time_of_day);
     let site = world.zone(zx, zy).and_then(|zone| zone.campaign_site.as_ref()).map(|geometry| geometry.site);
+    let mut guardian_ready = false;
     let mut party_here = false;
     let mut cleared = false;
     let mut chapter_active = false;
@@ -534,11 +535,11 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
         {
             retire_dragon_dungeons(world, entities, states);
         }
-        if chapter_active {
-            world.update_dungeon_access(chapter, slot, zx, zy, &visitors);
+        guardian_ready = if chapter_active {
+            world.update_dungeon_access(chapter, slot, zx, zy, &visitors)
         } else {
-            world.update_dragon_dungeon((chapter, slot), [zx,zy], &visitors);
-        }
+            world.update_dragon_dungeon((chapter, slot), [zx,zy], &visitors)
+        };
     }
     for k in 0..n {
         let Some(spawn) = world.zone(zx, zy).and_then(|z| z.spawns.get(k)) else { return };
@@ -546,12 +547,15 @@ pub fn spawn_creatures_with(world: &mut World, entities: &mut BTreeMap<i64, Enti
         if entities.contains_key(&id) { continue; }
         let authored = site.filter(|&home| cw_world::campaign_dungeon::actor_site(id) == Some(home));
         if let Some(home) = authored {
+            if cleared && cw_world::campaign_dungeon::boss_site(id).is_some() {
+                continue;
+            }
             let available = if chapter_active {
                 spawn.f38[1] == u32::MAX || (cleared && cw_world::campaign_dungeon::pottery::site(id).is_none())
             } else {
                 party_here && !world.dragon_dungeon_defeated(home, id)
             };
-            if !available {
+            if !available || (!guardian_ready && cw_world::campaign_dungeon::guardian_room_site(id).is_some()) {
                 continue;
             }
         }
@@ -663,7 +667,7 @@ fn register_spawn(world: &mut World, entities: &mut BTreeMap<i64, EntityData>,
     let mut cs = CreatureState::from_spawn(s);
     // 0x00535f1b: the spawn radius. Keep the spawn's own AI or build the default list.
     cs.extra.spawn_radius = s.radius;
-    cs.ai_root = cw_sim::behaviors_more::spawn_ai_behaviors(s.ai.as_ref(), &e, world.time_of_day);
+    cs.ai_root = cw_sim::behaviors_more::behaviors_for_spawn(s, &e, world.time_of_day);
     entities.insert(id, e);
     states.insert(id, cs);
     world.creature_ids.insert(id);

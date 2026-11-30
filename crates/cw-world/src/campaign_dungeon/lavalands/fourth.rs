@@ -286,6 +286,37 @@ fn candle_wheel(b: &mut Builder<'_>, y: i32) {
     b.emitter([0, y, level], 0xd, -0.45, 0.0);
 }
 
+/// Fit the nave and transept paving between the finished encounter halls.
+/// The crossing is a broad aisle on the same stepped foundation as the chapels.
+pub(in crate::campaign_dungeon) fn finish_aisles(
+    b: &mut Builder<'_>,
+    halls: &[super::super::halls::Hall],
+) {
+    for y in [-52, -36, -20] {
+        candle_wheel(b, y);
+    }
+    // Start inside the south gable: the last paving pass must not carve a
+    // second portal back to the outside of the church.
+    for y in -52i32..=77 {
+        for x in -78i32..=78 {
+            if x.abs() > 7 && (y - 28).abs() > 7 {
+                continue;
+            }
+            let in_hall = halls.iter().any(|h| {
+                (x - h.center[0]).abs() <= h.radii[0] + 1
+                    && (y - h.center[1]).abs() <= h.radii[1] + 1
+            });
+            if !in_hall {
+                let floor = pavement_level(x, y);
+                b.put(x, y, floor, paving(x, y));
+                for dz in 1..=7 {
+                    b.put(x, y, floor + dz, crate::zone::AIR_BLOCK);
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn cathedral(b: &mut Builder<'_>) {
     // The outcrop grading predates the walls; doing it afterwards used to
     // shear the roof and piers off the last bay of each transept.
@@ -372,8 +403,28 @@ pub(super) fn cathedral(b: &mut Builder<'_>) {
         }
     }
     route(b, [0, -118, 0], &CATHEDRAL, 6, Road::Causeway);
-    for y in [-52, -36, -20] {
-        candle_wheel(b, y);
+
+    // The clerestory stands on an enclosed nave and transepts. On a shallow
+    // bank, the gaps between bare piers used to admit a walker to the choir
+    // behind the early chapels. Build the lower wall before the encounter rooms
+    // and their actual doorways are cut into the basilica.
+    let inside = |x: i32, y: i32| {
+        x.abs() <= 19 && (-53..=87).contains(&y)
+            || (-81..=83).contains(&x) && (9..=47).contains(&y)
+    };
+    for y in -53..=87 {
+        for x in -81..=83 {
+            if !inside(x, y)
+                || [[1, 0], [-1, 0], [0, 1], [0, -1]].into_iter()
+                    .all(|[dx, dy]| inside(x + dx, y + dy))
+            {
+                continue;
+            }
+            let floor = pavement_level(x, y);
+            b.slab([x, y, 0], [x, y, floor + 7], Finish::Obsidian.apply(BASALT));
+            b.put(x, y, floor + 2, Finish::Ashlar.apply(IRON));
+            b.put(x, y, floor + 8, Finish::Ashlar.apply(BASALT));
+        }
     }
 }
 

@@ -108,25 +108,91 @@ fn open_approach(zone: &Zone, feet: [i32; 3]) -> bool {
     })
 }
 
+/// A yard may have a locked shed, a fence or a stack of furniture beside its
+/// combat floor. Verify that the proposed coffer leaves its interaction tile
+/// connected to at least one of the room's actual defender positions.
+fn village_bay_connected(
+    zone: &Zone,
+    room: usize,
+    hall: RoomBounds,
+    approach: [i32; 3],
+    chest: [i32; 2],
+) -> bool {
+    use std::collections::{HashSet, VecDeque};
+    let ([cx, cy, cz], [rx, ry]) = hall;
+    let guards: HashSet<_> = zone
+        .spawns
+        .iter()
+        .filter(|s| {
+            super::room_of(s.id()) == Some(room) && super::village_district(s.id()).is_none()
+        })
+        .map(|s| [s.x, s.y, s.z].map(|v| (v >> 16) as i32))
+        .collect();
+    let mut queue = VecDeque::from([approach]);
+    let mut seen = HashSet::from([approach]);
+    while let Some([x, y, z]) = queue.pop_front() {
+        if guards.contains(&[x, y, z]) {
+            return true;
+        }
+        for [dx, dy] in [[1, 0], [-1, 0], [0, 1], [0, -1]] {
+            let (xx, yy) = (x + dx, y + dy);
+            if (xx - cx).abs() > rx
+                || (yy - cy).abs() > ry
+                || ((xx - chest[0]).abs() <= 1 && (yy - chest[1]).abs() <= 1)
+            {
+                continue;
+            }
+            for h in [z, z + 1, z - 1] {
+                let feet = [xx, yy, h];
+                if (h - cz - 1).abs() > 5
+                    || seen.contains(&feet)
+                    || !furnishings::zone_fits(zone, feet, [1., 1., 3.], 0)
+                {
+                    continue;
+                }
+                if (h <= z || zone.block(x, y, h + 2)[3] & 31 == 0)
+                    && (h >= z || zone.block(xx, yy, z + 2)[3] & 31 == 0)
+                {
+                    seen.insert(feet);
+                    queue.push_back(feet);
+                }
+            }
+        }
+    }
+    false
+}
+
 fn find_bay(
     b: &Builder<'_>,
-    room: RoomBounds,
+    room_index: usize,
     halls: &[RoomBounds],
     start_side: i32,
 ) -> Option<([i32; 3], i32)> {
-    let ([cx, cy, ground], [rx, ry]) = room;
+    let ([cx, cy, ground], radii @ [rx, ry]) = halls[room_index];
+    let geometry = b.zone.campaign_site.as_ref()?;
+    let shape = geometry.shape(room_index);
+    let clearance = geometry.loot_axis_clearance();
+    // Keep each cache on its playable floor. Empty space beneath a quay or a
+    // stair landing can otherwise look like a valid bay from inside its foundation.
+    let floor_offsets: &[i32] = if (geometry.site, geometry.variant) == ((1, 0), 2) {
+        &[0, 1, -1, 2, -2, 3, -3, 4, -4]
+    } else {
+        &[0, 1, -1]
+    };
     // Search from the rim toward the fighting floor, avoiding door axes. The
     // inward neighbour supplies a standing position from which to open the lid.
     for side in (0..4).map(|i| (i + start_side) % 4) {
         let (nx, ny) = [(0, 1), (1, 0), (0, -1), (-1, 0)][side as usize];
-        let (outer, along) = if nx == 0 { (ry, rx) } else { (rx, ry) };
+        let along = if nx == 0 { rx } else { ry };
         for depth in 2..=4 {
-            for t in (6..=along - 2).flat_map(|i| [i, -i]) {
+            for t in (clearance..=along - 2).flat_map(|i| [i, -i]) {
+                let face = [1, 0, 3, 2][side as usize];
+                let outer = shape.wall_depth(radii, face, -t);
                 let (x, y) = (
                     cx + nx * (outer - depth) + ny * t,
                     cy + ny * (outer - depth) - nx * t,
                 );
-                for dz in [0, 1, -1, 2, -2, 3, -3, 4, -4] {
+                for &dz in floor_offsets {
                     let z = ground + dz;
                     if halls.iter().any(|&([hx, hy, hz], _)| {
                         (hx - x).abs() <= 15 && (hy - y).abs() <= 14 && (hz - z).abs() < 6
@@ -145,7 +211,9 @@ fn find_bay(
                         (s.x / 65536 - i64::from(x)).abs() <= 2
                             && (s.y / 65536 - i64::from(y)).abs() <= 2
                             && (s.z / 65536 - i64::from(z + 1)).abs() <= 3
-                    }) {
+                    }) && (!geometry.village || village_bay_connected(
+                        b.zone, room_index, halls[room_index], [x - nx * 2, y - ny * 2, z + 1], [x, y],
+                    )) {
                         return Some((pos, side));
                     }
                 }
@@ -196,8 +264,24 @@ pub(super) fn install(b: &mut Builder<'_>, seed: i32, dungeon: Dungeon) {
         count(seed, dungeon.chapter, dungeon.slot)
     };
     let mut placed = 0;
+    if let Some(branch) = geom.treasure_branch {
+        let [x, y, z] = branch.chest;
+        let rotation = match (x - branch.mouth[0], y - branch.mouth[1]) {
+            (0, dy) if dy > 0 => 0,
+            (dx, 0) if dx > 0 => 1,
+            (0, _) => 2,
+            _ => 3,
+        };
+        b.zone.statics.push(chest(
+            dungeon, site_seed, 0, [x, y, z + 1], rotation,
+        ));
+        placed = 1;
+        if placed == target {
+            return;
+        }
+    }
     for room in order {
-        let Some(([x, y, feet], rotation)) = find_bay(b, halls[room], &halls, rng.rand() % 4)
+        let Some(([x, y, feet], rotation)) = find_bay(b, room, &halls, rng.rand() % 4)
         else {
             continue;
         };
@@ -297,15 +381,17 @@ pub(crate) fn save_site(zone: &Zone, out: &mut Vec<u8>) {
     out.extend_from_slice(FOOTER);
 }
 
+pub(super) fn loot_trailer(prefix: &[u8], site: usize) -> Option<&[u8]> {
+    let record = prefix.get(prefix.len().checked_sub(6 + FOOTER.len())?..)?;
+    (usize::from(record[0]) == site && record.ends_with(FOOTER)).then_some(record)
+}
+
 pub(crate) fn load_site(zone: &mut Zone, blob: &[u8], seed: i32) {
     let Some(site) = zone_site(zone) else { return };
     // A village shard may hold a chest but no guards, and thus no roster.
     let data = super::room_record(blob, site)
         .map_or(blob, |(roster, _)| &blob[..blob.len() - roster.len()]);
-    let record = data
-        .strip_suffix(FOOTER)
-        .and_then(|prefix| prefix.get(prefix.len().checked_sub(6)?..))
-        .filter(|rec| usize::from(rec[0]) == site);
+    let record = loot_trailer(data, site);
     let claimed = record.map_or(0, |rec| rec[1]);
     for s in &mut zone.statics {
         if let Some(i) = ordinal(s) {
