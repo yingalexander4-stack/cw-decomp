@@ -60,19 +60,19 @@ impl Rig<'_, '_> {
         let stride = if rush { 1. } else { (walk.blend * 5.).min(1.) };
         let gait = if rush { self.ms as f32 * 0.027 } else { walk.phase };
         let lower = match self.step {
-            Paw => self.ramp(0, 700),
+            Paw => self.ramp(0, 350),
             Rush => 1.,
             Dazed => 1. - self.ramp(1800, 2300),
-            Butt => self.arc(0, 480, fight::KICK),
+            Butt => self.arc(0, 240, fight::KICK),
             _ => 0.,
         };
         let kick = if self.step == Buck {
-            self.arc(420, fight::KICK, 930)
+            self.arc(210, fight::KICK, fight::KICK + 210)
         } else {
             0.
         };
         let toss = if self.step == Butt {
-            self.arc(500, fight::KICK, 930)
+            self.arc(250, fight::KICK, fight::KICK + 210)
         } else {
             0.
         };
@@ -119,7 +119,7 @@ impl Rig<'_, '_> {
             let h = 0.78
                 + (self.clock * 16. + j as f32).sin() * 0.15
                 + if self.step == Blaze {
-                    0.85 * self.arc(0, 960, 1250)
+                    0.85 * self.arc(0, fight::IGNITE - 50, fight::IGNITE + 180)
                 } else {
                     0.
                 };
@@ -135,13 +135,13 @@ impl Rig<'_, '_> {
         let fold = match self.step {
             Fold => self.ramp(0, fight::DIVE),
             Dive => 1.,
-            Flutter => 1. - self.ramp(0, 400),
-            Fan => self.arc(0, 460, fight::FAN),
+            Flutter => 1. - self.ramp(0, 200),
+            Fan => self.arc(0, 230, fight::FAN),
             Rest => 0.35 * self.arc(0, 430, 1300),
             _ => 0.,
         };
         let spread = if self.step == Curtains {
-            self.arc(0, 900, fight::WINGS + 200)
+            self.arc(0, 450, fight::WINGS + 200)
         } else {
             0.
         };
@@ -187,14 +187,14 @@ impl Rig<'_, '_> {
         };
         let jump = if self.step == Jump { 1. } else { 0. };
         let puff = match self.step {
-            Tongue => self.arc(0, 550, fight::LICK),
-            Spit => self.arc(0, 370, 650),
+            Tongue => self.arc(0, 275, fight::LICK),
+            Spit => self.arc(0, 185, 325),
             _ => 0.12 * (self.clock * 4.).sin() + 0.15,
         };
         let mouth = match self.step {
-            Tongue => self.ramp(300, 650) - self.ramp(fight::LICK + 260, fight::LICK + 460),
-            Snap => self.arc(0, 520, fight::BITE),
-            Spit => self.arc(140, 480, 990),
+            Tongue => self.ramp(150, 325) - self.ramp(fight::LICK + 260, fight::LICK + 460),
+            Snap => self.arc(0, 260, fight::BITE),
+            Spit => self.arc(70, 240, 495),
             _ => 0.,
         };
         let body = self.root
@@ -213,7 +213,7 @@ impl Rig<'_, '_> {
                 * at(-9.5, 0., -6.),
         );
         if self.step == Tongue {
-            let flick = self.ramp(fight::LICK - 180, fight::LICK) - self.ramp(fight::LICK + 60, fight::LICK + 410);
+            let flick = self.ramp(fight::LICK - 90, fight::LICK) - self.ramp(fight::LICK + 60, fight::LICK + 410);
             if flick > 0.01 {
                 let len = (self.reach.min(12.) / UNIT - 8.).max(1.) * flick;
                 self.draw(
@@ -246,14 +246,14 @@ impl Rig<'_, '_> {
     }
     fn bell(&mut self) {
         let sway = match self.step {
-            Chime => self.arc(0, 630, fight::RING) * 26. - self.arc(630, fight::RING, 1480) * 25.,
+            Chime => self.arc(0, 315, fight::RING) * 26. - self.arc(315, fight::RING, fight::RING + 640) * 25.,
             Echo => (self.ms as f32 * 0.013).sin() * 27. * (1. - self.ramp(500, 1070)),
             Dazed => 17. * (1. - self.ramp(1700, 2280)),
             _ => 0.,
         };
-        let channel = if self.step == Channel { self.ramp(0, 220) } else { 0. };
+        let channel = if self.step == Channel { self.ramp(0, 110) } else { 0. };
         let crush = if self.step == Crush {
-            self.arc(0, 900, fight::CRUSH)
+            self.arc(0, 450, fight::CRUSH)
         } else {
             0.
         };
@@ -272,15 +272,15 @@ impl Rig<'_, '_> {
         for side in [-1., 1.] {
             let left = side > 0.;
             let active = (self.step == Left && left) || (self.step == Right && !left);
-            let hit = if left { fight::PUNCH } else { fight::PUNCH - 210 };
-            let arc = if active { self.arc(0, hit - 180, hit) } else { 0. };
+            let hit = if left { fight::PUNCH } else { fight::SECOND_PUNCH };
+            let arc = if active { self.arc(0, hit - 90, hit) } else { 0. };
             let travel = if active {
-                self.ramp(hit - 280, hit) - self.ramp(hit + 80, hit + 320)
+                self.ramp(hit - 140, hit) - self.ramp(hit + 80, hit + 320)
             } else {
                 0.
             };
             let smash = if self.step == Crush {
-                self.ramp(fight::CRUSH - 200, fight::CRUSH)
+                self.ramp(fight::CRUSH - 100, fight::CRUSH)
             } else {
                 0.
             };

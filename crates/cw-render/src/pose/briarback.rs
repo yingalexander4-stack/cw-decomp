@@ -38,28 +38,28 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs) -> Pose {
     };
     let (step, lift) = gait.sin_cos();
     let compress = match phase {
-        Lob => ramp(0, 360) - ramp(360, fight::RELEASE),
+        Lob => ramp(0, 180) - ramp(180, fight::RELEASE),
         Rest => 1. - ramp(fight::REST - 440, fight::REST),
         _ => 0.,
     };
     let recoil = if phase == Lob {
-        ramp(360, fight::RELEASE) - ramp(fight::RELEASE, 950)
+        ramp(180, fight::RELEASE) - ramp(fight::RELEASE, 475)
     } else {
         0.
     };
     let (rear, drop) = if phase == Thump {
         (
-            ramp(0, 940) - ramp(fight::SLAM - 180, fight::SLAM),
-            ramp(fight::SLAM - 160, fight::SLAM),
+            ramp(0, 470) - ramp(fight::SLAM - 90, fight::SLAM),
+            ramp(fight::SLAM - 80, fight::SLAM),
         )
     } else {
         (0., 0.)
     };
     let sweep_hit = if phase == Left { fight::FIRST } else { fight::SECOND };
     let (cock, snap) = if matches!(phase, Left | Right) {
-        let impact = ramp(sweep_hit - 170, sweep_hit + 20);
+        let impact = ramp(sweep_hit - 85, sweep_hit + 20);
         (
-            ramp(0, sweep_hit - 190) - impact,
+            ramp(0, sweep_hit - 95) - impact,
             impact - ramp(sweep_hit + 40, sweep_hit + 280),
         )
     } else {
@@ -95,7 +95,7 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs) -> Pose {
     let stump = body * at(0., -2.4 - 1.8 * recoil, 4.) * pitch(14. * compress - 13. * recoil);
     draw(Slot::BackItem, Part::Stump, stump * at(-10.5, -9.5, 0.));
     let fruit = match phase {
-        Lob => 1. - ramp(fight::RELEASE - 90, fight::RELEASE),
+        Lob => 1. - ramp(fight::RELEASE - 45, fight::RELEASE),
         Left | Right | Scuttle | Thump => 0.,
         Rest => ramp(350, 1450),
         _ => 1.,

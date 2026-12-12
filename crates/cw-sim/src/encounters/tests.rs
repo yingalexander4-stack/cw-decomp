@@ -488,8 +488,13 @@ fn briarback_runs_the_full_sequence_and_reloads() {
 fn bombs_detonate_once_and_disappear() {
     let mut b = Arena::new();
     b.start("briarback");
-    for _ in 0..36 {
+    for _ in 0..20 {
+        b.out.particles.clear();
         b.tick();
+        let (phase, ms) = briarback::motion(&b.a[&-1]);
+        if phase == briarback::Phase::Lob && ms < briarback::RELEASE {
+            assert!(b.out.particles.is_empty());
+        }
     }
     let Action::Briar(f) = &b.s[&-1].encounter.action else {
         panic!()
@@ -497,7 +502,7 @@ fn bombs_detonate_once_and_disappear() {
     assert_eq!(f.seeds.len(), 3);
     let hp = f32_at(&b.a[&1].0, 0x15c);
     w64(&mut b.a.get_mut(&1).unwrap().0, 8, fix(104.5));
-    for _ in 0..49 {
+    for _ in 0..25 {
         b.tick();
     }
     let Action::Briar(f) = &b.s[&-1].encounter.action else {
@@ -558,6 +563,27 @@ impl Arena {
         let e = self.a.get_mut(&1).unwrap();
         let v = i64_at(&e.0, axis * 8);
         w64(&mut e.0, axis * 8, v + fix(x));
+    }
+}
+
+#[test]
+fn opening_windups_have_no_particle_markers() {
+    use duels::Move::*;
+    for (arg, opening, delay) in [
+        ("9", Paw, 525),
+        ("10", Fan, 380),
+        ("11", Tongue, 425),
+        ("12", Left, 460),
+    ] {
+        let mut b = Arena::new();
+        b.start(arg);
+        b.wait_for(opening);
+        b.out.particles.clear();
+        for _ in 0..(delay - 1) / 20 {
+            b.tick();
+            assert_eq!(b.stage(), opening);
+            assert!(b.out.particles.is_empty(), "{opening:?}");
+        }
     }
 }
 
@@ -662,12 +688,15 @@ fn miregulp_pulls_into_bite_and_respects_a_roll() {
         b.wait_for(Tongue);
         let hp = b.hp();
         wi32(&mut b.a.get_mut(&1).unwrap().0, 0x118, roll);
-        for _ in 0..45 {
+        // The 425 ms lash first connects on tick 22 of the 20 ms simulation.
+        for _ in 0..21 {
             b.tick();
+            assert_eq!(b.hp(), hp);
         }
+        b.tick();
         assert_eq!(b.hp() < hp, roll == 0);
         if roll == 0 {
-            for _ in 0..23 {
+            for _ in 0..24 {
                 move_creature(&mut b.world, &mut b.a, &mut b.s, 1, 20, &mut b.out);
                 b.tick();
             }

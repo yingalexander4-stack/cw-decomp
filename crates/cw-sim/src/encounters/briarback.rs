@@ -6,11 +6,11 @@ const GREEN: [f32; 4] = [0.45, 1., 0.12, 1.];
 const SEED_RADIUS: f32 = 1.75;
 const REACH: f32 = 4.5;
 const OUTER: f32 = 7.;
-pub const RELEASE: i32 = 540;
-pub const LAND: i32 = 1480;
-pub const FIRST: i32 = 640;
-pub const SECOND: i32 = 940;
-pub const SLAM: i32 = 1280;
+pub const RELEASE: i32 = 270;
+pub const LAND: i32 = 740;
+pub const FIRST: i32 = 320;
+pub const SECOND: i32 = 470;
+pub const SLAM: i32 = 640;
 pub const REST: i32 = 1900;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,8 +83,8 @@ fn ground(world: &World, point: Pos) -> Option<Pos> {
     None
 }
 fn bomb_targets(world: &World, source: Pos, target: Pos, dir: Dir) -> Vec<Pos> {
-    // The centre seed lands at the position marked at takeoff. The other two
-    // go wide and slightly beyond it, leaving gaps between the impact circles.
+    // The centre seed lands at the position chosen at takeoff. The other two
+    // go wide and slightly beyond it, leaving gaps between the blasts.
     [0., -3.8, 3.8]
         .into_iter()
         .filter_map(|side: f32| {
@@ -138,10 +138,6 @@ pub(super) fn act(
         ec.action = Action::Briar(f);
         return false;
     }
-    let pulse = ec.pulse == 0;
-    if pulse {
-        ec.pulse = 110;
-    }
     let before = f.ms;
     f.ms += dt;
     let ms = f.ms;
@@ -157,7 +153,6 @@ pub(super) fn act(
             f.seeds = bomb_targets(world, p, player, aim);
             steer(e, aim, [0.; 3]);
             f.enter(Lob, aim);
-            ec.pulse = 0;
         }
         Lob => {
             if before < RELEASE && ms >= RELEASE {
@@ -165,9 +160,6 @@ pub(super) fn act(
             }
             let t = ((ms - RELEASE) as f32 / (LAND - RELEASE) as f32).clamp(0., 1.);
             for &seed in &f.seeds {
-                if pulse {
-                    circle(out, seed, SEED_RADIUS, 11, AMBER);
-                }
                 if ms >= RELEASE && ms < LAND {
                     let orb = above(between(above(base, 3.), seed, t), 10. * t * (1. - t));
                     mote(out, orb, AMBER, 0.38);
@@ -201,12 +193,6 @@ pub(super) fn act(
         }
         Left | Right => {
             let hit = if f.phase == Left { FIRST } else { SECOND };
-            if ms < hit && pulse {
-                for j in -5..=5 {
-                    let d = rotate_z(j as f32 * 13., f.aim);
-                    mote(out, above(add3(base, fix3(d.map(|v| v * REACH))), 0.25), RED, 0.17);
-                }
-            }
             if before < hit && ms >= hit {
                 out.sounds.push(sound_at(
                     pos_blocks(p),
@@ -228,10 +214,6 @@ pub(super) fn act(
             }
         }
         Thump => {
-            if ms < SLAM && pulse {
-                circle(out, base, OUTER, 36, AMBER);
-                circle(out, base, OUTER * ms as f32 / SLAM as f32, 22, AMBER);
-            }
             if before < SLAM && ms >= SLAM {
                 out.sounds.push(sound_at(pos_blocks(p), 0x0c, 0.68, 1.));
                 for j in 0..20 {

@@ -81,11 +81,11 @@ pub fn fight(
         "7" | "orcs" => (&[11, 12, 11], "Orcs - standard group."),
         "8" | "briarback" => (
             &[BRIARBACK],
-            "Briarback - avoid seed bombs. Jump the slam or leave the circle!",
+            "Briarback - avoid seed bombs. Jump the slam or get out of reach!",
         ),
         "9" | "cinderhorn" => (
             &[CINDERHORN],
-            "Cinderhorn - sidestep the charge. Its hoofprints ignite.",
+            "Cinderhorn - sidestep the charge. The charge path ignites.",
         ),
         "10" | "glasswing" => (&[GLASSWING], "Glasswing - slip between the wings, then dodge the dive."),
         "11" | "miregulp" => (&[MIREGULP], "Miregulp - sidestep the tongue. Watch where it lands."),

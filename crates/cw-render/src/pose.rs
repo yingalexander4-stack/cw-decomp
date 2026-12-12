@@ -4215,10 +4215,10 @@ mod tests {
         let mut models = Vec::new();
         install_models(&mut models);
         for (ty, phase, ms) in [
-            (CINDERHORN, Paw, 900),
-            (GLASSWING, Fold, 820),
-            (MIREGULP, Tongue, 850),
-            (BELLWARDEN, Left, 920),
+            (CINDERHORN, Paw, 450),
+            (GLASSWING, Fold, 410),
+            (MIREGULP, Tongue, 425),
+            (BELLWARDEN, Left, 460),
         ] {
             let mut e = cw_net::EntityData::new_creature();
             wi(&mut e, off::TYPE, ty);
@@ -4253,7 +4253,7 @@ mod tests {
         let idle = sample(Seek, 0);
         // Keep the eye boxes above the shell and their faces in front of the
         // stump, including at maximum compression and recoil.
-        for (phase, end) in [(Lob, 1480), (Left, 920), (Right, 1220), (Thump, 1500), (Rest, 1900), (Scuttle, 2300)] {
+        for (phase, end) in [(Lob, 980), (Left, 600), (Right, 750), (Thump, 860), (Rest, 1900), (Scuttle, 2300)] {
             for t in (0..=end).step_by(40) {
                 let pose = sample(phase, t);
                 let shell = part(&pose, PartSlot::Body).matrix.inverse();
@@ -4287,8 +4287,8 @@ mod tests {
         let z = |p: &Pose, slot| part(p, slot).matrix.w_axis.z;
         let walk = sample(Scuttle, 0);
         assert!((z(&walk, PartSlot::FootLeft) - z(&walk, PartSlot::FootRight)).abs() > 0.2);
-        assert!(z(&sample(Left, 420), PartSlot::HandLeft) > z(&sample(Right, 420), PartSlot::HandLeft));
-        assert!(z(&sample(Thump, 1000), PartSlot::HandRight) > z(&sample(Thump, 1300), PartSlot::HandRight) + 0.7);
+        assert!(z(&sample(Left, 210), PartSlot::HandLeft) > z(&sample(Right, 210), PartSlot::HandLeft));
+        assert!(z(&sample(Thump, 500), PartSlot::HandRight) > z(&sample(Thump, 660), PartSlot::HandRight) + 0.7);
     }
 
     #[test]
