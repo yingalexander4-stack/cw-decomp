@@ -60,6 +60,10 @@ Press **Enter**, type a command and press **Enter** again. Use a regular charact
 | `/fight 6` | Human soldiers with their original AI. |
 | `/fight 7` | Orcs with their original AI. |
 | `/fight 8` | Briarback, a forest crab with a hollow tree stump for a shell. Also available through `/fight briarback`. |
+| `/fight 9` | Cinderhorn. Bait a charge into a wall to stun the ram. In the open, watch for a rear kick or headbutt, then get clear of the burning trail. |
+| `/fight 10` | Glasswing. Weave through three crystal shards. Stand between the violet lanes, then leave the gap when the moth folds its wings to dive. |
+| `/fight 11` | Miregulp. Sidestep the pink tongue. Up close the frog bites, at range it spits. Leave the green circle before it lands. |
+| `/fight 12` | Bellwarden. Move twice to dodge the fists and cross the expanding ring. Hit the bell during its 1.4-second turquoise glow to interrupt the echo and stun it. |
 | `/fight clear` | Remove the current practice group and its active shots. |
 
 You can switch straight to another group or repeat a command. The new enemies match your level.
@@ -75,14 +79,12 @@ For the focused checks, run `cargo test -p cw-sim --lib encounters::`.
 
 ### Briarback
 
-This encounter is exclusive to practice while the fight is being tuned. Try it on open, level ground.
+Fights 8–12 are exclusive to practice while they are being tuned. Try them on open, level ground.
+You can also use `/fight` followed by the creature's name in lowercase.
 
-1. **Seed volley.** The three fruits on the stump mark their landing spots in amber. Move as soon as the circles appear.
+1. **Seed bombs.** The three fruits on the stump fly towards the amber circles. Each explodes on impact. The landing spots are safe again immediately afterwards.
 2. **Pincers.** Briarback scuttles in, winds up and sweeps. The second claw aims again and takes longer to snap. Back away after the first swipe to skip the second.
-3. **Recall.** The seeds roll back along the green lines. Lead Briarback to one side of the planted seeds to open a safe flank. Dodge across the paths or jump over the seeds.
-4. **Stump slam.** If you're still nearby, both claws rise. Step inside the smaller amber circle or outside the larger one before the impact. The crab then slumps for 1.9 seconds.
-
-Try the same fight again, this time changing where you stand when the volley starts. That changes the return paths later in the fight.
+3. **Stump Slam.** When both claws rise, jump just before they land or leave the seven-block radius. The whole circle takes the hit, even during a roll. The crab then slumps for 1.9 seconds while the fruit grows back.
 
 ## Future goals
 

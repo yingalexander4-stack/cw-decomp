@@ -215,7 +215,18 @@ pub(super) fn cast(
                         && delta[0].hypot(delta[1]) <= RADIUS
                         && delta[2].abs() < 2.
                 }) {
-                    strike(world, actors, states, id, victim, direction(d), 12., true, out, dirty);
+                    strike(
+                        world,
+                        actors,
+                        states,
+                        id,
+                        victim,
+                        direction(d),
+                        12.,
+                        Impact::Magic,
+                        out,
+                        dirty,
+                    );
                 }
                 ec.action = Action::Recover(1150);
             } else {

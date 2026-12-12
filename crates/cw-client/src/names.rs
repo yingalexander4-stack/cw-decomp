@@ -680,6 +680,7 @@ pub fn item_name(db: Option<&TextDb>, item: &[u8]) -> String {
 /// text and the pet frame's class line.
 pub fn creature_singular(db: Option<&TextDb>, t: i32) -> String {
     if t == cw_world::briarback::ENTITY { return "Briarback".into(); }
+    if let Some(species) = cw_world::challengers::species(t) { return species.name.into(); }
     db.map_or_else(String::new, |db| form(db, creature_type_key(t), "singular"))
 }
 

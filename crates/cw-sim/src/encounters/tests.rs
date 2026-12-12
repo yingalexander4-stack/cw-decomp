@@ -98,6 +98,10 @@ fn practice_replaces_only_its_own_mobs_and_stays_local() {
         ("6", 3),
         ("7", 3),
         ("8", 1),
+        ("9", 1),
+        ("10", 1),
+        ("11", 1),
+        ("12", 1),
         ("clear", 0),
     ] {
         b.start(arg);
@@ -444,7 +448,7 @@ fn natural_undead_pair_recruits_a_full_retinue_once() {
 }
 
 #[test]
-fn briarback_runs_the_full_sequence_and_replants() {
+fn briarback_runs_the_full_sequence_and_reloads() {
     use briarback::Phase::*;
     let mut b = Arena::new();
     b.start("8");
@@ -469,10 +473,10 @@ fn briarback_runs_the_full_sequence_and_replants() {
     }
     assert_eq!(
         phases,
-        [Seek, Lob, Scuttle, Left, Right, Recall, Thump, Rest, Seek, Lob],
+        [Seek, Lob, Scuttle, Left, Right, Thump, Rest, Seek, Lob],
         "{hits:?}"
     );
-    assert_eq!(hits.iter().filter(|&&p| p == Recall).count(), 1, "{hits:?}");
+    assert!(hits.contains(&Thump));
     assert!(
         hits.contains(&Lob) && hits.contains(&Left) && hits.contains(&Right),
         "{hits:?}"
@@ -481,40 +485,201 @@ fn briarback_runs_the_full_sequence_and_replants() {
 }
 
 #[test]
-fn briarback_seeds_commit_and_stun_cancels_the_return() {
-    use briarback::Phase::*;
+fn bombs_detonate_once_and_disappear() {
     let mut b = Arena::new();
     b.start("briarback");
-    for _ in 0..34 {
+    for _ in 0..36 {
         b.tick();
     }
     let Action::Briar(f) = &b.s[&-1].encounter.action else {
         panic!()
     };
     assert_eq!(f.seeds.len(), 3);
-    let seeds = f.seeds.clone();
     let hp = f32_at(&b.a[&1].0, 0x15c);
     w64(&mut b.a.get_mut(&1).unwrap().0, 8, fix(104.5));
-    for _ in 0..52 {
+    for _ in 0..49 {
         b.tick();
     }
-    assert_eq!(hp, f32_at(&b.a[&1].0, 0x15c));
-    for _ in 0..240 {
-        if briarback::motion(&b.a[&-1]).0 == Recall {
-            break;
-        }
-        b.tick();
-    }
-    assert_eq!(briarback::motion(&b.a[&-1]).0, Recall);
     let Action::Briar(f) = &b.s[&-1].encounter.action else {
         panic!()
     };
-    assert_eq!(f.seeds, seeds);
-    wi32(&mut b.a.get_mut(&-1).unwrap().0, 0x11c, 2400);
-    let hp = f32_at(&b.a[&1].0, 0x15c);
-    for _ in 0..110 {
-        b.tick();
-    }
+    assert!(f.seeds.is_empty());
     assert_eq!(hp, f32_at(&b.a[&1].0, 0x15c));
-    assert!(matches!(b.s[&-1].encounter.action, Action::Idle));
+}
+
+#[test]
+fn slam_catches_grounded_rolls_but_spares_jumps_and_out_of_range_targets() {
+    for (distance, grounded, roll, expected) in [
+        (2., 1, 0, true),
+        (5., 1, 480, true),
+        (5., 0, 0, false),
+        (7.5, 1, 0, false),
+    ] {
+        let mut b = Arena::new();
+        b.start("8");
+        for _ in 0..450 {
+            b.tick();
+            if briarback::motion(&b.a[&-1]).0 == briarback::Phase::Thump {
+                break;
+            }
+        }
+        assert_eq!(briarback::motion(&b.a[&-1]).0, briarback::Phase::Thump);
+        let at = pos_of(&b.a[&-1]);
+        let hero = b.a.get_mut(&1).unwrap();
+        w64(&mut hero.0, 0, at[0] + fix(distance));
+        w64(&mut hero.0, 8, at[1]);
+        w32(&mut hero.0, 0x4c, grounded);
+        wi32(&mut hero.0, 0x118, roll);
+        let hp = f32_at(&hero.0, 0x15c);
+        for _ in 0..70 {
+            b.tick();
+        }
+        assert_eq!(hp > f32_at(&b.a[&1].0, 0x15c), expected, "{distance} {grounded} {roll}");
+    }
+}
+
+impl Arena {
+    fn stage(&self) -> duels::Move {
+        duels::motion(&self.a[&-1]).0
+    }
+    fn wait_for(&mut self, phase: duels::Move) {
+        for _ in 0..560 {
+            self.tick();
+            if self.stage() == phase {
+                return;
+            }
+        }
+        panic!("expected {phase:?}, saw {:?}", self.stage());
+    }
+    fn hp(&self) -> f32 {
+        f32_at(&self.a[&1].0, 0x15c)
+    }
+    fn offset_player(&mut self, axis: usize, x: f32) {
+        let e = self.a.get_mut(&1).unwrap();
+        let v = i64_at(&e.0, axis * 8);
+        w64(&mut e.0, axis * 8, v + fix(x));
+    }
+}
+
+#[test]
+fn challengers_run_repeatable_fights() {
+    use duels::Move::*;
+    for (arg, expected) in [
+        ("9", vec![Paw, Rush, Buck, Blaze, Rest]),
+        ("10", vec![Fan, Curtains, Fold, Dive, Flutter, Rest]),
+        ("11", vec![Tongue, Spit, Crouch, Jump, Rest]),
+        ("12", vec![Left, Right, Chime, Channel, Echo, Crush, Rest]),
+    ] {
+        let mut b = Arena::new();
+        b.start(arg);
+        let mut phases = vec![];
+        let mut hits = vec![];
+        let mut apex = 0.;
+        for _ in 0..665 {
+            let hp = b.hp();
+            let prev = b.stage();
+            b.tick();
+            let phase = b.stage();
+            if phase == Jump {
+                apex = f32::max(apex, pos_blocks(feet(&b.a[&-1]))[2] - 8.);
+            }
+            if hp > b.hp() {
+                hits.push(prev);
+            }
+            if phase != Seek && phases.last() != Some(&phase) {
+                phases.push(phase);
+            }
+            if phase == Seek && phases.contains(&Rest) {
+                break;
+            }
+        }
+        assert_eq!(phases, expected, "{arg} {hits:?}");
+        assert!(hits.len() >= 2, "{arg} {hits:?}");
+        if arg == "11" {
+            assert!(apex > 1.5);
+            assert!(hits.contains(&Jump));
+        }
+        assert!(!hits.contains(&Rest));
+        b.wait_for(expected[0]);
+    }
+}
+
+#[test]
+fn bellwarden_damage_during_channel_stops_echo() {
+    use duels::Move::*;
+    let mut b = Arena::new();
+    b.start("12");
+    b.wait_for(Channel);
+    b.hit(-1, 1.);
+    b.wait_for(Dazed);
+    let hp = b.hp();
+    for _ in 0..100 {
+        b.tick();
+        assert_eq!(b.stage(), Dazed);
+    }
+    assert_eq!(hp, b.hp());
+}
+
+#[test]
+fn cinderhorn_commits_and_can_crash_into_a_wall() {
+    use duels::Move::*;
+    let mut b = Arena::new();
+    b.start("9");
+    b.wait_for(Paw);
+    let origin = pos_blocks(pos_of(&b.a[&-1]));
+    let hero = pos_blocks(pos_of(&b.a[&1]));
+    let y = if origin[1] > hero[1] { 97 } else { 103 };
+    for x in 87..114 {
+        b.world.zone_mut(0, 0).unwrap().column_mut(x, y).height = 17;
+    }
+    b.offset_player(0, 4.5);
+    let hp = b.hp();
+    b.wait_for(Rush);
+    b.wait_for(Dazed);
+    assert_eq!(hp, b.hp());
+}
+
+#[test]
+fn glasswing_centre_spares_you_between_wing_blasts() {
+    use duels::Move::*;
+    for side in [0., 3.] {
+        let mut b = Arena::new();
+        b.start("10");
+        b.wait_for(Curtains);
+        let hp = b.hp();
+        b.offset_player(0, side);
+        b.wait_for(Fold);
+        assert_eq!(b.hp() < hp, side > 0.);
+    }
+}
+
+#[test]
+fn miregulp_pulls_into_bite_and_respects_a_roll() {
+    use duels::Move::*;
+    for roll in [0, 400] {
+        let mut b = Arena::new();
+        b.start("11");
+        b.wait_for(Tongue);
+        let hp = b.hp();
+        wi32(&mut b.a.get_mut(&1).unwrap().0, 0x118, roll);
+        for _ in 0..45 {
+            b.tick();
+        }
+        assert_eq!(b.hp() < hp, roll == 0);
+        if roll == 0 {
+            for _ in 0..23 {
+                move_creature(&mut b.world, &mut b.a, &mut b.s, 1, 20, &mut b.out);
+                b.tick();
+            }
+            assert_eq!(
+                b.stage(),
+                Snap,
+                "player {:?}, frog {:?}",
+                pos_blocks(pos_of(&b.a[&1])),
+                pos_blocks(pos_of(&b.a[&-1]))
+            );
+        } else {
+            b.wait_for(Spit);
+        }
+    }
 }

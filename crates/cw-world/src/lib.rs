@@ -9,6 +9,7 @@ pub mod appearance;
 pub mod dragon;
 pub mod necromancer;
 pub mod briarback;
+pub mod challengers;
 pub mod campaign;
 pub mod campaign_dungeon;
 pub mod dungeon_access;

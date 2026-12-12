@@ -103,14 +103,17 @@ pub fn install_models(table: &mut Vec<Model>) {
         }
         if grain < 2 { RIDGE } else { BARK }
     });
-    table[Part::Eye as usize] = sculpt([5, 5, 8], |x, y, z| {
-        if z < 3 {
-            return if x == 0 || x == 4 || y < 1 || y > 3 {
+    table[Part::Eye as usize] = sculpt([5, 5, 10], |x, y, z| {
+        // The root of the stalk reaches back into the shell. The eye itself
+        // sits above the carapace even when the body compresses.
+        if z < 5 {
+            return if x == 0 || x == 4 || y < z / 3 || y > 2 + z / 3 {
                 EMPTY
             } else {
                 JOINT
             };
         }
+        let z = z - 2;
         if (x - 2).abs() + (y - 2).abs() + (z - 5).abs() > 5 {
             return EMPTY;
         }

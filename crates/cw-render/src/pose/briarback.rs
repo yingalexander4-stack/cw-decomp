@@ -39,7 +39,6 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs) -> Pose {
     let (step, lift) = gait.sin_cos();
     let compress = match phase {
         Lob => ramp(0, 360) - ramp(360, fight::RELEASE),
-        Recall => ramp(0, fight::PULL) - ramp(fight::PULL, fight::PULL + 220),
         Rest => 1. - ramp(fight::REST - 440, fight::REST),
         _ => 0.,
     };
@@ -93,12 +92,12 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs) -> Pose {
         }
     };
     draw(Slot::Body, Part::Shell, body * at(-11.5, -9.5, -5.));
-    let stump = body * at(0., -1.5, 4.) * pitch(14. * compress - 19. * recoil);
+    let stump = body * at(0., -2.4 - 1.8 * recoil, 4.) * pitch(14. * compress - 13. * recoil);
     draw(Slot::BackItem, Part::Stump, stump * at(-10.5, -9.5, 0.));
     let fruit = match phase {
         Lob => 1. - ramp(fight::RELEASE - 90, fight::RELEASE),
-        Left | Right | Scuttle => 0.,
-        Recall => ramp(fight::PULL + fight::RETURN - 240, fight::PULL + fight::RETURN),
+        Left | Right | Scuttle | Thump => 0.,
+        Rest => ramp(350, 1450),
         _ => 1.,
     };
     for j in 0..3 {
@@ -123,7 +122,9 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs) -> Pose {
         draw(
             Slot::Head,
             Part::Eye,
-            flank * at(4.5, 8., 2. - 1.5 * compress) * pitch(-10. * rear) * at(-2.5, -2.5, -1.5),
+            // Keep the eye boxes clear of both the pitching stump and the shell.
+            // Only the narrow stalk sinks into the carapace.
+            flank * at(4.6, 10.55, 3.1) * at(-2.5, -2.5, -1.8),
         );
         for j in -1i32..=1 {
             let gait_side = if j == 0 { side } else { -side };

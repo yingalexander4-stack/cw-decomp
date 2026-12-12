@@ -49,6 +49,7 @@
 )]
 
 mod briarback;
+mod challengers;
 mod dragon;
 mod necromancer;
 
@@ -825,6 +826,9 @@ pub fn build_pose_with(e: &EntityData, time_ms: i32, extra: &PoseInputs, st: &mu
     st.anim_time = time_ms;
     st.origin = extra.origin;
     st.anim_mode = extra.anim_mode.unwrap_or_else(|| anim_mode_for(e));
+    if cw_world::challengers::species(ri(e, off::TYPE)).is_some() {
+        return challengers::pose(e, time_ms, extra);
+    }
     if ri(e, off::TYPE) == cw_world::briarback::ENTITY {
         return briarback::pose(e, time_ms, extra);
     }
@@ -4204,6 +4208,36 @@ mod tests {
     }
 
     #[test]
+    fn practice_rigs_have_meshes_and_distinct_attack_poses() {
+        use cw_sim::encounters::duels::Move::*;
+        use cw_world::challengers::*;
+        let input = inputs(&Models, WalkCycle::default());
+        let mut models = Vec::new();
+        install_models(&mut models);
+        for (ty, phase, ms) in [
+            (CINDERHORN, Paw, 900),
+            (GLASSWING, Fold, 820),
+            (MIREGULP, Tongue, 850),
+            (BELLWARDEN, Left, 920),
+        ] {
+            let mut e = cw_net::EntityData::new_creature();
+            wi(&mut e, off::TYPE, ty);
+            wf(&mut e, 0x15c, 450.);
+            wf(&mut e, 0x140, 7.);
+            let idle = build_pose(&e, 0, &input);
+            wf(&mut e, 0x138, phase as u8 as f32);
+            wf(&mut e, 0x13c, ms as f32);
+            let pose = build_pose(&e, 0, &input);
+            assert_ne!(pose.parts, idle.parts);
+            for p in &pose.parts {
+                assert!(p.matrix.is_finite());
+                assert_eq!(p.mirrored, p.matrix.determinant() < 0.);
+                assert!(!crate::mesh::build_world_model_mesh(&models[p.model as usize], [0; 3]).indices.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn briarback_mesh_gait_cast_and_claw_poses() {
         use cw_sim::encounters::briarback::Phase::*;
         use cw_world::briarback::Part;
@@ -4217,6 +4251,28 @@ mod tests {
             build_pose(&e, 0, &input)
         };
         let idle = sample(Seek, 0);
+        // Keep the eye boxes above the shell and their faces in front of the
+        // stump, including at maximum compression and recoil.
+        for (phase, end) in [(Lob, 1480), (Left, 920), (Right, 1220), (Thump, 1500), (Rest, 1900), (Scuttle, 2300)] {
+            for t in (0..=end).step_by(40) {
+                let pose = sample(phase, t);
+                let shell = part(&pose, PartSlot::Body).matrix.inverse();
+                let trunk = part(&pose, PartSlot::BackItem).matrix.inverse();
+                let eyes = pose.parts.iter().filter(|p| p.model == Part::Eye as u32);
+                assert_eq!(eyes.clone().count(), 2);
+                for eye in eyes {
+                    for x in [0., 5.] {
+                        for z in [5., 10.] {
+                            let front = eye.matrix.transform_point3(glam::vec3(x, 5., z));
+                            let back = eye.matrix.transform_point3(glam::vec3(x, 0., z));
+                            assert!(shell.transform_point3(front).z > 11.);
+                            assert!(shell.transform_point3(back).z > 11.);
+                            assert!(trunk.transform_point3(front).y > 19.);
+                        }
+                    }
+                }
+            }
+        }
         let mut models = Vec::new();
         cw_world::briarback::install_models(&mut models);
         for p in &idle.parts {
@@ -4227,7 +4283,7 @@ mod tests {
         assert_eq!(count(&idle, Part::Leg), 6);
         assert_eq!(count(&idle, Part::Pod), 3);
         assert_eq!(count(&sample(Lob, 600), Part::Pod), 0);
-        assert_eq!(count(&sample(Recall, 2000), Part::Pod), 3);
+        assert_eq!(count(&sample(Rest, 1650), Part::Pod), 3);
         let z = |p: &Pose, slot| part(p, slot).matrix.w_axis.z;
         let walk = sample(Scuttle, 0);
         assert!((z(&walk, PartSlot::FootLeft) - z(&walk, PartSlot::FootRight)).abs() > 0.2);

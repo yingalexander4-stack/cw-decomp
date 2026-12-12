@@ -3,8 +3,7 @@ use super::*;
 use crate::projectile::Projectile;
 use cw_world::zone::Spawn;
 
-const HELP: &str =
-    "/fight 1 wolves, 2 ogre, 3 slime, 4 goblins, 5 undead, 6 soldiers, 7 orcs, 8 Briarback, or /fight clear";
+const HELP: &str = "/fight 1 wolves, 2 ogre, 3 slime, 4 goblins, 5 undead, 6 soldiers, 7 orcs, 8 Briarback, 9 Cinderhorn, 10 Glasswing, 11 Miregulp, 12 Bellwarden, or /fight clear";
 
 pub(super) fn landing(world: &World, player: &EntityData, s: &Spawn, placed: &[Pos], slot: usize) -> Option<Pos> {
     let base = feet(player);
@@ -82,7 +81,17 @@ pub fn fight(
         "7" | "orcs" => (&[11, 12, 11], "Orcs - standard group."),
         "8" | "briarback" => (
             &[BRIARBACK],
-            "Briarback - watch the seeds on their way back. Get inside the amber ring!",
+            "Briarback - avoid seed bombs. Jump the slam or leave the circle!",
+        ),
+        "9" | "cinderhorn" => (
+            &[CINDERHORN],
+            "Cinderhorn - sidestep the charge. Its hoofprints ignite.",
+        ),
+        "10" | "glasswing" => (&[GLASSWING], "Glasswing - slip between the wings, then dodge the dive."),
+        "11" | "miregulp" => (&[MIREGULP], "Miregulp - sidestep the tongue. Watch where it lands."),
+        "12" | "bellwarden" => (
+            &[BELLWARDEN],
+            "Bellwarden - hit the glowing bell to silence the second chime.",
         ),
         "0" | "clear" => (&[], "Practice cleared."),
         _ => return HELP,
@@ -104,6 +113,9 @@ pub fn fight(
             if entity_type == BRIARBACK {
                 s.appearance = cw_world::briarback::appearance();
                 s.f_f58 = 450.;
+            } else if let Some(species) = cw_world::challengers::species(entity_type) {
+                s.appearance = species.appearance();
+                s.f_f58 = species.hp;
             } else {
                 world.init_appearance(&mut s);
                 world.init_creature(&mut s);

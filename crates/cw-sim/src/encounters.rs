@@ -10,6 +10,8 @@ use cw_world::{World, zone::SpawnAi};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod briarback;
+pub mod duels;
+use cw_world::challengers::{BELLWARDEN, CINDERHORN, GLASSWING, MIREGULP};
 mod ogre;
 use cw_world::briarback::ENTITY as BRIARBACK;
 mod practice;
@@ -65,9 +67,13 @@ enum Action {
     Recover(i32),
     Raise(i32),
     Briar(Box<briarback::Fight>),
+    Duel(Box<duels::Fight>),
 }
 impl Encounter {
     pub(crate) fn interrupt(&mut self) {
+        if let Action::Duel(f) = &mut self.action {
+            f.interrupt();
+        }
         if matches!(self.action, Action::Raise(_)) {
             self.action = Action::Recover(450);
             self.cooldown = RAISE_COOLDOWN;
@@ -75,7 +81,10 @@ impl Encounter {
     }
     pub(crate) fn stunned(&mut self) {
         self.interrupt();
-        if matches!(self.action, Action::Hex { .. } | Action::Briar(_)) {
+        if matches!(&self.action,Action::Duel(f) if f.dazed()) {
+            return;
+        }
+        if matches!(self.action, Action::Hex { .. } | Action::Briar(_) | Action::Duel(_)) {
             self.action = Action::Idle;
         }
         self.charge_goal = 0.;
@@ -85,7 +94,11 @@ impl Encounter {
         }
     }
     pub(crate) fn dash_speed(&self) -> Option<f32> {
-        matches!(self.action, Action::Dash { .. }).then_some(24.)
+        match &self.action {
+            Action::Dash { .. } => Some(24.),
+            Action::Duel(f) => f.speed_cap(),
+            _ => None,
+        }
     }
 }
 fn kind(e: &EntityData) -> i32 {
@@ -254,6 +267,12 @@ fn direction(d: Dir) -> Dir {
     let n = d[0].hypot(d[1]).max(0.001);
     [d[0] / n, d[1] / n, 0.]
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Impact {
+    Physical,
+    Magic,
+    Ground,
+}
 // Use the same defence, armour, death and hit effects as normal melee attacks.
 #[allow(clippy::too_many_arguments)]
 fn strike(
@@ -264,12 +283,16 @@ fn strike(
     k: i64,
     dir: Dir,
     power: f32,
-    magic: bool,
+    impact: Impact,
     out: &mut ServerUpdate,
     dirty: &mut BTreeSet<(i32, i32)>,
 ) {
     let target = &actors[&k];
-    if i32_at(&target.0, 0x118) != 0 || !line_of_sight(world, pos_of(&actors[&id]), pos_of(target), true, 18.) {
+    let avoids = match impact {
+        Impact::Ground => u32_at(&target.0, 0x4c) & 1 == 0,
+        _ => i32_at(&target.0, 0x118) != 0,
+    };
+    if avoids || !line_of_sight(world, pos_of(&actors[&id]), pos_of(target), true, 18.) {
         return;
     }
     let dmg = power * level_pow(&actors[&id]) * 2f32.powf(f32::from(actors[&id].0[0x198]) * 0.25);
@@ -288,10 +311,11 @@ fn strike(
         out,
         dirty,
         false,
-        magic,
+        impact == Impact::Magic,
         0,
         0,
-        true,
+        // Ground impacts have their own effects and bypass the frontal block.
+        impact != Impact::Ground,
     );
 }
 
@@ -307,7 +331,7 @@ pub(crate) fn act(
 ) -> bool {
     let me = &actors[&id];
     let ty = kind(me);
-    if !matches!(ty, WOLF | OGRE | BRIARBACK) && !undead(ty) {
+    if !matches!(ty, WOLF | OGRE | BRIARBACK | CINDERHORN..=BELLWARDEN) && !undead(ty) {
         return false;
     }
     if !ordinary(me) || states[&id].boss != 0 || states[&id].encounter.secondary {
@@ -319,7 +343,7 @@ pub(crate) fn act(
         .filter(|e| tid != 0 && living(e) && is_hostile(me, e) && !feeding(e, me) && !has_buff(&states[&id], 8))
     else {
         let ec = &mut states.get_mut(&id).unwrap().encounter;
-        if ty == BRIARBACK {
+        if matches!(ty, BRIARBACK..=BELLWARDEN) {
             briarback::clear_motion(actors.get_mut(&id).unwrap());
         }
         ec.interrupt();
@@ -373,6 +397,7 @@ pub(crate) fn act(
     ec.cooldown = (ec.cooldown - dt).max(0);
     ec.pulse = (ec.pulse - dt).max(0);
     let consumed = match ty {
+        CINDERHORN..=BELLWARDEN => Some(duels::act(world, actors, states, id, tid, &mut ec, dt, out, dirty)),
         BRIARBACK => Some(briarback::act(world, actors, states, id, tid, &mut ec, dt, out, dirty)),
         OGRE => Some(ogre::act(world, actors, states, id, &mut ec, d, range, dt)),
         _ if ec.role == Role::Necromancer => {
@@ -453,7 +478,7 @@ pub(crate) fn act(
                 let crash = wall[0] * dir[0] + wall[1] * dir[1] < -0.4;
                 let struck = !crash && range < 1.9 && d[2].abs() < 3.;
                 if struck {
-                    strike(world, actors, states, id, tid, dir, 10., false, out, dirty);
+                    strike(world, actors, states, id, tid, dir, 10., Impact::Physical, out, dirty);
                 }
                 let e = actors.get_mut(&id).unwrap();
                 if crash || left <= dt || struck {
@@ -474,7 +499,9 @@ pub(crate) fn act(
                     ec.action = Action::Recover(left - dt);
                 }
             }
-            Action::Raise(_) | Action::Hex { .. } | Action::Briar(_) => unreachable!("only wolves reach this branch"),
+            Action::Raise(_) | Action::Hex { .. } | Action::Briar(_) | Action::Duel(_) => {
+                unreachable!("only wolves reach this branch")
+            }
         }
         handled
     });
