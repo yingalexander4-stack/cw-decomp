@@ -345,12 +345,8 @@ pub fn nameplates<'a>(
             Some(f) => f(t),
             None => crate::names::creature_singular(text, t),
         };
-        if e.0[0x50] == 1 {
-            match name_of(e).as_str() {
-                "Drummer" => info.push_str(" Drummer"),
-                "Necromancer" => info.push_str(" Necromancer"),
-                _ => {}
-            }
+        if e.0[0x50] == 1 && name_of(e) == "Necromancer" {
+            info = "Necromancer".into();
         }
         let power = e.0[0x198];
         if power != 0 {

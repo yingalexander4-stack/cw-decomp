@@ -1444,6 +1444,7 @@ fn dodge(world: &mut World, e: &mut EntityData, t_pos: [i64; 3], my_pos: [i64; 3
 /// stun (0 with a type-1 buff), and the Hit is recorded and applied with
 /// [`crate::combat::apply_hit`].
 pub fn creature_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, target: i64, attacker: Option<i64>, damage: f32, critical: bool, strong: bool, stun_factor: f32, _p7: u32, dir: [f32; 3], out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool, magic: bool, hit_kind: i32, _p13: u32, show: bool) -> bool {
+    if states.get(&target).is_some_and(|s| s.encounter.grace_ms > 0) { return false; }
     if world.guardian_is_sealed(target) || attacker.is_some_and(|id| world.guardian_is_sealed(id)) {
         return false;
     }

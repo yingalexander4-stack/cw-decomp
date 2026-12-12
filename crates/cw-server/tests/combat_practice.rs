@@ -31,7 +31,7 @@ fn practice_groups_at_the_starting_inn() {
         deferred_saves: Some(&mut Vec::new()),
     };
     let before = world.progress;
-    for (arg, count) in [("1", 3), ("2", 1), ("3", 1), ("4", 4), ("5", 4), ("clear", 0)] {
+    for (arg, count) in [("1", 3), ("2", 1), ("3", 1), ("4", 4), ("5", 4), ("6", 3), ("7", 3), ("clear", 0)] {
         let msg = fight(&mut world, &mut actors, &mut states, ctx.projectiles, 1, arg);
         assert_eq!(actors.keys().filter(|&&k| k < 0).count(), count, "/fight {arg}: {msg}");
         let mut out = ServerUpdate::default();
@@ -52,7 +52,7 @@ fn practice_groups_at_the_starting_inn() {
         }
         assert_eq!(actors.keys().filter(|&&k| k < 0).count(), count);
         assert_eq!(world.progress, before);
-        if matches!(arg, "2" | "4" | "5") {
+        if arg == "5" {
             assert!(!out.particles.is_empty(), "{arg}");
         }
     }

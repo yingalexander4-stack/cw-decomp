@@ -498,6 +498,7 @@ impl Controller {
             eprintln!("cw-client: model table: {e}");
         }
         cw_world::dragon::install_models(&mut models);
+        cw_world::necromancer::install_models(&mut models);
         let models = Arc::new(models);
         // The GUI (0x0045a746..0x004655..).
         let mut game = GameView { options, display_modes: display_modes.clone(), ..GameView::default() };

@@ -10,6 +10,8 @@ use cw_world::{World, zone::SpawnAi};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod practice;
+mod squads;
+mod undead_ai;
 pub use practice::fight;
 type Actors = BTreeMap<i64, EntityData>;
 type States = BTreeMap<i64, CreatureState>;
@@ -18,7 +20,8 @@ type Dir = [f32; 3];
 const WOLF: i32 = 0x1c;
 const OGRE: i32 = 0x2e;
 const GOBLIN: std::ops::RangeInclusive<i32> = 4..=5;
-const GOLD: [f32; 4] = [1., 0.68, 0.08, 1.];
+const RAISE_COOLDOWN: i32 = 12000;
+const ORC: std::ops::RangeInclusive<i32> = 11..=12;
 const VIOLET: [f32; 4] = [0.76, 0.22, 1., 1.];
 const RED: [f32; 4] = [1., 0.19, 0.05, 1.];
 
@@ -31,15 +34,19 @@ pub struct Encounter {
     cooldown: i32,
     pulse: i32,
     losses: i32,
-    slam_next: bool,
-    orbit_ms: i32,
+    pub(crate) grace_ms: i32,
+    master: Option<i64>,
+    pub(crate) rage_ms: i32,
+    guard: bool,
+    charge_goal: f32,
+    approach_ms: i32,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 enum Role {
     #[default]
     Unassigned,
     Fighter,
-    Drummer,
+
     Necromancer,
 }
 #[derive(Debug, Clone, Default)]
@@ -49,34 +56,33 @@ enum Action {
     Windup {
         left: i32,
         dir: Dir,
-        slam: bool,
     },
     Dash {
         left: i32,
         dir: Dir,
-        struck: bool,
     },
-    Wave {
-        age: i32,
-        center: Pos,
-        passed: BTreeSet<i64>,
+    Hex {
+        left: i32,
+        point: Pos,
+        victim: i64,
     },
     Recover(i32),
     Flee(i32),
-    Raise {
-        left: i32,
-        body: Box<EntityData>,
-    },
+    Raise(i32),
 }
 impl Encounter {
     pub(crate) fn interrupt(&mut self) {
-        if matches!(self.action, Action::Raise { .. }) {
+        if matches!(self.action, Action::Raise(_)) {
             self.action = Action::Recover(450);
-            self.cooldown = 4000;
+            self.cooldown = RAISE_COOLDOWN;
         }
     }
     pub(crate) fn stunned(&mut self) {
         self.interrupt();
+        if matches!(self.action, Action::Hex { .. }) {
+            self.action = Action::Idle;
+        }
+        self.charge_goal = 0.;
         if matches!(self.action, Action::Windup { .. } | Action::Dash { .. }) {
             self.action = Action::Recover(300);
             self.cooldown = 1500;
@@ -104,8 +110,7 @@ fn feet(e: &EntityData) -> Pos {
     p[2] -= fix(f32_at(&e.0, 0x78) * 0.5);
     p
 }
-// Reserved effect kind in the existing particle packet. A short lifetime keeps
-// the current wavefront distinct from the space it has already crossed.
+// Short-lived markers for the wolf lunge and spell circles.
 pub const TELEGRAPH: i32 = 0x100;
 
 fn mote(out: &mut ServerUpdate, p: Pos, color: [f32; 4], size: f32) {
@@ -125,6 +130,8 @@ fn peers(world: &World, actors: &Actors, states: &States, id: i64, practice: boo
         .filter_map(|(&k, e)| {
             let related = match ty {
                 WOLF => kind(e) == WOLF,
+                2 | 3 => matches!(kind(e), 2 | 3),
+                11 | 12 => ORC.contains(&kind(e)),
                 4 | 5 => GOBLIN.contains(&kind(e)),
                 _ => undead(kind(e)),
             };
@@ -146,46 +153,6 @@ fn peers(world: &World, actors: &Actors, states: &States, id: i64, practice: boo
             Some(k)
         })
         .collect()
-}
-
-// Elect one specialist on first contact. Death must not immediately promote a replacement.
-fn form_group(world: &World, actors: &mut Actors, states: &mut States, id: i64, ec: &mut Encounter, ty: i32) {
-    let allies = peers(world, actors, states, id, ec.practice, ty);
-    let leader = if GOBLIN.contains(&ty) {
-        Role::Drummer
-    } else {
-        Role::Necromancer
-    };
-    let support = if allies.is_empty() || allies.iter().any(|k| states[k].encounter.role == leader) {
-        None
-    } else {
-        allies
-            .iter()
-            .copied()
-            .filter(|k| states[k].encounter.role == Role::Unassigned)
-            .chain([id])
-            .max_by_key(|k| (is_mage(&actors[k]), *k))
-    };
-    if let Some(k) = support {
-        let name = &mut actors.get_mut(&k).unwrap().0[0x1158..0x1168];
-        if name[0] == 0 {
-            let label: &[u8] = if leader == Role::Drummer {
-                b"Drummer"
-            } else {
-                b"Necromancer"
-            };
-            name.fill(0);
-            name[..label.len()].copy_from_slice(label);
-        }
-    }
-    let role = |k| if Some(k) == support { leader } else { Role::Fighter };
-    ec.role = role(id);
-    for k in allies {
-        let other = &mut states.get_mut(&k).unwrap().encounter;
-        if other.role == Role::Unassigned {
-            other.role = role(k);
-        }
-    }
 }
 
 fn spawn_extra(
@@ -217,7 +184,7 @@ fn spawn_extra(
 }
 
 // Copy appearance, equipment and level, never a live mode, stun, buff, inventory or mission id.
-fn offspring(parent: &EntityData, small: bool) -> EntityData {
+fn offspring(parent: &EntityData) -> EntityData {
     let mut e = EntityData::constructed();
     for range in [
         0..24,
@@ -231,17 +198,11 @@ fn offspring(parent: &EntityData, small: bool) -> EntityData {
         e.0[range.clone()].copy_from_slice(&parent.0[range]);
     }
     e.0[0x1b0..0x1c8].copy_from_slice(&parent.0[..24]);
-    if small {
-        for offset in [0x70, 0x74, 0x78, 0x90] {
-            wf32(&mut e.0, offset, f32_at(&parent.0, offset) * 0.64);
-        }
-        wf32(&mut e.0, 0x170, f32_at(&parent.0, 0x170) * 0.5);
+    for offset in [0x70, 0x74, 0x78, 0x90] {
+        wf32(&mut e.0, offset, f32_at(&parent.0, offset) * 0.64);
     }
-    wf32(
-        &mut e.0,
-        0x168,
-        f32_at(&parent.0, 0x168) * if small { 0.28 } else { 0.45 },
-    );
+    wf32(&mut e.0, 0x170, f32_at(&parent.0, 0x170) * 0.5);
+    wf32(&mut e.0, 0x168, f32_at(&parent.0, 0x168) * 0.28);
     let hp = crate::stats::max_hp(&e);
     wf32(&mut e.0, 0x15c, hp);
     e
@@ -267,9 +228,10 @@ pub(crate) fn on_death(
     let target = max_threat(world, st);
     if (0x25..=0x28).contains(&ty) {
         for sign in [-1., 1.] {
-            let mut child = offspring(dead, true);
+            let mut child = offspring(dead);
             set_vec3f(&mut child.0, 0x24, [sign * 5., 0., 4.]);
-            spawn_extra(world, actors, states, child, practice, true, target);
+            let child_id = spawn_extra(world, actors, states, child, practice, true, target);
+            states.get_mut(&child_id).unwrap().encounter.grace_ms = 600;
         }
         out.particles.push(particle(
             pos_of(dead),
@@ -280,27 +242,18 @@ pub(crate) fn on_death(
             0,
             3.,
         ));
-    } else if GOBLIN.contains(&ty) || undead(ty) {
-        let allies = peers(world, actors, states, id, practice, ty);
-        for k in allies {
+    } else if GOBLIN.contains(&ty) || ORC.contains(&ty) {
+        for k in peers(world, actors, states, id, practice, ty) {
             let s = states.get_mut(&k).unwrap();
-            let ally = &mut s.encounter;
             if GOBLIN.contains(&ty) {
+                let ally = &mut s.encounter;
                 ally.losses = (ally.losses + 1).min(3);
                 ally.action = Action::Flee(450 + 350 * ally.losses);
-            } else if ally.role == Role::Necromancer
-                && ally.cooldown == 0
-                && matches!(ally.action, Action::Idle)
-                && i32_at(&actors[&k].0, 0x11c) <= 0
-                && !s.threat.is_empty()
-            {
-                ally.action = Action::Raise {
-                    left: 2400,
-                    body: Box::new(offspring(dead, false)),
-                };
-                out.sounds
-                    .push(sound_at(pos_blocks(pos_of(&actors[&k])), 0x24, 0.75, 0.8));
-                break;
+            } else {
+                squads::enrage(actors.get_mut(&k).unwrap(), s, k, out);
+                if target != 0 {
+                    s.threat.entry(target).or_insert(1.);
+                }
             }
         }
     }
@@ -322,38 +275,6 @@ fn direction(d: Dir) -> Dir {
     let n = d[0].hypot(d[1]).max(0.001);
     [d[0] / n, d[1] / n, 0.]
 }
-fn support(world: &World, actors: &Actors, states: &mut States, id: i64, ec: &mut Encounter, out: &mut ServerUpdate) {
-    if ec.pulse > 0 {
-        return;
-    }
-    let p = pos_of(&actors[&id]);
-    let mut head = p;
-    head[2] += fix(f32_at(&actors[&id].0, 0x78) * 0.5 + 0.45);
-    let drum = ec.role == Role::Drummer;
-    ec.pulse = if drum { 900 } else { 520 };
-    circle(out, head, 0.42, 6, if drum { GOLD } else { VIOLET });
-    if !drum || matches!(ec.action, Action::Flee(_)) {
-        return;
-    }
-    let mut beat = [0; 24];
-    beat[0] = 0xc;
-    wi32(&mut beat, 8, 1050);
-    w64(&mut beat, 0x10, id);
-    for k in peers(world, actors, states, id, ec.practice, 4) {
-        let s = states.get_mut(&k).unwrap();
-        if s.threat.is_empty() {
-            continue;
-        }
-        // Refresh just this drummer's own native haste buff.
-        s.buffs.retain(|b| b[0] != 0xc || i64_at(b, 0x10) != id);
-        add_buff(s, &beat);
-        out.passives.push(passive_record(id, k, &beat));
-        mote(out, pos_of(&actors[&k]), GOLD, 0.23);
-    }
-    out.sounds.push(sound_at(pos_blocks(p), 0x07, 0.55, 0.5));
-    circle(out, feet(&actors[&id]), 1.2, 8, GOLD);
-}
-
 // Use the same defence, armour, death and hit effects as normal melee attacks.
 #[allow(clippy::too_many_arguments)]
 fn strike(
@@ -364,6 +285,7 @@ fn strike(
     k: i64,
     dir: Dir,
     power: f32,
+    magic: bool,
     out: &mut ServerUpdate,
     dirty: &mut BTreeSet<(i32, i32)>,
 ) {
@@ -387,7 +309,7 @@ fn strike(
         out,
         dirty,
         false,
-        false,
+        magic,
         0,
         0,
         true,
@@ -406,7 +328,7 @@ pub(crate) fn act(
 ) -> bool {
     let me = &actors[&id];
     let ty = kind(me);
-    if !matches!(ty, WOLF | OGRE | 4 | 5) && !undead(ty) {
+    if !matches!(ty, WOLF | OGRE | 2..=5 | 11 | 12) && !undead(ty) {
         return false;
     }
     if !ordinary(me) || states[&id].boss != 0 || states[&id].encounter.secondary {
@@ -418,9 +340,19 @@ pub(crate) fn act(
         .filter(|e| tid != 0 && living(e) && is_hostile(me, e) && !feeding(e, me) && !has_buff(&states[&id], 8))
     else {
         let ec = &mut states.get_mut(&id).unwrap().encounter;
+        ec.interrupt();
+        if ec.guard || ec.charge_goal > 0. || ec.role == Role::Necromancer {
+            let e = actors.get_mut(&id).unwrap();
+            if matches!(e.0[0x58], 0x62 | 0x3b) {
+                e.0[0x58] = 0;
+            }
+            wf32(&mut e.0, 0x134, 0.);
+            ec.charge_goal = 0.;
+            ec.guard = false;
+        }
         ec.action = Action::Idle;
         ec.losses = 0;
-        ec.orbit_ms = 0;
+        ec.approach_ms = 0;
         return false;
     };
     let dt = dt.min(100);
@@ -431,6 +363,9 @@ pub(crate) fn act(
     let range = d[0].hypot(d[1]);
     let ground = feet(me);
     let rolling = i32_at(&me.0, 0x118) != 0;
+    if undead(ty) && states[&id].encounter.role == Role::Unassigned {
+        undead_ai::form_group(world, actors, states, id, tid);
+    }
     // Nested hit and aggro callbacks must still see the practice flag.
     let slot = &mut states.get_mut(&id).unwrap().encounter;
     let placeholder = Encounter {
@@ -440,84 +375,68 @@ pub(crate) fn act(
     let mut ec = std::mem::replace(slot, placeholder);
     ec.cooldown = (ec.cooldown - dt).max(0);
     ec.pulse = (ec.pulse - dt).max(0);
-    if GOBLIN.contains(&ty) || undead(ty) {
-        if ec.role == Role::Unassigned {
-            form_group(world, actors, states, id, &mut ec, ty);
+    let consumed = match ty {
+        OGRE => Some(squads::ogre(world, actors, states, id, &mut ec, d, range, dt)),
+        2 | 3 | 11 | 12 => Some(squads::formation(world, actors, states, id, tid, &mut ec, dt, out)),
+        _ if ec.role == Role::Necromancer => {
+            Some(undead_ai::cast(world, actors, states, id, tid, &mut ec, dt, out, dirty))
         }
-        if matches!(ec.role, Role::Drummer | Role::Necromancer) {
-            support(world, actors, states, id, &mut ec, out);
-        }
-    }
-    let mut handled = true;
-    let wolf = ty == WOLF;
-    match std::mem::take(&mut ec.action) {
-        Action::Idle => {
-            handled = false;
-            if (wolf || ty == OGRE)
-                && range <= 16.
-                && d[2].abs() < 4.
-                && line_of_sight(world, p, t, true, 18.)
-                && !rolling
-            {
-                let mut ready = ec.cooldown == 0;
-                if wolf {
-                    ec.orbit_ms = ec.orbit_ms.saturating_add(dt);
-                    let pack = peers(world, actors, states, id, ec.practice, WOLF);
-                    ready &= range < 7.5
-                        && ec.orbit_ms >= 700
-                        && !pack.iter().any(|k| {
-                            let st = &states[k];
-                            st.threat.contains_key(&tid)
-                                && matches!(
-                                    st.encounter.action,
-                                    Action::Windup { .. } | Action::Dash { .. } | Action::Recover(_)
-                                )
-                        });
-                    if !ready && range <= 10. {
-                        // Tangential steering, with separation to keep a pack from stacking.
-                        let radial = ((range - 5.) * 20.).clamp(-60., 60.);
-                        let mut accel = [dir[0] * radial - dir[1] * 32., dir[1] * radial + dir[0] * 32., 0.];
-                        for k in pack {
-                            let away = diff_blocks(p, pos_of(&actors[&k]));
-                            let push = (3. - length3(away)).max(0.) * 35.;
-                            for j in 0..2 {
-                                accel[j] += direction(away)[j] * push;
+        _ => None,
+    };
+    let handled = consumed.unwrap_or_else(|| {
+        let mut handled = true;
+
+        match std::mem::take(&mut ec.action) {
+            Action::Idle => {
+                handled = false;
+                if ty == WOLF && range <= 16. && d[2].abs() < 4. && line_of_sight(world, p, t, true, 18.) && !rolling {
+                    let mut ready = ec.cooldown == 0;
+                    {
+                        ec.approach_ms = ec.approach_ms.saturating_add(dt);
+                        let pack = peers(world, actors, states, id, ec.practice, WOLF);
+                        ready &= range < 7.5
+                            && ec.approach_ms >= 700
+                            && !pack.iter().any(|k| {
+                                let st = &states[k];
+                                st.threat.contains_key(&tid)
+                                    && matches!(
+                                        st.encounter.action,
+                                        Action::Windup { .. } | Action::Dash { .. } | Action::Recover(_)
+                                    )
+                            });
+                        if !ready && range <= 10. {
+                            // Tangential steering, with separation to keep a pack from stacking.
+                            let radial = ((range - 5.) * 20.).clamp(-60., 60.);
+                            let mut accel = [dir[0] * radial - dir[1] * 32., dir[1] * radial + dir[0] * 32., 0.];
+                            for k in pack {
+                                let away = diff_blocks(p, pos_of(&actors[&k]));
+                                let push = (3. - length3(away)).max(0.) * 35.;
+                                for j in 0..2 {
+                                    accel[j] += direction(away)[j] * push;
+                                }
                             }
+                            steer(actors.get_mut(&id).unwrap(), d, accel);
+                            handled = true;
                         }
-                        steer(actors.get_mut(&id).unwrap(), d, accel);
+                    }
+                    if ready {
+                        let e = actors.get_mut(&id).unwrap();
+                        stop(e);
+                        steer(e, dir, [0.; 3]);
+                        ec.action = Action::Windup { left: 360, dir };
+                        ec.pulse = 0;
+                        out.sounds.push(sound_at(pos_blocks(p), 0x0f, 0.7, 0.8));
                         handled = true;
                     }
                 }
-                if ready {
-                    let slam = !wolf && (range < 4. || (ec.slam_next && range <= 10.));
-                    let left = if wolf {
-                        360
-                    } else if slam {
-                        1050
-                    } else {
-                        850
-                    };
-                    let e = actors.get_mut(&id).unwrap();
-                    stop(e);
-                    steer(e, dir, [0.; 3]);
-                    ec.action = Action::Windup { left, dir, slam };
-                    ec.pulse = 0;
-                    out.sounds
-                        .push(sound_at(pos_blocks(p), if wolf { 0x0f } else { 0x11 }, 0.7, 0.8));
-                    handled = true;
-                }
             }
-        }
-        Action::Windup { left, dir, slam } => {
-            let e = actors.get_mut(&id).unwrap();
-            stop(e);
-            steer(e, dir, [0.; 3]);
-            if ec.pulse == 0 {
-                ec.pulse = 140;
-                if slam {
-                    circle(out, ground, 1.5 + left as f32 * 0.002, 14, GOLD);
-                } else {
-                    for i in 1..=if wolf { 4 } else { 9 } {
+            Action::Windup { left, dir } => {
+                let e = actors.get_mut(&id).unwrap();
+                stop(e);
+                steer(e, dir, [0.; 3]);
+                if ec.pulse == 0 {
+                    ec.pulse = 140;
+                    for i in 1..=4 {
                         mote(
                             out,
                             add3(ground, fix3([dir[0] * i as f32 * 1.4, dir[1] * i as f32 * 1.4, 0.25])),
@@ -526,160 +445,57 @@ pub(crate) fn act(
                         );
                     }
                 }
-            }
-            if left > dt {
-                ec.action = Action::Windup {
-                    left: left - dt,
-                    dir,
-                    slam,
+                ec.action = if left > dt {
+                    Action::Windup { left: left - dt, dir }
+                } else {
+                    Action::Dash { left: 380, dir }
                 };
-            } else if slam {
-                out.sounds.push(sound_at(pos_blocks(p), 0x0c, 0.85, 1.));
-                ec.action = Action::Wave {
-                    age: 0,
-                    center: ground,
-                    passed: BTreeSet::new(),
-                };
-                ec.slam_next = false;
-                ec.pulse = 0;
-            } else {
-                ec.action = Action::Dash {
-                    left: if wolf { 380 } else { 760 },
-                    dir,
-                    struck: false,
-                };
-                ec.slam_next = true;
             }
-        }
-        Action::Dash { left, dir, mut struck } => {
-            let wall = states[&id].wall_normal;
-            let crash = wall[0] * dir[0] + wall[1] * dir[1] < -0.4;
-            if !struck && !crash && range < if wolf { 1.9 } else { 2.6 } && d[2].abs() < 3. {
-                struck = true;
-                strike(
-                    world,
-                    actors,
-                    states,
-                    id,
-                    tid,
-                    dir,
-                    if wolf { 10. } else { 21. },
-                    out,
-                    dirty,
-                );
-            }
-            let e = actors.get_mut(&id).unwrap();
-            if crash || left <= dt || (wolf && struck) {
-                stop(e);
-                if crash && !wolf {
-                    wi32(&mut e.0, 0x11c, 1800);
-                    out.sounds.push(sound_at(pos_blocks(p), 0x0d, 0.7, 1.));
-                    circle(out, p, 1.3, 12, GOLD);
+            Action::Dash { left, dir } => {
+                let wall = states[&id].wall_normal;
+                let crash = wall[0] * dir[0] + wall[1] * dir[1] < -0.4;
+                let struck = !crash && range < 1.9 && d[2].abs() < 3.;
+                if struck {
+                    strike(world, actors, states, id, tid, dir, 10., false, out, dirty);
                 }
-                ec.action = Action::Recover(if wolf { 520 } else { 650 });
-                ec.cooldown = if wolf { 3200 } else { 2450 };
-            } else {
-                steer(e, dir, dir.map(|v| v * 65.));
-                wf32(&mut e.0, 0x24, dir[0] * 24.);
-                wf32(&mut e.0, 0x28, dir[1] * 24.);
-                ec.action = Action::Dash {
-                    left: left - dt,
-                    dir,
-                    struck,
-                };
+                let e = actors.get_mut(&id).unwrap();
+                if crash || left <= dt || struck {
+                    stop(e);
+                    ec.action = Action::Recover(520);
+                    ec.cooldown = 3200;
+                } else {
+                    steer(e, dir, dir.map(|v| v * 65.));
+                    wf32(&mut e.0, 0x24, dir[0] * 24.);
+                    wf32(&mut e.0, 0x28, dir[1] * 24.);
+                    ec.action = Action::Dash { left: left - dt, dir };
+                }
             }
-        }
-        Action::Recover(left) => {
-            let e = actors.get_mut(&id).unwrap();
-            if wolf {
-                steer(e, d, dir.map(|v| -60. * v));
-            } else {
-                stop(e);
-            }
-            if left > dt {
-                ec.action = Action::Recover(left - dt);
-            }
-        }
-        Action::Wave {
-            age,
-            center,
-            mut passed,
-        } => {
-            let r = (age + dt) as f32 * 0.014;
-            if ec.pulse == 0 {
-                circle(out, center, r, ((r * 3.) as usize).max(10), GOLD);
-                ec.pulse = 70;
-            }
-            let hits: Vec<_> = actors
-                .iter()
-                .filter_map(|(&k, e)| {
-                    if k == id
-                        || !living(e)
-                        || !is_hostile(&actors[&id], e)
-                        || passed.contains(&k)
-                        || (ec.practice && !matches!(e.0[0x50], 0 | 5))
-                    {
-                        return None;
-                    }
-                    let delta = diff_blocks(feet(e), center);
-                    let dist = delta[0].hypot(delta[1]);
-                    if dist > r + 0.55 || dist < (age as f32 * 0.014 - 0.75) {
-                        return None;
-                    }
-                    passed.insert(k);
-                    (delta[2].abs() < 1.6 && u32_at(&e.0, 0x4c) & 1 != 0).then_some((k, direction(delta)))
-                })
-                .collect();
-            for (k, away) in hits {
-                strike(world, actors, states, id, k, away, 18., out, dirty);
-            }
-            if r < 11. {
-                ec.action = Action::Wave {
-                    age: age + dt,
-                    center,
-                    passed,
-                };
-            } else {
-                ec.action = Action::Recover(600);
-                ec.cooldown = 2350;
-            }
-        }
-        Action::Flee(left) => {
-            let e = actors.get_mut(&id).unwrap();
-            if range < 12. {
-                steer(e, d, dir.map(|v| -60. * v));
+            Action::Recover(left) => {
+                let e = actors.get_mut(&id).unwrap();
+                if ty == WOLF {
+                    steer(e, d, dir.map(|v| -60. * v));
+                } else {
+                    stop(e);
+                }
                 if left > dt {
-                    ec.action = Action::Flee(left - dt);
+                    ec.action = Action::Recover(left - dt);
                 }
-            } else {
-                handled = false;
             }
-        }
-        Action::Raise { left, body } => {
-            let point = pos_of(&body);
-            let e = actors.get_mut(&id).unwrap();
-            stop(e);
-            steer(e, diff_blocks(point, p), [0.; 3]);
-            if !line_of_sight(world, p, point, true, 18.) {
-                ec.cooldown = 4000;
-            } else if left <= dt {
-                spawn_extra(world, actors, states, *body, ec.practice, true, tid);
-                circle(out, point, 1., 12, VIOLET);
-                ec.cooldown = 7500;
-            } else {
-                if left / 120 != (left - dt) / 120 {
-                    circle(out, feet(&body), 0.95, 8, VIOLET);
-                    mote(
-                        out,
-                        add3(p, fix3(diff_blocks(point, p).map(|v| v * (1. - left as f32 / 2400.)))),
-                        VIOLET,
-                        0.25,
-                    );
+            Action::Flee(left) => {
+                let e = actors.get_mut(&id).unwrap();
+                if range < 12. {
+                    steer(e, d, dir.map(|v| -60. * v));
+                    if left > dt {
+                        ec.action = Action::Flee(left - dt);
+                    }
+                } else {
+                    handled = false;
                 }
-                ec.action = Action::Raise { left: left - dt, body };
             }
+            Action::Raise(_) | Action::Hex { .. } => unreachable!("caster handled above"),
         }
-    }
+        handled
+    });
     let st = states.get_mut(&id).unwrap();
     st.encounter = ec;
     if handled && !st.path_empty() {

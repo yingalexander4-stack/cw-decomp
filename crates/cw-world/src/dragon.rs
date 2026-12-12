@@ -71,7 +71,7 @@ pub fn install_models(table: &mut Vec<Model>) {
     }
 }
 
-fn sculpt(size: [i32; 3], color: impl Fn(i32, i32, i32) -> Color) -> Model {
+pub(crate) fn sculpt(size: [i32; 3], color: impl Fn(i32, i32, i32) -> Color) -> Model {
     let [width, depth, height] = size;
     let mut voxels = Vec::with_capacity((width * depth * height) as usize);
     for z in 0..height {

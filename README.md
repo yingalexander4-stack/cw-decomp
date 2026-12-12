@@ -53,10 +53,12 @@ Press **Enter**, type a command and press **Enter** again. Use a regular charact
 | Command | What to try |
 | --- | --- |
 | `/fight 1` | Three wolves circle and take turns lunging. Sidestep the red line and follow the retreat. |
-| `/fight 2` | Bait the ogre into a wall and attack while it is stunned. At close range, jump or roll through the expanding gold ring. |
-| `/fight 3` | Defeat the slime and watch for two smaller slimes. The smaller ones do not split again. |
-| `/fight 4` | Find the drummer by its gold halo. Compare killing it first with leaving it alive to grant haste. Survivors retreat longer after each loss. |
-| `/fight 5` | Kill a fighter while the violet necromancer lives. Let the 2.4-second cast finish, then replay and interrupt it by dealing damage. |
+| `/fight 2` | Watch the ogre mix ordinary attacks with charged warrior swings. A longer wind-up hits harder. Dodge late or back away. |
+| `/fight 3` | Kill the slime with a wide attack. Its two offspring ignore hits for their first 0.6 seconds and never split again. |
+| `/fight 4` | Each fallen goblin makes the survivors scatter for longer. There is no drummer. |
+| `/fight 5` | Step out of the purple circle within 0.9 seconds. Kill two of the three followers and watch for rings rising around the necromancer. Deal damage during the 2.4-second cast to stop the summon. |
+| `/fight 6` | Two soldiers advance under guard. Slip around the shields and chase the archer as they regroup. |
+| `/fight 7` | One orc approaches head-on while two flank. Kill one and watch nearby survivors glow red and rush you for five seconds. |
 | `/fight clear` | Remove the current practice group and its active shots. |
 
 You can switch straight to another group or repeat a command. The new enemies match your level.
@@ -65,6 +67,9 @@ Practice uses live combat. You can die and any items you use are consumed.
 Practice kills, slime offspring and raised undead grant no loot, XP or quest progress.
 
 The behaviours also apply to ordinary encounters. Bosses and pets keep their own AI.
+Undead groups can field a hooded necromancer. With at most one surviving follower,
+he tries to summon a single skeleton or zombie. Success and interruption both trigger
+a 12-second cooldown. Each caster counts only his own followers.
 For the focused checks, run `cargo test -p cw-sim --lib encounters::`.
 
 ## Future goals

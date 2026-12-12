@@ -517,6 +517,7 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
 pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, hit: &Hit, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
+    if states.get(&tid).is_some_and(|s| s.encounter.grace_ms > 0) { return; }
     // Training actors may fight the player and their companions, never town
     // residents, wildlife, dungeon guards or destructible world objects.
     if (states.get(&aid).is_some_and(|s| s.encounter.practice) && contributing_player(entities, tid).is_none())

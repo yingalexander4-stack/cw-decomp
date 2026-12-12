@@ -49,6 +49,7 @@
 )]
 
 mod dragon;
+mod necromancer;
 
 use cw_net::EntityData;
 use glam::Mat4;
@@ -825,6 +826,9 @@ pub fn build_pose_with(e: &EntityData, time_ms: i32, extra: &PoseInputs, st: &mu
     st.anim_mode = extra.anim_mode.unwrap_or_else(|| anim_mode_for(e));
     if cw_sim::dragon::is_dragon(e) {
         return dragon::pose(e, time_ms, extra, &mut st.dragon);
+    }
+    if ru16(e, off::HEAD_MODEL) == cw_world::necromancer::Part::Hood as u16 {
+        return necromancer::pose(e, time_ms, extra);
     }
     let mut f = Figure::new(e, extra, st);
     f.models();
@@ -4192,6 +4196,25 @@ mod tests {
             let model = &models[part.model as usize];
             assert!(model.voxels.iter().any(|&c| c != [0; 3]));
             assert!(!crate::mesh::build_world_model_mesh(model, [0; 3]).indices.is_empty());
+        }
+    }
+
+    #[test]
+    fn necromancer_mesh_and_staff_lift() {
+        let mut e = cw_net::EntityData::new_creature();
+        w16(&mut e, off::HEAD_MODEL, cw_world::necromancer::Part::Hood as i16);
+        let input = inputs(&Models, WalkCycle::default());
+        let rest = build_pose(&e, 0, &input);
+        wf(&mut e, 0x134, 0.9);
+        let cast = build_pose(&e, 0, &input);
+        let mut models = Vec::new();
+        cw_world::necromancer::install_models(&mut models);
+        assert_eq!(rest.parts.len(), 6);
+        for p in &rest.parts {
+            assert!(!crate::mesh::build_world_model_mesh(&models[p.model as usize], [0; 3]).indices.is_empty());
+        }
+        for slot in [PartSlot::WeaponRight, PartSlot::HandLeft, PartSlot::SpinProp] {
+            assert!(part(&cast, slot).matrix.w_axis.z > part(&rest, slot).matrix.w_axis.z + 0.4);
         }
     }
 
