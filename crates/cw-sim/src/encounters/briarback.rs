@@ -3,9 +3,9 @@ use super::*;
 
 const AMBER: [f32; 4] = [1., 0.64, 0.07, 1.];
 const GREEN: [f32; 4] = [0.45, 1., 0.12, 1.];
-const SEED_RADIUS: f32 = 1.75;
-const REACH: f32 = 4.5;
-const OUTER: f32 = 7.;
+const SEED_RADIUS: f32 = 2.45;
+const REACH: f32 = 5.8;
+const OUTER: f32 = 9.;
 pub const RELEASE: i32 = 270;
 pub const LAND: i32 = 740;
 pub const FIRST: i32 = 320;
@@ -53,11 +53,13 @@ pub(super) struct Fight {
     phase: Phase,
     ms: i32,
     aim: Dir,
+    pub(super) locked: Option<i64>,
     pub(super) seeds: Vec<Pos>,
 }
 impl Fight {
     fn enter(&mut self, phase: Phase, aim: Dir) {
         self.phase = phase;
+        self.locked = None;
         self.aim = aim;
         self.ms = 0;
     }
@@ -84,7 +86,7 @@ fn ground(world: &World, point: Pos) -> Option<Pos> {
 }
 fn bomb_targets(world: &World, source: Pos, target: Pos, dir: Dir) -> Vec<Pos> {
     // The centre seed lands at the position chosen at takeoff. The other two
-    // go wide and slightly beyond it, leaving gaps between the blasts.
+    // go wide and slightly beyond it, overlapping the edge of the centre blast.
     [0., -3.8, 3.8]
         .into_iter()
         .filter_map(|side: f32| {
@@ -102,7 +104,7 @@ fn bomb_targets(world: &World, source: Pos, target: Pos, dir: Dir) -> Vec<Pos> {
 }
 fn claw_hit(delta: Dir, aim: Dir) -> bool {
     let r = horizontal(delta);
-    r <= REACH && delta[2].abs() < 2.2 && delta[0] * aim[0] + delta[1] * aim[1] >= r * 0.42
+    r <= REACH && delta[2].abs() < 2.8 && delta[0] * aim[0] + delta[1] * aim[1] >= r * 0.2
 }
 fn burst(out: &mut ServerUpdate, p: Pos, color: [f32; 4]) {
     out.particles
@@ -162,11 +164,11 @@ pub(super) fn act(
             for &seed in &f.seeds {
                 if ms >= RELEASE && ms < LAND {
                     let orb = above(between(above(base, 3.), seed, t), 10. * t * (1. - t));
-                    mote(out, orb, AMBER, 0.38);
+                    mote(out, orb, AMBER, 0.52);
                 }
                 if before < LAND && ms >= LAND {
                     let d = diff_blocks(player, seed);
-                    if horizontal(d) <= SEED_RADIUS && d[2].abs() < 1.5 {
+                    if horizontal(d) <= SEED_RADIUS && d[2].abs() < 2. {
                         damage = 16.;
                     }
                     burst(out, seed, GREEN);
@@ -183,7 +185,7 @@ pub(super) fn act(
             }
         }
         Scuttle => {
-            if visible && range < 3.7 && ms >= 280 {
+            if visible && range < 4.5 && ms >= 280 {
                 f.enter(Left, aim);
             } else if ms >= 2300 || !visible {
                 f.enter(if range <= OUTER + 1. && visible { Thump } else { Rest }, aim);
@@ -193,6 +195,10 @@ pub(super) fn act(
         }
         Left | Right => {
             let hit = if f.phase == Left { FIRST } else { SECOND };
+            if f.phase == Right && before < hit {
+                f.aim = aim;
+                pursue(e, aim, range, 3.1);
+            }
             if before < hit && ms >= hit {
                 out.sounds.push(sound_at(
                     pos_blocks(p),
@@ -200,14 +206,18 @@ pub(super) fn act(
                     if f.phase == Left { 1.2 } else { 0.8 },
                     0.8,
                 ));
-                if claw_hit(delta, f.aim) {
-                    damage = if f.phase == Left { 10. } else { 16. };
+                if f.phase == Right {
+                    impact = Impact::RollOnly;
+                    damage = 16.;
+                } else if claw_hit(delta, f.aim) {
+                    damage = 10.;
                 }
             }
             if ms >= hit + 280 {
-                // Re-aim once between swipes. Escaping the first can skip the second.
-                if f.phase == Left && range <= REACH + 0.5 && visible {
+                // Escape before the second claw rises to prevent the lock.
+                if f.phase == Left && range <= REACH && delta[2].abs() < 3. && visible {
                     f.enter(Right, aim);
+                    f.locked = Some(tid);
                 } else {
                     f.enter(if range <= OUTER + 1. && visible { Thump } else { Rest }, aim);
                 }
@@ -217,7 +227,7 @@ pub(super) fn act(
             if before < SLAM && ms >= SLAM {
                 out.sounds.push(sound_at(pos_blocks(p), 0x0c, 0.68, 1.));
                 for j in 0..20 {
-                    let v = rotate_z(j as f32 * 18., [0., 5., 0.]);
+                    let v = rotate_z(j as f32 * 18., [0., OUTER * 0.8, 0.]);
                     let at = add3(base, fix3(v));
                     out.particles.push(particle(at, [0., 0., 6.], AMBER, 0.22, 4, 0, 1.5));
                 }
@@ -253,6 +263,7 @@ mod tests {
         let aim = [0., 1., 0.];
         assert!(claw_hit([0., 3., 0.], aim));
         assert!(!claw_hit([0., -2., 0.], aim));
-        assert!(!claw_hit([0., 5., 0.], aim));
+        assert!(claw_hit([5., 1.5, 0.], aim));
+        assert!(!claw_hit([0., 6., 0.], aim));
     }
 }

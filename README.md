@@ -62,7 +62,7 @@ Press **Enter**, type a command and press **Enter** again. Use a regular charact
 | `/fight 8` | Briarback, a forest crab with a hollow tree stump for a shell. Also available through `/fight briarback`. |
 | `/fight 9` | Cinderhorn. Bait a charge into a wall to stun the ram. In the open, watch for a rear kick or headbutt, then get clear of the burning trail. |
 | `/fight 10` | Glasswing. Weave through three crystal shards. Stay directly in front when the wings spread, then sidestep when the moth folds its wings to dive. |
-| `/fight 11` | Miregulp. Sidestep the pink tongue. Up close the frog bites, at range it spits. Move when it crouches to avoid the landing. |
+| `/fight 11` | Miregulp. Sidestep the tongue. Within 5.25 blocks the frog follows you into a bite. Roll as its jaws snap shut. Farther away it spits. Keep moving when it crouches to avoid the landing. |
 | `/fight 12` | Bellwarden. Move twice to dodge the fists and cross the expanding ring. Hit the bell during its 0.7-second turquoise glow to interrupt the echo and stun it. |
 | `/fight clear` | Remove the current practice group and its active shots. |
 
@@ -81,11 +81,12 @@ For the focused checks, run `cargo test -p cw-sim --lib encounters::`.
 
 Fights 8–12 are exclusive to practice while they are being tuned. Try them on open, level ground.
 Read their movements for attack cues. These five fights have no warning markers on the ground.
+Miregulp’s bite and Briarback’s second claw track you once they start. Only a roll timed to the hit will dodge them. Jumping and guarding both leave you exposed.
 You can also use `/fight` followed by the creature's name in lowercase.
 
 1. **Seed bombs.** The stump launches three fruits towards your position. Each explodes on impact. The landing spots are safe again immediately afterwards.
-2. **Pincers.** Briarback scuttles in, winds up and sweeps. The second claw aims again and takes longer to snap. Back away after the first swipe to skip the second.
-3. **Stump Slam.** When both claws rise, jump just before they land or leave the seven-block radius. Rolling inside that radius still leaves you vulnerable. The crab then slumps for 1.9 seconds while the fruit grows back.
+2. **Pincers.** Briarback scuttles in, winds up and sweeps. Get beyond 5.8 blocks before the second claw rises to skip it. Once it rises, roll as it closes.
+3. **Stump Slam.** When both claws rise, jump just before they land or leave the nine-block radius. Rolling inside that radius still leaves you vulnerable. The crab then slumps for 1.9 seconds while the fruit grows back.
 
 ## Future goals
 

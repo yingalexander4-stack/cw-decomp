@@ -146,7 +146,7 @@ pub(super) fn pose(e: &EntityData, time: i32, input: &PoseInputs) -> Pose {
             * at(8., 3., -1.)
             * turn(-25. - wind * 46. + swipe * 58. - rear * 17. - (snap - swipe) * 36.)
             * pitch(lift);
-        let reach = 1. + 0.65 * swipe;
+        let reach = 1. + 1.05 * swipe;
         draw(
             if left { Slot::UpperArmLeft } else { Slot::UpperArmRight },
             Part::Arm,

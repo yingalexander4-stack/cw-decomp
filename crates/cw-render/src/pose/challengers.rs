@@ -215,11 +215,11 @@ impl Rig<'_, '_> {
         if self.step == Tongue {
             let flick = self.ramp(fight::LICK - 90, fight::LICK) - self.ramp(fight::LICK + 60, fight::LICK + 410);
             if flick > 0.01 {
-                let len = (self.reach.min(12.) / UNIT - 8.).max(1.) * flick;
+                let len = (self.reach.min(fight::TONGUE_REACH) / UNIT - 8.).max(1.) * flick;
                 self.draw(
                     Slot::Tail,
                     Part::Tongue,
-                    body * at(0., 8., 1.) * size(1., len / 10., 1.) * at(-1.5, 0., -1.5),
+                    body * at(0., 8., 1.) * size(1.4, len / 10., 1.4) * at(-1.5, 0., -1.5),
                 );
             }
         }

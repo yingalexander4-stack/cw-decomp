@@ -518,7 +518,8 @@ fn slam_catches_grounded_rolls_but_spares_jumps_and_out_of_range_targets() {
         (2., 1, 0, true),
         (5., 1, 480, true),
         (5., 0, 0, false),
-        (7.5, 1, 0, false),
+        (8.5, 1, 0, true),
+        (9.5, 1, 0, false),
     ] {
         let mut b = Arena::new();
         b.start("8");
@@ -668,7 +669,7 @@ fn cinderhorn_commits_and_can_crash_into_a_wall() {
 #[test]
 fn glasswing_centre_spares_you_between_wing_blasts() {
     use duels::Move::*;
-    for side in [0., 3.] {
+    for side in [0., 1.35, 3., 6.5] {
         let mut b = Arena::new();
         b.start("10");
         b.wait_for(Curtains);
@@ -710,5 +711,83 @@ fn miregulp_pulls_into_bite_and_respects_a_roll() {
         } else {
             b.wait_for(Spit);
         }
+    }
+}
+
+#[test]
+fn close_followups_track_movement_and_require_a_roll_at_contact() {
+    for arg in ["8", "11"] {
+        for counter in ["strafe", "jump", "guard", "early roll", "timed roll"] {
+            let mut b = Arena::new();
+            b.start(arg);
+            let impact = if arg == "8" {
+                for _ in 0..400 {
+                    b.tick();
+                    if briarback::motion(&b.a[&-1]).0 == briarback::Phase::Right {
+                        break;
+                    }
+                }
+                assert_eq!(briarback::motion(&b.a[&-1]).0, briarback::Phase::Right);
+                briarback::SECOND
+            } else {
+                b.wait_for(duels::Move::Tongue);
+                // Step just inside bite range during the tongue's recovery.
+                for _ in 0..24 {
+                    b.tick();
+                }
+                let frog = pos_of(&b.a[&-1]);
+                w64(&mut b.a.get_mut(&1).unwrap().0, 8, frog[1] - fix(5.));
+                b.wait_for(duels::Move::Snap);
+                duels::BITE
+            };
+            let hp = b.hp();
+            let start = pos_of(&b.a[&-1]);
+            // The arena moves every 20 ms and advances combat every 40 ms.
+            let contact = (impact + 39) / 40 * 40;
+            for t in (0..contact).step_by(20) {
+                b.offset_player(0, 0.2);
+                let hero = b.a.get_mut(&1).unwrap();
+                match counter {
+                    "jump" if t == 0 => {
+                        w32(&mut hero.0, 0x4c, 0);
+                        b.offset_player(2, 2.5);
+                    }
+                    "guard" => {
+                        hero.0[0x58] = 0x47;
+                        wf32(&mut hero.0, 0x164, 1.);
+                    }
+                    "early roll" => wi32(&mut hero.0, 0x118, (impact - t - 80).max(0)),
+                    "timed roll" if t + 60 >= impact => wi32(&mut hero.0, 0x118, 100),
+                    _ => {}
+                }
+                b.tick();
+                if t + 20 < contact {
+                    assert_eq!(b.hp(), hp);
+                }
+            }
+            assert!(pos_of(&b.a[&-1])[0] > start[0], "no pursuit in fight {arg}");
+            assert_eq!(b.hp() < hp, counter != "timed roll", "{arg} {counter}");
+        }
+    }
+}
+
+#[test]
+fn wider_attacks_still_have_an_edge() {
+    use duels::Move::*;
+    for (arg, opening, offset, expected) in [
+        ("11", Tongue, 1.6, true),
+        ("11", Tongue, 2., false),
+        ("12", Left, 2.6, true),
+        ("12", Left, 3., false),
+    ] {
+        let mut b = Arena::new();
+        b.start(arg);
+        b.wait_for(opening);
+        b.offset_player(0, offset);
+        let hp = b.hp();
+        for _ in 0..26 {
+            b.tick();
+        }
+        assert_eq!(b.hp() < hp, expected, "{opening:?} {offset}");
     }
 }

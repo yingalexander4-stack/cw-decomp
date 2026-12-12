@@ -1,11 +1,13 @@
 //! Shared clock and collision helpers for four single-opponent practice fights.
-//! Every wind-up snapshots the player's position. Only explicit transitions re-aim.
+//! Most attacks snapshot the target. Miregulp's close bite follows through to contact.
 use super::*;
 const FIRE: [f32; 4] = [1., 0.36, 0.04, 1.];
 const ICE: [f32; 4] = [0.18, 0.9, 1., 1.];
 const LILAC: [f32; 4] = [0.8, 0.43, 1., 1.];
 const LIME: [f32; 4] = [0.6, 1., 0.08, 1.];
 const GOLD: [f32; 4] = [1., 0.79, 0.14, 1.];
+
+pub const TONGUE_REACH: f32 = 14.;
 
 // Wind-up times in milliseconds. Travel, recovery and stun timers run independently.
 pub const CHARGE: i32 = 525;
@@ -79,6 +81,7 @@ pub(super) struct Fight {
     start: Pos,
     reach: f32,
     spent: bool,
+    pub(super) locked: Option<i64>,
 }
 impl Fight {
     pub(super) fn interrupt(&mut self) {
@@ -92,6 +95,7 @@ impl Fight {
     pub(super) fn speed_cap(&self) -> Option<f32> {
         match self.step {
             Rush | Dive | Jump => Some(24.),
+            Snap => Some(18.),
             _ => None,
         }
     }
@@ -99,6 +103,7 @@ impl Fight {
         self.step = step;
         self.ms = 0;
         self.spent = false;
+        self.locked = None;
     }
     fn lock(&mut self, step: Move, c: &Frame) {
         if !c.visible && !matches!(step, Rest | Channel | Crush) {
@@ -106,10 +111,13 @@ impl Fight {
             return;
         }
         self.enter(step);
+        if step == Snap {
+            self.locked = Some(c.target_id);
+        }
         self.aim = c.dir;
         self.mark = c.target;
         self.reach = if step == Tongue {
-            (c.range + 0.8).min(12.)
+            (c.range + 1.8).min(TONGUE_REACH)
         } else {
             c.range.min(16.)
         };
@@ -121,6 +129,7 @@ struct Frame<'a, 'b> {
     out: &'b mut ServerUpdate,
     base: Pos,
     target: Pos,
+    target_id: i64,
     dir: Dir,
     range: f32,
     wall: Dir,
@@ -144,7 +153,7 @@ fn point(p: Pos, dir: Dir, r: f32, h: f32) -> Pos {
 }
 fn near(a: Pos, b: Pos, r: f32) -> bool {
     let d = diff_blocks(a, b);
-    flat(d) <= r && d[2].abs() < 2.1
+    flat(d) <= r && d[2].abs() < 2.7
 }
 impl Frame<'_, '_> {
     fn crosses(&self, ms: i32) -> bool {
@@ -215,6 +224,7 @@ pub(super) fn act(
     let mut c = Frame {
         base,
         target,
+        target_id: tid,
         dir,
         range,
         wall: states[&id].wall_normal,
@@ -297,7 +307,7 @@ fn ram(f: &mut Fight, c: &mut Frame) {
                 f.enter(Dazed);
                 return;
             }
-            if near(c.target, c.base, 2.) {
+            if near(c.target, c.base, 2.75) {
                 c.once(f, 18.);
                 c.force = f.aim;
             }
@@ -312,7 +322,7 @@ fn ram(f: &mut Fight, c: &mut Frame) {
             let d = if rear { f.aim.map(|v| -v) } else { f.aim };
             if c.crosses(KICK) {
                 c.sound(0x0f, 0.9);
-                if near(c.base, c.target, 4.1) && dot(c.dir, d) > 0.49 {
+                if near(c.base, c.target, 5.5) && dot(c.dir, d) > 0.18 {
                     c.hit(if rear { 14. } else { 17. });
                 }
             }
@@ -329,7 +339,7 @@ fn ram(f: &mut Fight, c: &mut Frame) {
                     c.flash(point(f.start, d, j as f32, 0.), FIRE);
                 }
                 let closest = point(f.start, d, dot(diff_blocks(c.target, f.start), d).clamp(0., len), 0.);
-                if near(closest, c.target, 1.35) {
+                if near(closest, c.target, 2.) {
                     c.hit(17.);
                     c.impact = Impact::Magic;
                 }
@@ -354,8 +364,8 @@ fn moth(f: &mut Fight, c: &mut Frame) {
                 for j in -1..=1 {
                     let d = rotate_z(j as f32 * 23., f.aim);
                     let orb = point(c.base, d, r, 1.);
-                    mote(c.out, orb, ICE, 0.42);
-                    if near(orb, point(c.target, d, 0., 1.), 1.) {
+                    mote(c.out, orb, ICE, 0.58);
+                    if near(orb, point(c.target, d, 0., 1.), 1.4) {
                         c.once(f, 12.);
                     }
                 }
@@ -367,17 +377,17 @@ fn moth(f: &mut Fight, c: &mut Frame) {
         Curtains => {
             if c.crosses(WINGS) {
                 c.sound(0x24, 1.45);
-                for j in 1..=14 {
+                for j in 1..=16 {
                     for side in [-1., 1.] {
                         c.flash(
-                            point(point(c.base, f.aim, j as f32, 0.), rotate_z(90., f.aim), side * 3.6, 0.),
+                            point(point(c.base, f.aim, j as f32, 0.), rotate_z(90., f.aim), side * 4., 0.),
                             LILAC,
                         );
                     }
                 }
                 let v = diff_blocks(c.target, c.base);
-                if (0.0..=14.).contains(&dot(v, f.aim))
-                    && (1.6..=5.6).contains(&dot(v, rotate_z(90., f.aim)).abs())
+                if (0.0..=16.).contains(&dot(v, f.aim))
+                    && (1.15..=6.85).contains(&dot(v, rotate_z(90., f.aim)).abs())
                     && v[2].abs() < 3.
                 {
                     c.hit(15.);
@@ -394,11 +404,11 @@ fn moth(f: &mut Fight, c: &mut Frame) {
             }
         }
         Dive => {
-            if near(c.base, c.target, 1.8) {
+            if near(c.base, c.target, 2.55) {
                 c.once(f, 17.);
             }
             if flat(diff_blocks(c.base, f.start)) >= f.reach + 2. || dot(f.aim, c.wall) < -0.35 || ms >= 860 {
-                f.lock(if c.range < 4. { Flutter } else { Rest }, c);
+                f.lock(if c.range < 5.4 { Flutter } else { Rest }, c);
             } else {
                 c.drive(f.aim, 22.);
             }
@@ -406,7 +416,7 @@ fn moth(f: &mut Fight, c: &mut Frame) {
         Flutter => {
             if c.crosses(GUST) {
                 c.flash(c.base, ICE);
-                if near(c.base, c.target, 4.) {
+                if near(c.base, c.target, 5.4) {
                     c.hit(9.);
                     c.force = c.dir.map(|v| v * 3.);
                 }
@@ -428,21 +438,25 @@ fn frog(f: &mut Fight, c: &mut Frame) {
             if c.crosses(LICK) {
                 let along = dot(diff_blocks(c.target, c.base), f.aim);
                 c.sound(0x0f, 1.25);
-                if along > 0. && along <= f.reach && near(point(c.base, f.aim, along, 0.), c.target, 1.15) {
+                if along > 0. && along <= f.reach && near(point(c.base, f.aim, along, 0.), c.target, 1.8) {
                     c.hit(8.);
                     c.force = c.dir.map(|v| -v * ((c.range - 1.9) * 1.5).clamp(0., 15.));
                 }
             }
             if ms >= LICK + 470 {
-                f.lock(if c.range <= 4. { Snap } else { Spit }, c);
+                let in_reach = near(c.base, c.target, 5.25);
+                f.lock(if in_reach { Snap } else { Spit }, c);
             }
         }
         Snap => {
+            if c.prev < BITE {
+                f.aim = c.dir;
+                pursue(c.e, c.dir, c.range, 2.);
+            }
             if c.crosses(BITE) {
                 c.sound(0x0f, 0.7);
-                if near(c.base, c.target, 4.) && dot(c.dir, f.aim) > 0. {
-                    c.hit(18.);
-                }
+                c.impact = Impact::RollOnly;
+                c.hit(18.);
             }
             if ms >= BITE + 300 {
                 f.lock(Crouch, c);
@@ -453,11 +467,11 @@ fn frog(f: &mut Fight, c: &mut Frame) {
                 let t = (ms as f32 / SPIT as f32).powf(1.5);
                 let v = diff_blocks(f.mark, c.base);
                 let orb = add3(c.base, fix3([v[0] * t, v[1] * t, 1. + v[2] * t + 10. * t * (1. - t)]));
-                mote(c.out, orb, LIME, 0.5);
+                mote(c.out, orb, LIME, 0.68);
             }
             if c.crosses(SPIT) {
                 c.flash(f.mark, LIME);
-                if near(f.mark, c.target, 2.25) {
+                if near(f.mark, c.target, 3.15) {
                     c.hit(13.);
                     c.impact = Impact::Magic;
                 }
@@ -478,7 +492,7 @@ fn frog(f: &mut Fight, c: &mut Frame) {
             if ms > 120 && c.grounded || ms > 1700 {
                 c.flash(c.base, LIME);
                 c.sound(0x0c, 0.78);
-                if c.grounded && near(c.target, c.base, 3.) {
+                if c.grounded && near(c.target, c.base, 4.2) {
                     c.hit(20.);
                 }
                 f.enter(Rest);
@@ -501,7 +515,7 @@ fn warden(f: &mut Fight, c: &mut Frame) {
             if c.crosses(impact) {
                 c.flash(f.mark, GOLD);
                 c.sound(0x0c, 0.9);
-                if near(c.target, f.mark, 2.) {
+                if near(c.target, f.mark, 2.85) {
                     c.hit(13.);
                 }
             }
@@ -524,11 +538,11 @@ fn warden(f: &mut Fight, c: &mut Frame) {
                     (r * 4.).clamp(10., 44.) as usize,
                     if echo { GOLD } else { ICE },
                 );
-                if (c.range - r).abs() < 0.92 && (c.target[2] - c.base[2]).abs() < fix(1.35) {
+                if (c.range - r).abs() < 1.3 && (c.target[2] - c.base[2]).abs() < fix(1.35) {
                     c.impact = Impact::Magic;
                     c.once(f, if echo { 19. } else { 12. });
                 }
-                if r > 15. {
+                if r > 16. {
                     f.lock(if echo { Crush } else { Channel }, c);
                 }
             }
@@ -546,7 +560,7 @@ fn warden(f: &mut Fight, c: &mut Frame) {
             if c.crosses(CRUSH) {
                 c.sound(0x0c, 0.6);
                 c.flash(c.base, GOLD);
-                if near(c.base, c.target, 5.) {
+                if near(c.base, c.target, 6.75) {
                     c.hit(21.);
                 }
             }

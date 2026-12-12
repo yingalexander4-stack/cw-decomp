@@ -96,6 +96,7 @@ impl Encounter {
     pub(crate) fn dash_speed(&self) -> Option<f32> {
         match &self.action {
             Action::Dash { .. } => Some(24.),
+            Action::Briar(f) if f.locked.is_some() => Some(18.),
             Action::Duel(f) => f.speed_cap(),
             _ => None,
         }
@@ -267,9 +268,19 @@ fn direction(d: Dir) -> Dir {
     let n = d[0].hypot(d[1]).max(0.001);
     [d[0] / n, d[1] / n, 0.]
 }
+// A close follow-up commits at the start of its wind-up. Pursue through normal
+// collision so the attacker stays with a strafing or retreating target.
+fn pursue(e: &mut EntityData, aim: Dir, distance: f32, stop_at: f32) {
+    steer(e, aim, [0.; 3]);
+    let speed = ((distance - stop_at) * 12.).clamp(0., 18.);
+    wf32(&mut e.0, 0x24, aim[0] * speed);
+    wf32(&mut e.0, 0x28, aim[1] * speed);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Impact {
     Physical,
+    RollOnly,
     Magic,
     Ground,
 }
@@ -314,8 +325,8 @@ fn strike(
         impact == Impact::Magic,
         0,
         0,
-        // Ground impacts have their own effects and bypass the frontal block.
-        impact != Impact::Ground,
+        // Slams and locked melee have their own sounds and bypass frontal guard.
+        matches!(impact, Impact::Physical | Impact::Magic),
     );
 }
 
@@ -337,7 +348,13 @@ pub(crate) fn act(
     if !ordinary(me) || states[&id].boss != 0 || states[&id].encounter.secondary {
         return false;
     }
-    let tid = max_threat(world, &states[&id]);
+    // A threat change must never transfer a committed hit to a bystander.
+    let locked = match &states[&id].encounter.action {
+        Action::Briar(f) => f.locked,
+        Action::Duel(f) => f.locked,
+        _ => None,
+    };
+    let tid = locked.unwrap_or_else(|| max_threat(world, &states[&id]));
     let Some(target) = actors
         .get(&tid)
         .filter(|e| tid != 0 && living(e) && is_hostile(me, e) && !feeding(e, me) && !has_buff(&states[&id], 8))

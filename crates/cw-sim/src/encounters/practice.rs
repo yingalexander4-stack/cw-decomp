@@ -79,16 +79,16 @@ pub fn fight(
         ),
         "6" | "soldiers" => (&[2, 3, 2], "Soldiers - standard group."),
         "7" | "orcs" => (&[11, 12, 11], "Orcs - standard group."),
-        "8" | "briarback" => (
-            &[BRIARBACK],
-            "Briarback - avoid seed bombs. Jump the slam or get out of reach!",
-        ),
+        "8" | "briarback" => (&[BRIARBACK], "Briarback - roll through the second claw. Jump the slam!"),
         "9" | "cinderhorn" => (
             &[CINDERHORN],
             "Cinderhorn - sidestep the charge. The charge path ignites.",
         ),
         "10" | "glasswing" => (&[GLASSWING], "Glasswing - slip between the wings, then dodge the dive."),
-        "11" | "miregulp" => (&[MIREGULP], "Miregulp - sidestep the tongue. Watch where it lands."),
+        "11" | "miregulp" => (
+            &[MIREGULP],
+            "Miregulp - sidestep the tongue. Roll as the jaws snap shut!",
+        ),
         "12" | "bellwarden" => (
             &[BELLWARDEN],
             "Bellwarden - hit the glowing bell to silence the second chime.",
