@@ -184,6 +184,7 @@ pub fn reset_entity(e: &mut EntityData) {
 /// (`+0x1d3c` = 1, `+0x1d40`, `+0x13c8..+0x13d0`, `+0x11d8`, `+0x1404` and the walk-cycle
 /// fields have no counterpart here.)
 pub fn reset_state(st: &mut CreatureState) {
+    st.encounter = Default::default();
     st.ai_root = None;
     st.modes.mount = 0;
     st.last_target = 0;

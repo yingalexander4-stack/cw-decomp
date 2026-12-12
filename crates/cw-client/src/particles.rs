@@ -174,6 +174,10 @@ impl ParticleSystem {
         for _ in 0..count.max(0) {
             let mut p = Particle::NEW;
             p.kind = kind;
+            if kind == cw_sim::encounters::TELEGRAPH {
+                p.frozen = true;
+                p.lifetime = 200;
+            }
             p.age = 0;
             p.pos = [q(0), q(8), q(0x10)];
             // 0x0049534e..0x004953be: vec3f(x, y, z) takes its arguments pushed z first, so the
@@ -532,6 +536,19 @@ mod tests {
 
     fn resting(z: i64) -> Particle {
         Particle { pos: [100 << 16, 100 << 16, z << 16], ..Particle::NEW }
+    }
+
+    #[test]
+    fn attack_telegraphs_hold_their_position_then_expire() {
+        let mut rec = [0u8; 0x48];
+        rec[0x38..0x3c].copy_from_slice(&1i32.to_le_bytes());
+        rec[0x3c..0x40].copy_from_slice(&cw_sim::encounters::TELEGRAPH.to_le_bytes());
+        let mut s = ParticleSystem::new();
+        s.spawn_server(&cw_net::packet::Particle(rec), &mut MsvcRand::new(1));
+        s.update(160, &Air);
+        assert_eq!(s.particles[0].pos, [0; 3]);
+        s.update(60, &Air);
+        assert!(s.is_empty());
     }
 
     #[test]

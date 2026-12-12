@@ -53,7 +53,7 @@ fn set_mode_time(e: &mut EntityData, t: i32) {
 // ---------------------------------------------------------------------------------------------
 // Records.
 
-fn sound_at(pos: [f32; 3], kind: u32, pitch: f32, volume: f32) -> Sound {
+pub(crate) fn sound_at(pos: [f32; 3], kind: u32, pitch: f32, volume: f32) -> Sound {
     let mut b = [0u8; 0x18];
     set_vec3f(&mut b, 0, pos);
     w32(&mut b, 0xc, kind);
@@ -582,7 +582,7 @@ fn clear_path(path: &mut path::PathState, st: &mut CreatureState) {
 
 /// The creature with the most threat, `Server.exe 0x0040fc30`: the last key (map order) whose
 /// value is at least the best so far, starting from 0 and skipping key 0; 0 for none.
-fn max_threat(world: &World, st: &CreatureState) -> i64 {
+pub(crate) fn max_threat(world: &World, st: &CreatureState) -> i64 {
     let mut best = 0.0f32;
     let mut id = 0i64;
     for (k, v) in &st.threat {
@@ -596,7 +596,7 @@ fn max_threat(world: &World, st: &CreatureState) -> i64 {
 
 /// Whether `o` is feeding `me` (mode 0x52 holding in slot 12 a pet item (type 0x14) of `me`'s
 /// creature type).
-fn feeding(o: &EntityData, me: &EntityData) -> bool {
+pub(crate) fn feeding(o: &EntityData, me: &EntityData) -> bool {
     o.0[0x58] == 0x52 && o.0[0x1010] == 0x14 && i32::from(o.0[0x1011]) == i32_at(&me.0, 0x54)
 }
 
@@ -745,6 +745,10 @@ pub fn combat_update(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
                 if practice && (o.0[0x50] != 0 || !crate::dragon::is_dragon(o)) {
                     continue;
                 }
+                if (states[&id].encounter.practice && o.0[0x50] != 0)
+                    || (states.get(&k).is_some_and(|s| s.encounter.practice) && hostile != 5) {
+                    continue;
+                }
                 if expedition_guard && o.0[0x50] != 0 {
                     continue;
                 }
@@ -876,7 +880,8 @@ fn chase_or_attack(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, 
     set_vec3f(&mut ent(entities, id).0, 0x30, [0.0; 3]);
     let hostile = me.0[0x50];
     let parent = i64_at(&me.0, 0x188);
-    if !calm && feeding(&te, &me) && (hostile != 5 || parent == 0) && reach2 >= dsq {
+    let temporary = states.get(&id).is_some_and(|s| s.encounter.practice || s.encounter.secondary);
+    if !temporary && !calm && feeding(&te, &me) && (hostile != 5 || parent == 0) && reach2 >= dsq {
         // 0x00403a34: being fed: five feeding modes (0x6e), then tamed.
         states.entry(id).or_default().last_target = tid;
         let e = ent(entities, id);

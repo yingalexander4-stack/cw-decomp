@@ -45,6 +45,28 @@ Then, simply run either executable. To change the port or seed on the server, us
 
 The expedition [dungeon field guide](DUNGEONS.md) lists all 72 layouts, their recommended levels and playtest seeds. It includes spoilers for undiscovered landmarks.
 
+## Combat playtest
+
+Run `cargo run --release -p cw-client`, enter a single-player world and find a patch of open ground.
+Press **Enter**, type a command and press **Enter** again. Use a regular character to judge the damage and timing.
+
+| Command | What to try |
+| --- | --- |
+| `/fight 1` | Three wolves circle and take turns lunging. Sidestep the red line and follow the retreat. |
+| `/fight 2` | Bait the ogre into a wall and attack while it is stunned. At close range, jump or roll through the expanding gold ring. |
+| `/fight 3` | Defeat the slime and watch for two smaller slimes. The smaller ones do not split again. |
+| `/fight 4` | Find the drummer by its gold halo. Compare killing it first with leaving it alive to grant haste. Survivors retreat longer after each loss. |
+| `/fight 5` | Kill a fighter while the violet necromancer lives. Let the 2.4-second cast finish, then replay and interrupt it by dealing damage. |
+| `/fight clear` | Remove the current practice group and its active shots. |
+
+You can switch straight to another group or repeat a command. The new enemies match your level.
+If placement fails, the current group stays in place. Try a more open spot.
+Practice uses live combat. You can die and any items you use are consumed.
+Practice kills, slime offspring and raised undead grant no loot, XP or quest progress.
+
+The behaviours also apply to ordinary encounters. Bosses and pets keep their own AI.
+For the focused checks, run `cargo test -p cw-sim --lib encounters::`.
+
 ## Future goals
 
 This project, `cw-decomp`, is one of two of a larger Cube World-related undertaking.

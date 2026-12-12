@@ -35,6 +35,7 @@ pub type Buff = [u8; 0x18];
 /// writes in combat.
 #[derive(Debug, Clone, Default)]
 pub struct CreatureState {
+    pub encounter: crate::encounters::Encounter,
     /// `+0x13a4`: threat by attacker id.
     pub threat: BTreeMap<i64, f32>,
     /// `+0x13ac`: hits landed by target id.
@@ -516,6 +517,13 @@ fn drop_loot(world: &mut World, e: &EntityData, state: &CreatureState, dirty: &m
 pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &mut BTreeMap<i64, CreatureState>, hit: &Hit, out: &mut ServerUpdate, dirty: &mut std::collections::BTreeSet<(i32, i32)>, verbose: bool) {
     let h = &hit.0;
     let (aid, tid) = (i64_at(h, 0), i64_at(h, 8));
+    // Training actors may fight the player and their companions, never town
+    // residents, wildlife, dungeon guards or destructible world objects.
+    if (states.get(&aid).is_some_and(|s| s.encounter.practice) && contributing_player(entities, tid).is_none())
+        || (states.get(&tid).is_some_and(|s| s.encounter.practice) && contributing_player(entities, aid).is_none())
+    {
+        return;
+    }
     if cw_world::campaign_dungeon::pottery::site(tid).is_some() && contributing_player(entities, aid).is_none() {
         return;
     }
@@ -702,6 +710,9 @@ pub fn apply_hit(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, st
                     let t = entities.get_mut(&tid).expect("target");
                     let hp = f32_at(&t.0, 0x15c) - damage;
                     wf32(&mut t.0, 0x15c, hp);
+                    if let Some(st) = states.get_mut(&tid) {
+                        st.encounter.interrupt();
+                    }
                     if cw_world::campaign_dungeon::room_of(tid).is_some()
                         && let Some(player) = contributing_player(entities, aid)
                     {
@@ -777,6 +788,15 @@ fn death(world: &mut World, entities: &mut BTreeMap<i64, EntityData>, states: &m
                 zone.dirty = true;
             }
             drop_coins(world, tpos, i32_at(&t.0, 0x180), i32::from(t.0[0x198]), false, dirty);
+        }
+        return;
+    }
+    if crate::encounters::on_death(world, entities, states, tid, &t, out) {
+        // Practice mobs and secondary spawns have no persistent spawn or rewards.
+        for state in states.values_mut() {
+            state.threat.remove(&tid);
+            state.hits_landed.remove(&tid);
+            if state.last_target == tid { state.last_target = 0; }
         }
         return;
     }

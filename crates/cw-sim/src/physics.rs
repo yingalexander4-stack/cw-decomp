@@ -306,6 +306,9 @@ pub fn move_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityData>
     if mode == 0x30 || (mode == 0x36 && mode_time < skill_windup(e, guard, haste, -1) + skill_duration(e, guard, haste, -1)) || (matches!(mode, 0x32 | 0x60) && mode_time < 500) {
         max_speed = 40.0;
     }
+    if let Some(speed) = st.encounter.dash_speed() {
+        max_speed = speed;
+    }
     // 0x0053fc20: the melee lunge towards an enemy within reach.
     let mut blocked = false;
     let lunge = mode == 0x30 || (matches!(mode, 0x3a | 0x41 | 0x42 | 0x43 | 0xc | 0x10 | 3 | 0x3e | 0xb | 4 | 1 | 9 | 2 | 6 | 7 | 0xe | 0xd | 0xf | 0x14 | 0x13 | 0x12 | 0x11 | 5 | 0xa) && mode_time < 200);

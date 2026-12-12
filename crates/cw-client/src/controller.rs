@@ -995,6 +995,19 @@ impl Controller {
             UiAction::Connect { address } => self.connect(&address),
             UiAction::Disconnect => self.disconnect(),
             UiAction::SendChat { text, local_echo } => {
+                if text.split_whitespace().next() == Some("/fight") {
+                    let message = if self.game.connected || self.net.socket_open.load(Ordering::SeqCst) {
+                        "Practice is available in single player only."
+                    } else {
+                        let mut world = self.shared.write_world();
+                        let mut guard = self.net.world.lock().unwrap_or_else(|e| e.into_inner());
+                        let nw = &mut *guard;
+                        cw_sim::encounters::fight(&mut world, &mut nw.entities, &mut nw.states,
+                            &mut self.projectiles, self.player.id, &text.trim_start()[6..])
+                    };
+                    self.print(&format!("{message}\n"), [255, 215, 125]);
+                    return;
+                }
                 // 0x0047e61a: connected, the input goes to the send queue `+0x1000e60`;
                 // otherwise (0x0047e652..0x0047e6b0) it is pushed onto the received chat
                 // `+0x1000e58` under the player's id (`creature+8`), printed with the name like

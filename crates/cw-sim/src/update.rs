@@ -70,10 +70,13 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
         if stun <= 0 {
             if st.idle_ms >= 0x20 {
                 let elapsed = st.idle_ms;
-                crate::behavior::run_behaviors(world, entities, states, id, elapsed, out);
+                if hostile != 1 || !crate::encounters::act(world, entities, states, id, elapsed, out, dirty) {
+                    crate::behavior::run_behaviors(world, entities, states, id, elapsed, out);
+                }
                 states.entry(id).or_default().idle_ms = 0;
             }
         } else {
+            st.encounter.stunned();
             set_flag(entities.get_mut(&id).expect("creature"), 0x80, false);
         }
     }

@@ -431,6 +431,10 @@ pub(crate) fn alert_allies(entities: &BTreeMap<i64, EntityData>, states: &mut BT
     out.damage.push(damage_record(target, attacker, threat));
     let Some(att) = entities.get(&attacker) else { return };
     let tpos = entities.get(&target).map(pos_of).unwrap_or([0; 3]);
+    if [attacker, target].iter().any(|id| states.get(id).is_some_and(|s| s.encounter.practice)) {
+        // All practice mobs start engaged. Never recruit the surrounding wildlife.
+        return;
+    }
     let pack = cw_world::campaign_dungeon::guard_pack(target);
     let household = cw_world::campaign_dungeon::guardian_room_site(target);
     for (id, c) in entities {
@@ -439,7 +443,8 @@ pub(crate) fn alert_allies(entities: &BTreeMap<i64, EntityData>, states: &mut BT
         {
             continue;
         }
-        if *id == attacker || *id == target || !is_hostile(c, att) {
+        if *id == attacker || *id == target || !is_hostile(c, att)
+            || states.get(id).is_some_and(|s| s.encounter.practice) {
             continue;
         }
         let p = pos_of(c);

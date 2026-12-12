@@ -15,6 +15,7 @@ pub mod behaviors_more;
 pub mod combat;
 pub mod dragon;
 pub mod combat_ai;
+pub mod encounters;
 pub mod creature;
 pub mod interact;
 pub mod path;
