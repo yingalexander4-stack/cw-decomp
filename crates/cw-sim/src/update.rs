@@ -67,7 +67,6 @@ pub fn update_creature(world: &mut World, entities: &mut BTreeMap<i64, EntityDat
     if hostile != 0 && !world.is_client {
         let st = states.entry(id).or_default();
         st.encounter.grace_ms = (st.encounter.grace_ms - dt).max(0);
-        st.encounter.rage_ms = (st.encounter.rage_ms - dt).max(0);
         st.idle_ms += dt;
         if stun <= 0 {
             if st.idle_ms >= 0x20 {

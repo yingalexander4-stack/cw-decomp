@@ -52,13 +52,14 @@ Press **Enter**, type a command and press **Enter** again. Use a regular charact
 
 | Command | What to try |
 | --- | --- |
-| `/fight 1` | Three wolves circle and take turns lunging. Sidestep the red line and follow the retreat. |
-| `/fight 2` | Watch the ogre mix ordinary attacks with charged warrior swings. A longer wind-up hits harder. Dodge late or back away. |
+| `/fight 1` | Three wolves take turns lunging. Kill two and the survivor switches to ordinary wolf attacks. |
+| `/fight 2` | The ogre mixes ordinary swings, variable warrior charges and Cyclone. Practice brings the first spin forward. Longer charges hit harder. |
 | `/fight 3` | Kill the slime with a wide attack. Its two offspring ignore hits for their first 0.6 seconds and never split again. |
-| `/fight 4` | Each fallen goblin makes the survivors scatter for longer. There is no drummer. |
+| `/fight 4` | Goblins with their original AI. |
 | `/fight 5` | Step out of the purple circle within 0.9 seconds. Kill two of the three followers and watch for rings rising around the necromancer. Deal damage during the 2.4-second cast to stop the summon. |
-| `/fight 6` | Two soldiers advance under guard. Slip around the shields and chase the archer as they regroup. |
-| `/fight 7` | One orc approaches head-on while two flank. Kill one and watch nearby survivors glow red and rush you for five seconds. |
+| `/fight 6` | Human soldiers with their original AI. |
+| `/fight 7` | Orcs with their original AI. |
+| `/fight 8` | Briarback, a forest crab with a hollow tree stump for a shell. Also available through `/fight briarback`. |
 | `/fight clear` | Remove the current practice group and its active shots. |
 
 You can switch straight to another group or repeat a command. The new enemies match your level.
@@ -66,11 +67,22 @@ If placement fails, the current group stays in place. Try a more open spot.
 Practice uses live combat. You can die and any items you use are consumed.
 Practice kills, slime offspring and raised undead grant no loot, XP or quest progress.
 
-The behaviours also apply to ordinary encounters. Bosses and pets keep their own AI.
+The changes to existing species also apply in the world. Bosses and pets keep their own AI.
 Undead groups can field a hooded necromancer. With at most one surviving follower,
 he tries to summon a single skeleton or zombie. Success and interruption both trigger
 a 12-second cooldown. Each caster counts only his own followers.
 For the focused checks, run `cargo test -p cw-sim --lib encounters::`.
+
+### Briarback
+
+This encounter is exclusive to practice while the fight is being tuned. Try it on open, level ground.
+
+1. **Seed volley.** The three fruits on the stump mark their landing spots in amber. Move as soon as the circles appear.
+2. **Pincers.** Briarback scuttles in, winds up and sweeps. The second claw aims again and takes longer to snap. Back away after the first swipe to skip the second.
+3. **Recall.** The seeds roll back along the green lines. Lead Briarback to one side of the planted seeds to open a safe flank. Dodge across the paths or jump over the seeds.
+4. **Stump slam.** If you're still nearby, both claws rise. Step inside the smaller amber circle or outside the larger one before the impact. The crab then slumps for 1.9 seconds.
+
+Try the same fight again, this time changing where you stand when the volley starts. That changes the return paths later in the fight.
 
 ## Future goals
 

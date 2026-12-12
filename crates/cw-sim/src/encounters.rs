@@ -1,6 +1,6 @@
 //! Short actions layered over native target acquisition, chase, taming and combat.
 //! Only the authoritative simulation runs them. All timings are in milliseconds.
-use crate::combat::{CreatureState, add_buff, is_hostile};
+use crate::combat::{CreatureState, is_hostile};
 use crate::combat_ai::{creature_attack, feeding, max_threat, particle, sound_at};
 use crate::path::line_of_sight;
 use crate::update::set_flag;
@@ -9,8 +9,10 @@ use cw_net::{EntityData, ServerUpdate};
 use cw_world::{World, zone::SpawnAi};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod briarback;
+mod ogre;
+use cw_world::briarback::ENTITY as BRIARBACK;
 mod practice;
-mod squads;
 mod undead_ai;
 pub use practice::fight;
 type Actors = BTreeMap<i64, EntityData>;
@@ -19,9 +21,7 @@ type Pos = [i64; 3];
 type Dir = [f32; 3];
 const WOLF: i32 = 0x1c;
 const OGRE: i32 = 0x2e;
-const GOBLIN: std::ops::RangeInclusive<i32> = 4..=5;
 const RAISE_COOLDOWN: i32 = 12000;
-const ORC: std::ops::RangeInclusive<i32> = 11..=12;
 const VIOLET: [f32; 4] = [0.76, 0.22, 1., 1.];
 const RED: [f32; 4] = [1., 0.19, 0.05, 1.];
 
@@ -33,11 +33,8 @@ pub struct Encounter {
     action: Action,
     cooldown: i32,
     pulse: i32,
-    losses: i32,
     pub(crate) grace_ms: i32,
     master: Option<i64>,
-    pub(crate) rage_ms: i32,
-    guard: bool,
     charge_goal: f32,
     approach_ms: i32,
 }
@@ -46,7 +43,6 @@ enum Role {
     #[default]
     Unassigned,
     Fighter,
-
     Necromancer,
 }
 #[derive(Debug, Clone, Default)]
@@ -67,8 +63,8 @@ enum Action {
         victim: i64,
     },
     Recover(i32),
-    Flee(i32),
     Raise(i32),
+    Briar(Box<briarback::Fight>),
 }
 impl Encounter {
     pub(crate) fn interrupt(&mut self) {
@@ -79,7 +75,7 @@ impl Encounter {
     }
     pub(crate) fn stunned(&mut self) {
         self.interrupt();
-        if matches!(self.action, Action::Hex { .. }) {
+        if matches!(self.action, Action::Hex { .. } | Action::Briar(_)) {
             self.action = Action::Idle;
         }
         self.charge_goal = 0.;
@@ -130,9 +126,6 @@ fn peers(world: &World, actors: &Actors, states: &States, id: i64, practice: boo
         .filter_map(|(&k, e)| {
             let related = match ty {
                 WOLF => kind(e) == WOLF,
-                2 | 3 => matches!(kind(e), 2 | 3),
-                11 | 12 => ORC.contains(&kind(e)),
-                4 | 5 => GOBLIN.contains(&kind(e)),
                 _ => undead(kind(e)),
             };
             if k == id
@@ -242,20 +235,6 @@ pub(crate) fn on_death(
             0,
             3.,
         ));
-    } else if GOBLIN.contains(&ty) || ORC.contains(&ty) {
-        for k in peers(world, actors, states, id, practice, ty) {
-            let s = states.get_mut(&k).unwrap();
-            if GOBLIN.contains(&ty) {
-                let ally = &mut s.encounter;
-                ally.losses = (ally.losses + 1).min(3);
-                ally.action = Action::Flee(450 + 350 * ally.losses);
-            } else {
-                squads::enrage(actors.get_mut(&k).unwrap(), s, k, out);
-                if target != 0 {
-                    s.threat.entry(target).or_insert(1.);
-                }
-            }
-        }
     }
     practice
 }
@@ -328,7 +307,7 @@ pub(crate) fn act(
 ) -> bool {
     let me = &actors[&id];
     let ty = kind(me);
-    if !matches!(ty, WOLF | OGRE | 2..=5 | 11 | 12) && !undead(ty) {
+    if !matches!(ty, WOLF | OGRE | BRIARBACK) && !undead(ty) {
         return false;
     }
     if !ordinary(me) || states[&id].boss != 0 || states[&id].encounter.secondary {
@@ -340,18 +319,19 @@ pub(crate) fn act(
         .filter(|e| tid != 0 && living(e) && is_hostile(me, e) && !feeding(e, me) && !has_buff(&states[&id], 8))
     else {
         let ec = &mut states.get_mut(&id).unwrap().encounter;
+        if ty == BRIARBACK {
+            briarback::clear_motion(actors.get_mut(&id).unwrap());
+        }
         ec.interrupt();
-        if ec.guard || ec.charge_goal > 0. || ec.role == Role::Necromancer {
+        if ec.charge_goal > 0. || ec.role == Role::Necromancer {
             let e = actors.get_mut(&id).unwrap();
-            if matches!(e.0[0x58], 0x62 | 0x3b) {
+            if e.0[0x58] == 0x3b {
                 e.0[0x58] = 0;
             }
             wf32(&mut e.0, 0x134, 0.);
             ec.charge_goal = 0.;
-            ec.guard = false;
         }
         ec.action = Action::Idle;
-        ec.losses = 0;
         ec.approach_ms = 0;
         return false;
     };
@@ -366,6 +346,23 @@ pub(crate) fn act(
     if undead(ty) && states[&id].encounter.role == Role::Unassigned {
         undead_ai::form_group(world, actors, states, id, tid);
     }
+    let pack = if ty == WOLF {
+        let pack = peers(world, actors, states, id, states[&id].encounter.practice, WOLF);
+        if pack.is_empty() {
+            // Give the last wolf back to normal AI even mid-lunge.
+            let ec = &mut states.get_mut(&id).unwrap().encounter;
+            if matches!(ec.action, Action::Dash { .. }) {
+                stop(actors.get_mut(&id).unwrap());
+            }
+            ec.action = Action::Idle;
+            ec.cooldown = 0;
+            ec.approach_ms = 0;
+            return false;
+        }
+        pack
+    } else {
+        Vec::new()
+    };
     // Nested hit and aggro callbacks must still see the practice flag.
     let slot = &mut states.get_mut(&id).unwrap().encounter;
     let placeholder = Encounter {
@@ -376,12 +373,13 @@ pub(crate) fn act(
     ec.cooldown = (ec.cooldown - dt).max(0);
     ec.pulse = (ec.pulse - dt).max(0);
     let consumed = match ty {
-        OGRE => Some(squads::ogre(world, actors, states, id, &mut ec, d, range, dt)),
-        2 | 3 | 11 | 12 => Some(squads::formation(world, actors, states, id, tid, &mut ec, dt, out)),
+        BRIARBACK => Some(briarback::act(world, actors, states, id, tid, &mut ec, dt, out, dirty)),
+        OGRE => Some(ogre::act(world, actors, states, id, &mut ec, d, range, dt)),
         _ if ec.role == Role::Necromancer => {
             Some(undead_ai::cast(world, actors, states, id, tid, &mut ec, dt, out, dirty))
         }
-        _ => None,
+        WOLF => None,
+        _ => Some(false),
     };
     let handled = consumed.unwrap_or_else(|| {
         let mut handled = true;
@@ -389,11 +387,10 @@ pub(crate) fn act(
         match std::mem::take(&mut ec.action) {
             Action::Idle => {
                 handled = false;
-                if ty == WOLF && range <= 16. && d[2].abs() < 4. && line_of_sight(world, p, t, true, 18.) && !rolling {
+                if range <= 16. && d[2].abs() < 4. && line_of_sight(world, p, t, true, 18.) && !rolling {
                     let mut ready = ec.cooldown == 0;
                     {
                         ec.approach_ms = ec.approach_ms.saturating_add(dt);
-                        let pack = peers(world, actors, states, id, ec.practice, WOLF);
                         ready &= range < 7.5
                             && ec.approach_ms >= 700
                             && !pack.iter().any(|k| {
@@ -472,27 +469,12 @@ pub(crate) fn act(
             }
             Action::Recover(left) => {
                 let e = actors.get_mut(&id).unwrap();
-                if ty == WOLF {
-                    steer(e, d, dir.map(|v| -60. * v));
-                } else {
-                    stop(e);
-                }
+                steer(e, d, dir.map(|v| -60. * v));
                 if left > dt {
                     ec.action = Action::Recover(left - dt);
                 }
             }
-            Action::Flee(left) => {
-                let e = actors.get_mut(&id).unwrap();
-                if range < 12. {
-                    steer(e, d, dir.map(|v| -60. * v));
-                    if left > dt {
-                        ec.action = Action::Flee(left - dt);
-                    }
-                } else {
-                    handled = false;
-                }
-            }
-            Action::Raise(_) | Action::Hex { .. } => unreachable!("caster handled above"),
+            Action::Raise(_) | Action::Hex { .. } | Action::Briar(_) => unreachable!("only wolves reach this branch"),
         }
         handled
     });

@@ -48,6 +48,7 @@
     clippy::collapsible_else_if
 )]
 
+mod briarback;
 mod dragon;
 mod necromancer;
 
@@ -824,6 +825,9 @@ pub fn build_pose_with(e: &EntityData, time_ms: i32, extra: &PoseInputs, st: &mu
     st.anim_time = time_ms;
     st.origin = extra.origin;
     st.anim_mode = extra.anim_mode.unwrap_or_else(|| anim_mode_for(e));
+    if ri(e, off::TYPE) == cw_world::briarback::ENTITY {
+        return briarback::pose(e, time_ms, extra);
+    }
     if cw_sim::dragon::is_dragon(e) {
         return dragon::pose(e, time_ms, extra, &mut st.dragon);
     }
@@ -4197,6 +4201,38 @@ mod tests {
             assert!(model.voxels.iter().any(|&c| c != [0; 3]));
             assert!(!crate::mesh::build_world_model_mesh(model, [0; 3]).indices.is_empty());
         }
+    }
+
+    #[test]
+    fn briarback_mesh_gait_cast_and_claw_poses() {
+        use cw_sim::encounters::briarback::Phase::*;
+        use cw_world::briarback::Part;
+        let mut e = cw_net::EntityData::new_creature();
+        wi(&mut e, off::TYPE, cw_world::briarback::ENTITY);
+        wf(&mut e, 0x15c, 450.);
+        let input = inputs(&Models, WalkCycle::default());
+        let mut sample = |phase, ms| {
+            wf(&mut e, 0x138, phase as u8 as f32);
+            wf(&mut e, 0x13c, ms as f32);
+            build_pose(&e, 0, &input)
+        };
+        let idle = sample(Seek, 0);
+        let mut models = Vec::new();
+        cw_world::briarback::install_models(&mut models);
+        for p in &idle.parts {
+            assert!(!crate::mesh::build_world_model_mesh(&models[p.model as usize], [0; 3]).indices.is_empty());
+            assert_eq!(p.mirrored, p.matrix.determinant() < 0.);
+        }
+        let count = |p: &Pose, m: Part| p.parts.iter().filter(|x| x.model == m as u32).count();
+        assert_eq!(count(&idle, Part::Leg), 6);
+        assert_eq!(count(&idle, Part::Pod), 3);
+        assert_eq!(count(&sample(Lob, 600), Part::Pod), 0);
+        assert_eq!(count(&sample(Recall, 2000), Part::Pod), 3);
+        let z = |p: &Pose, slot| part(p, slot).matrix.w_axis.z;
+        let walk = sample(Scuttle, 0);
+        assert!((z(&walk, PartSlot::FootLeft) - z(&walk, PartSlot::FootRight)).abs() > 0.2);
+        assert!(z(&sample(Left, 420), PartSlot::HandLeft) > z(&sample(Right, 420), PartSlot::HandLeft));
+        assert!(z(&sample(Thump, 1000), PartSlot::HandRight) > z(&sample(Thump, 1300), PartSlot::HandRight) + 0.7);
     }
 
     #[test]

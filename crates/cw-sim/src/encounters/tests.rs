@@ -97,6 +97,7 @@ fn practice_replaces_only_its_own_mobs_and_stays_local() {
         ("5", 4),
         ("6", 3),
         ("7", 3),
+        ("8", 1),
         ("clear", 0),
     ] {
         b.start(arg);
@@ -135,17 +136,50 @@ fn slimes_split_once_and_children_do_not_reward() {
     assert!(b.world.zone(0, 0).unwrap().items.is_empty());
 }
 #[test]
-fn goblins_scatter_without_haste() {
+fn humanoid_groups_use_native_behaviours() {
+    for arg in ["4", "6", "7"] {
+        let mut b = Arena::new();
+        b.start(arg);
+        b.hit(-1, 99999.);
+        for k in [-2, -3] {
+            assert!(!has_buff(&b.s[&k], 0xc));
+            assert!(!act(
+                &mut b.world,
+                &mut b.a,
+                &mut b.s,
+                k,
+                40,
+                &mut b.out,
+                &mut BTreeSet::new()
+            ));
+        }
+    }
+}
+
+#[test]
+fn lone_wolf_cancels_pack_lunge_and_attacks_normally() {
     let mut b = Arena::new();
-    b.start("4");
-    for _ in 0..4 {
+    b.start("1");
+    for _ in 0..150 {
         b.tick();
+        if b.s.values().any(|s| s.encounter.dash_speed().is_some()) {
+            break;
+        }
     }
-    b.hit(-1, 99999.);
-    for k in [-2, -3, -4] {
-        assert!(!has_buff(&b.s[&k], 0xc));
-        assert!(matches!(b.s[&k].encounter.action, Action::Flee(_)));
+    let last = *b.s.iter().find(|(_, s)| s.encounter.dash_speed().is_some()).unwrap().0;
+    for k in [-1, -2, -3] {
+        if k != last {
+            b.hit(k, 99999.);
+        }
     }
+    let hp = f32_at(&b.a[&1].0, 0x15c);
+    for _ in 0..200 {
+        b.tick();
+        if b.s[&last].idle_ms == 0 {
+            assert!(matches!(b.s[&last].encounter.action, Action::Idle));
+        }
+    }
+    assert!(f32_at(&b.a[&1].0, 0x15c) < hp);
 }
 
 #[test]
@@ -239,10 +273,14 @@ fn ogre_mixes_basic_attacks_and_variable_charged_swings() {
     b.start("2");
     let mut charges = vec![];
     let mut basic = false;
+    let mut spin_ms = 0;
     for _ in 0..1200 {
         b.tick();
         let e = &b.a[&-1];
-        if !matches!(e.0[0x58], 0 | 0x3b | 0x3c) {
+        if e.0[0x58] == 0x56 {
+            spin_ms += 20;
+        }
+        if !matches!(e.0[0x58], 0 | 0x3b | 0x3c | 0x56) {
             basic = true;
         }
         let goal = b.s[&-1].encounter.charge_goal;
@@ -251,6 +289,7 @@ fn ogre_mixes_basic_attacks_and_variable_charged_swings() {
         }
     }
     assert!(basic);
+    assert!(spin_ms >= 4900, "Cyclone lasted {spin_ms}ms");
     assert!(charges.len() >= 2, "{charges:?}");
 }
 
@@ -277,51 +316,6 @@ fn longer_ogre_charge_does_more_damage() {
     let short = swing(0.25);
     let long = swing(0.95);
     assert!(long.0 > short.0 && long.1 > short.1, "{short:?} {long:?}");
-}
-
-#[test]
-fn soldiers_escort_archer_then_drop_guard_in_melee() {
-    let mut b = Arena::new();
-    b.start("6");
-    assert!(is_ranged(&b.a[&-3]));
-    for _ in 0..4 {
-        b.tick();
-    }
-    assert!(is_blocking(&b.a[&-1]) && is_blocking(&b.a[&-2]));
-    assert!(f32_at(&b.a[&-1].0, 0x164) > 0.);
-    b.hit(-3, 99999.);
-    for _ in 0..4 {
-        b.tick();
-    }
-    assert!(!b.s[&-1].encounter.guard);
-}
-
-#[test]
-fn orcs_flank_then_rage_together_temporarily() {
-    let mut b = Arena::new();
-    b.start("7");
-    for _ in 0..4 {
-        b.tick();
-    }
-    let side = |k| {
-        let a = vec3f_at(&b.a[&k].0, 0x30);
-        let d = diff_blocks(pos_of(&b.a[&1]), pos_of(&b.a[&k]));
-        a[0] * d[1] - a[1] * d[0]
-    };
-    assert!(side(-1) * side(-2) < 0.);
-    b.hit(-3, 99999.);
-    for k in [-1, -2] {
-        assert!(has_buff(&b.s[&k], 0xc));
-        assert!(i32_at(&b.a[&k].0, 0x128) > 0);
-    }
-    for _ in 0..220 {
-        b.tick();
-    }
-    assert!(has_buff(&b.s[&-1], 0xc));
-    for _ in 0..35 {
-        b.tick();
-    }
-    assert!(!has_buff(&b.s[&-1], 0xc));
 }
 
 #[test]
@@ -450,16 +444,77 @@ fn natural_undead_pair_recruits_a_full_retinue_once() {
 }
 
 #[test]
-fn formations_close_and_land_attacks() {
-    for cmd in ["6", "7"] {
-        let mut b = Arena::new();
-        b.start(cmd);
-        let mut shot = false;
-        for _ in 0..320 {
-            b.tick();
-            shot |= b.a[&-3].0[0x58] != 0;
+fn briarback_runs_the_full_sequence_and_replants() {
+    use briarback::Phase::*;
+    let mut b = Arena::new();
+    b.start("8");
+    assert_eq!(kind(&b.a[&-1]), BRIARBACK);
+    let mut phases = Vec::new();
+    let mut hits = Vec::new();
+    let mut hp = f32_at(&b.a[&1].0, 0x15c);
+    for _ in 0..690 {
+        b.tick();
+        let (phase, _) = briarback::motion(&b.a[&-1]);
+        if phases.last() != Some(&phase) {
+            phases.push(phase);
         }
-        assert!(shot, "{cmd} back rank never attacked");
-        assert!(f32_at(&b.a[&1].0, 0x15c) < 10000., "{cmd} melee never hit");
+        let next = f32_at(&b.a[&1].0, 0x15c);
+        if next < hp {
+            hits.push(phase);
+        }
+        hp = next;
+        if phases.iter().filter(|&&p| p == Lob).count() >= 2 {
+            break;
+        }
     }
+    assert_eq!(
+        phases,
+        [Seek, Lob, Scuttle, Left, Right, Recall, Thump, Rest, Seek, Lob],
+        "{hits:?}"
+    );
+    assert_eq!(hits.iter().filter(|&&p| p == Recall).count(), 1, "{hits:?}");
+    assert!(
+        hits.contains(&Lob) && hits.contains(&Left) && hits.contains(&Right),
+        "{hits:?}"
+    );
+    assert!(!hits.contains(&Rest));
+}
+
+#[test]
+fn briarback_seeds_commit_and_stun_cancels_the_return() {
+    use briarback::Phase::*;
+    let mut b = Arena::new();
+    b.start("briarback");
+    for _ in 0..34 {
+        b.tick();
+    }
+    let Action::Briar(f) = &b.s[&-1].encounter.action else {
+        panic!()
+    };
+    assert_eq!(f.seeds.len(), 3);
+    let seeds = f.seeds.clone();
+    let hp = f32_at(&b.a[&1].0, 0x15c);
+    w64(&mut b.a.get_mut(&1).unwrap().0, 8, fix(104.5));
+    for _ in 0..52 {
+        b.tick();
+    }
+    assert_eq!(hp, f32_at(&b.a[&1].0, 0x15c));
+    for _ in 0..240 {
+        if briarback::motion(&b.a[&-1]).0 == Recall {
+            break;
+        }
+        b.tick();
+    }
+    assert_eq!(briarback::motion(&b.a[&-1]).0, Recall);
+    let Action::Briar(f) = &b.s[&-1].encounter.action else {
+        panic!()
+    };
+    assert_eq!(f.seeds, seeds);
+    wi32(&mut b.a.get_mut(&-1).unwrap().0, 0x11c, 2400);
+    let hp = f32_at(&b.a[&1].0, 0x15c);
+    for _ in 0..110 {
+        b.tick();
+    }
+    assert_eq!(hp, f32_at(&b.a[&1].0, 0x15c));
+    assert!(matches!(b.s[&-1].encounter.action, Action::Idle));
 }

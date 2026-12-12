@@ -679,6 +679,7 @@ pub fn item_name(db: Option<&TextDb>, item: &[u8]) -> String {
 /// The `singular` of creature type `t` (0x00480e00 over 0x0059aa60): the nameplate `info`
 /// text and the pet frame's class line.
 pub fn creature_singular(db: Option<&TextDb>, t: i32) -> String {
+    if t == cw_world::briarback::ENTITY { return "Briarback".into(); }
     db.map_or_else(String::new, |db| form(db, creature_type_key(t), "singular"))
 }
 
